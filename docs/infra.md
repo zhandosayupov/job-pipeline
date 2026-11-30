@@ -139,6 +139,14 @@ provider that does not train on prompts. Without `tectonic` installed the card c
 
 ## Browser worker on the laptop (S4)
 
+**Without Tailscale (what the owner runs):** an SSH tunnel. The VM API stays on `127.0.0.1:8080`;
+`worker.env` says `JOBPIPE_CORE_URL=http://127.0.0.1:18080`, and
+`ops\worker\install-worker.ps1 -Tunnel jobpipe` registers `jobpipe-tunnel` (a copy of `ssh.exe`) next to
+`jobpipe-worker`, both started at logon and every 5 minutes (one instance each), so sleep, a closed lid or
+a reboot heal on their own. In Task Manager they show as `jobpipe-tunnel.exe` and `jobpipe-worker.exe`.
+
+**With Tailscale:**
+
 1. **Tailscale** on the VM and the laptop (same account). Note the VM's Tailscale IP (`tailscale ip -4`).
 2. **On the VM**: add a token to `/etc/jobpipe/secrets.env` and listen on the Tailscale address:
    ```bash
