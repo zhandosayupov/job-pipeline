@@ -68,7 +68,7 @@ Ideas and decisions parked on purpose. Each item becomes an ADR or a sprint task
 ## Inbox (after S5)
 
 - **hh.kz chat** read in the browser worker (today: hh e-mail notifications are triaged, replies go on hh).
-- **LinkedIn job-alert e-mails** as postings (company is plain text, not a link: needs a parser).
+- ~~LinkedIn job-alert e-mails as postings~~: done (source `linkedin_email`, from the plain-text part).
 - ~~Answer a placeholder from Telegram~~, ~~calendar slots~~: done in S7 (ADR 0025).
 - **Recurring calendar events (RRULE)**: only the first occurrence counts as busy today.
 - **WhatsApp Web reader** on the laptop (read-only, no auto-send); ToS/ban risk, so opt-in only.

@@ -271,9 +271,35 @@ def _triage(cfg, router, m: InMessage) -> tr.Triage:
     return tr.check_llm(out.data, m)
 
 
+LI_VIEW = re.compile(r"View job:\s*https?://(?:[\w-]+\.)?linkedin\.com/(?:comm/)?jobs/view/(\d+)", re.I)
+
+
+def linkedin_alert_postings(m: InMessage) -> list[Posting]:
+    """LinkedIn job-alert e-mails sent to the owner (not LinkedIn pages, ADR 0011): in the plain-text
+    part each job is "title / company / location / View job: <url>". Only what the e-mail says."""
+    lines = [ln.strip() for ln in m.text.splitlines()]
+    out: dict[str, Posting] = {}
+    for i, line in enumerate(lines):
+        v = LI_VIEW.search(line)
+        if not v or v.group(1) in out:
+            continue
+        before = [x for x in lines[max(0, i - 6):i] if x and not LI_VIEW.search(x)][-3:]
+        if len(before) < 3:
+            continue
+        title, company, location = before
+        out[v.group(1)] = Posting(source="linkedin_email", kind="aggregator", source_job_id=v.group(1),
+                                  company=company, title=title, location=location,
+                                  url=f"https://www.linkedin.com/jobs/view/{v.group(1)}/", posted_at=m.ts,
+                                  remote=location if "remote" in f"{title} {location}".lower() else None,
+                                  extra={"via": "LinkedIn job alert e-mail"})
+    return list(out.values())
+
+
 def alert_postings(m: InMessage) -> list[Posting]:
-    """hh.kz / hh.ru vacancy links of a saved-search alert. The company is the employer link that
-    follows a vacancy link; unknown values stay None."""
+    """hh.kz / hh.ru vacancy links of a saved-search alert, or a LinkedIn job alert. The hh company is
+    the employer link that follows a vacancy link; unknown values stay None."""
+    if m.domain == "linkedin.com" or m.domain.endswith(".linkedin.com"):     # whole domain only
+        return linkedin_alert_postings(m)
     out: dict[str, Posting] = {}
     last: Posting | None = None
     for href, text in m.links:
@@ -329,7 +355,7 @@ def _process_one(conn, clock, cfg, kb, router, notifier, queue, row, m: InMessag
     if t.category == "job_alert":
         postings = alert_postings(m)
         if postings and collector is not None:
-            r = collector.ingest_postings("hh_email", postings)
+            r = collector.ingest_postings(postings[0].source, postings)
             res.postings += r.kept
         if conv_id:
             _walk_to_waiting(conn, clock, conv_id)

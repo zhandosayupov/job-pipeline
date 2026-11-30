@@ -61,6 +61,15 @@ def strip_quoted(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", body).strip()
 
 
+_URL_QUERY = re.compile(r"(https?://[^\s?#]+)[?#][^\s]*")
+
+
+def strip_tracking(text: str) -> str:
+    """Drop query strings from URLs in the text: tracking parameters can be 1 KB per link, and a
+    LinkedIn alert lost most of its jobs to the stored-body limit because of them."""
+    return _URL_QUERY.sub(r"\1", text)
+
+
 def _iso(date_header: str | None) -> str:
     try:
         dt = parsedate_to_datetime(date_header) if date_header else None
@@ -116,7 +125,7 @@ def parse_email(raw: bytes, *, thread_key: str | None = None, body_chars: int = 
         to=[a.lower() for _, a in getaddresses([str(x) for x in msg.get_all("To", []) + msg.get_all("Cc", [])])
             if a],
         subject=" ".join(str(msg.get("Subject", "")).split()),
-        text=strip_quoted(text)[:body_chars],
+        text=strip_tracking(strip_quoted(text))[:body_chars],
         links=links_of(html) if html else [],
         in_reply_to=(_ids(str(msg.get("In-Reply-To", ""))) or [None])[0],
         references=_ids(str(msg.get("References", ""))),
