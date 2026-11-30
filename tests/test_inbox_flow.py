@@ -368,3 +368,11 @@ def test_linkedin_alert_becomes_postings(env, app_cfg, clock):
     assert "linkedin_email:4490222951" in rows
     body = conn.execute("SELECT body FROM messages").fetchone()[0]
     assert "trackingId" not in body                           # tracking parameters dropped before the size cap
+
+
+def test_lookalike_linkedin_domain_is_not_parsed_as_linkedin():
+    from jobpipe.domain.message import InMessage
+
+    fake = InMessage(channel="gmail", ext_id="<x@notlinkedin.com>", ts="2026-11-26T00:00:00Z",
+                     from_addr="jobs@notlinkedin.com", text="Job\nCo\nCity\nView job: https://www.linkedin.com/jobs/view/1/")
+    assert ib.alert_postings(fake) == []

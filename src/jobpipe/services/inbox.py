@@ -298,7 +298,7 @@ def linkedin_alert_postings(m: InMessage) -> list[Posting]:
 def alert_postings(m: InMessage) -> list[Posting]:
     """hh.kz / hh.ru vacancy links of a saved-search alert, or a LinkedIn job alert. The hh company is
     the employer link that follows a vacancy link; unknown values stay None."""
-    if m.domain.endswith("linkedin.com"):
+    if m.domain == "linkedin.com" or m.domain.endswith(".linkedin.com"):     # whole domain only
         return linkedin_alert_postings(m)
     out: dict[str, Posting] = {}
     last: Posting | None = None
