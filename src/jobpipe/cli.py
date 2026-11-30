@@ -300,6 +300,14 @@ def cmd_worker(cfg: AppConfig, args) -> int:
     return 0
 
 
+def cmd_tunnel(cfg: AppConfig, args) -> int:
+    """SSH tunnel to the VM's worker API, kept up with no window (laptop, see ops/worker/install-worker.ps1)."""
+    from .worker import tunnel
+
+    tunnel.run(args.host, args.port)
+    return 0
+
+
 def cmd_userbot(cfg: AppConfig, args) -> int:
     """Telegram userbot on the laptop (needs: uv sync --group userbot). Reads recruiter chats, saves
     approved replies as drafts; never sends."""
@@ -546,6 +554,11 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--login-url", help="page to open for --login, e.g. https://hh.kz/account/login")
     wk.set_defaults(fn=cmd_worker)
 
+    tn = sub.add_parser("tunnel", help="keep an SSH tunnel to the VM's worker API up (laptop)")
+    tn.add_argument("--host", default="jobpipe", help="ssh host alias from ~/.ssh/config")
+    tn.add_argument("--port", type=int, default=18080, help="local port; worker.env JOBPIPE_CORE_URL uses it")
+    tn.set_defaults(fn=cmd_tunnel)
+
     ub = sub.add_parser("userbot", help="Telegram userbot for recruiter chats on the laptop (S5)")
     ub.add_argument("--dir", default="~/.jobpipe-worker", help="worker.env and the session file")
     ub.add_argument("--login", action="store_true", help="log in once (phone + code), then exit")
@@ -601,8 +614,26 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+LOG_CAP_BYTES = 5 * 1024 * 1024
+
+
+def _windowless_output(command: str) -> None:
+    """Under pythonw (no console, used so laptop tasks show no window) stdout and stderr are None:
+    send them to ~/.jobpipe-worker/logs/<command>.log, started afresh past 5 MB."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    logs = Path.home() / ".jobpipe-worker" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    path = logs / f"{command}.log"
+    mode = "w" if path.exists() and path.stat().st_size > LOG_CAP_BYTES else "a"
+    stream = open(path, mode, encoding="utf-8", buffering=1)  # noqa: SIM115 - lives as long as the process
+    sys.stdout = sys.stdout or stream
+    sys.stderr = sys.stderr or stream
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    _windowless_output(args.cmd)
     cfg = load_config(Path(args.home) if args.home else None)
     setup_logging(cfg.settings.log_level, cfg.secrets.values())
     return args.fn(cfg, args)

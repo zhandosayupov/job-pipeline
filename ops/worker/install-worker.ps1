@@ -7,11 +7,14 @@
 #         log in once per platform: .venv\Scripts\jobpipe worker --login hh --login-url https://hh.kz/account/login
 #
 # Processes, with names you can tell apart in Task Manager:
-#   jobpipe-tunnel.exe   (-Tunnel <ssh host>) a copy of ssh.exe keeping 127.0.0.1:<port> -> the VM's
-#                        worker API; worker.env then says JOBPIPE_CORE_URL=http://127.0.0.1:<port>.
+#   jobpipe-tunnel.exe   (-Tunnel <ssh host>) `jobpipe tunnel`: keeps a hidden ssh -L <port>:127.0.0.1:8080
+#                        to the VM; worker.env then says JOBPIPE_CORE_URL=http://127.0.0.1:<port>.
 #                        The host is an alias from ~/.ssh/config with a key that needs no prompt.
-#   jobpipe-worker.exe   the browser worker (a copy of the venv's jobpipe.exe launcher; its child is python.exe)
+#   jobpipe-worker.exe   the browser worker
 #   jobpipe-userbot.exe  (-Userbot) the Telegram userbot
+# Each is a renamed copy of the venv's pythonw.exe: no console window, and a name you can recognise
+# (the venv starts the real interpreter as a pythonw.exe child). Output goes to
+# %USERPROFILE%\.jobpipe-worker\logs\<command>.log.
 # Sleep, a closed lid, a dropped network or a reboot: the 5-minute trigger starts whatever is not
 # running, and the worker itself waits and retries while the VM is unreachable. Interrupted work on
 # the VM is never redone blindly (a submit cut off mid-way becomes "unknown" for the owner).
@@ -31,7 +34,7 @@ if (-not (Test-Path (Join-Path $wdir "worker.env"))) {
 # The token file is readable by the current user only.
 icacls (Join-Path $wdir "worker.env") /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
 
-$launcher = Join-Path $repo ".venv\Scripts\jobpipe.exe"
+$launcher = Join-Path $repo ".venv\Scripts\pythonw.exe"
 if (-not (Test-Path $launcher)) { Write-Error "No ${launcher}: run uv sync --group worker in $repo first" }
 
 function Register-Jobpipe($name, $exe, $arguments, $description) {
@@ -50,16 +53,16 @@ function Register-Jobpipe($name, $exe, $arguments, $description) {
 
 if ($Tunnel) {
     if ($Tunnel -notmatch '^[A-Za-z0-9._-]+$') { Write-Error "-Tunnel must be an ssh host alias like jobpipe" }
-    $tunnelExe = Join-Path $wdir "jobpipe-tunnel.exe"
-    Copy-Item (Get-Command ssh -ErrorAction Stop).Source $tunnelExe -Force
-    $sshArgs = "-N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 " +
-               "-o ServerAliveCountMax=3 -L $($TunnelPort):127.0.0.1:8080 $Tunnel"
-    Register-Jobpipe "jobpipe-tunnel" $tunnelExe $sshArgs "jobpipe: SSH tunnel to the VM's worker API (127.0.0.1:$TunnelPort)"
+    Get-Command ssh -ErrorAction Stop | Out-Null          # Windows OpenSSH client
+    $tunnelExe = Join-Path $repo ".venv\Scripts\jobpipe-tunnel.exe"
+    Copy-Item $launcher $tunnelExe -Force
+    Register-Jobpipe "jobpipe-tunnel" $tunnelExe "-m jobpipe.cli tunnel --host $Tunnel --port $TunnelPort" `
+        "jobpipe: SSH tunnel to the VM's worker API (127.0.0.1:$TunnelPort)"
 }
 
 $workerExe = Join-Path $repo ".venv\Scripts\jobpipe-worker.exe"
 Copy-Item $launcher $workerExe -Force
-Register-Jobpipe "jobpipe-worker" $workerExe "worker" "jobpipe browser worker (applies only on AC power when idle)"
+Register-Jobpipe "jobpipe-worker" $workerExe "-m jobpipe.cli worker" "jobpipe browser worker (applies only on AC power when idle)"
 
 if ($Userbot) {
     if (-not (Test-Path (Join-Path $wdir "userbot.session"))) {
@@ -68,5 +71,5 @@ if ($Userbot) {
     icacls (Join-Path $wdir "userbot.session") /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
     $userbotExe = Join-Path $repo ".venv\Scripts\jobpipe-userbot.exe"
     Copy-Item $launcher $userbotExe -Force
-    Register-Jobpipe "jobpipe-userbot" $userbotExe "userbot" "jobpipe Telegram userbot (reads recruiter chats, saves drafts, never sends)"
+    Register-Jobpipe "jobpipe-userbot" $userbotExe "-m jobpipe.cli userbot" "jobpipe Telegram userbot (reads recruiter chats, saves drafts, never sends)"
 }
