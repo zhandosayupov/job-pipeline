@@ -329,3 +329,14 @@ def test_retention_drops_old_mail_text_but_keeps_the_funnel(env, app_cfg, clock)
     row = conn.execute("SELECT body, category, subject FROM messages").fetchone()
     assert row["body"] == "" and row["category"] == "rejection" and row["subject"]
     assert state(conn, "applications", apps["beta"][0]) == "rejected"
+
+
+def test_platform_notifications_do_not_notify_one_by_one(env, app_cfg, clock):
+    conn, _apps, mb, notifier, q = env
+    hh_note = (b"From: hh.ru <noreply@hh.ru>\r\nTo: alex@example.com\r\nSubject: Your resume was viewed\r\n"
+               b"Message-ID: <hh-n1@hh.ru>\r\nDate: Thu, 26 Nov 2026 06:00:00 +0000\r\n\r\n"
+               b"An employer viewed your resume for the vacancy Backend Developer.\r\n")
+    mb.add("inbox", hh_note, "TH")
+    res = run(conn, clock, app_cfg, mb, notifier, q)
+    assert res.categories.get("other") == 1
+    assert not any("не разобрал" in m for m in notifier.messages)
