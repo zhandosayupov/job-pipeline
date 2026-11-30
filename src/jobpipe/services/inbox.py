@@ -371,7 +371,12 @@ def _process_one(conn, clock, cfg, kb, router, notifier, queue, row, m: InMessag
             res.drafts += 1
     else:
         _walk_to_waiting(conn, clock, conv_id)
-        if t.category == "other" and not m.auto:
+        ic = cfg.settings.inbox
+        platform = tr.host_matches(m, ic.ats_domains + ic.alert_senders)
+        # Platform notifications (hh "resume viewed", LinkedIn digests, ...) stay in /inbox without a
+        # message each: the first live run sent 54 of them from hh.ru alone. Rejections, invites and
+        # questions from platforms are caught by their own rules above and still notify.
+        if t.category == "other" and not m.auto and not platform:
             notifier.send(f"✉️ {title}: письмо, которое я не разобрал — прочитай сам.\nТема: {m.subject}\n"
                           f"«{_snippet(m.text)}»", silent=True)
     return t.category
