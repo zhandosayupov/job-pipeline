@@ -340,3 +340,31 @@ def test_platform_notifications_do_not_notify_one_by_one(env, app_cfg, clock):
     res = run(conn, clock, app_cfg, mb, notifier, q)
     assert res.categories.get("other") == 1
     assert not any("не разобрал" in m for m in notifier.messages)
+
+
+LI_ALERT = (
+    "Your job alert for c++ developer in Netherlands\n\n"
+    "Senior C++ Engineer\nAcme Trading\nAmsterdam, North Holland, Netherlands\n"
+    "View job: https://www.linkedin.com/comm/jobs/view/4490224835/?trackingId=AAAA&refId=BBBB&trk=" + "x" * 900 + "\n\n"
+    "Low Latency Developer (Remote)\nBeta Labs\nNetherlands\n"
+    "View job: https://www.linkedin.com/comm/jobs/view/4490222951/?trackingId=CCCC\n"
+)
+
+
+def test_linkedin_alert_becomes_postings(env, app_cfg, clock):
+    conn, _apps, mb, notifier, q = env
+    raw = (b"From: LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>\r\nTo: alex@example.com\r\n"
+           b"Subject: 2 new jobs for c++ developer\r\nMessage-ID: <li-1@linkedin.com>\r\n"
+           b"Date: Thu, 26 Nov 2026 06:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+           + LI_ALERT.encode())
+    mb.add("inbox", raw, "TL")
+    res = run(conn, clock, app_cfg, mb, notifier, q)
+    assert res.categories.get("job_alert") == 1
+    rows = {r["id"]: (r["company"], r["title"], r["location"], r["url"]) for r in
+            conn.execute("SELECT id, company, title, location, url FROM jobs WHERE source = 'linkedin_email'")}
+    assert rows["linkedin_email:4490224835"] == ("Acme Trading", "Senior C++ Engineer",
+                                                 "Amsterdam, North Holland, Netherlands",
+                                                 "https://www.linkedin.com/jobs/view/4490224835/")
+    assert "linkedin_email:4490222951" in rows
+    body = conn.execute("SELECT body FROM messages").fetchone()[0]
+    assert "trackingId" not in body                           # tracking parameters dropped before the size cap
