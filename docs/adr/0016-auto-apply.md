@@ -42,3 +42,11 @@ The original spec made every application L1: fill, show the owner a card, wait f
   be pre-approved in `kb/answers.yaml`; until they are, those applications fall back to cards.
 * A wrong application cannot be unsent. Daily caps, dry-run-first per platform and the protected
   pool limit the damage; S4 starts with dry runs on every platform.
+
+## Update (2026-12-01)
+
+`policy.yaml` gained: `auto_approve_min_score` / `auto_approve_per_run` (ADR 0027), `similar_roles`
+(`ask` or `allow`), `visa_when_country_unknown` (`ask` or `needs_sponsorship`), `interrupted_submits`
+(`ask` or `retry` once) and `approval_cards` (false: an application that cannot go out alone waits in
+`/questions` instead of a card). A platform missing from `daily_caps` (or an empty `daily_caps: {}`)
+has no cap.

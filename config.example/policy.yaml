@@ -11,7 +11,9 @@ autonomy:
   reply: L1          # messages to people stay on Approve
   email_draft: L1
 
-daily_caps:          # applications per platform per day; the rest waits for tomorrow
+# Applications per platform per day; the rest waits for tomorrow. A platform not listed here has no
+# cap; `daily_caps: {}` removes every cap.
+daily_caps:
   hh: 20
   greenhouse: 10
   lever: 10
@@ -27,6 +29,17 @@ auto_approve_per_run: 10     # new applications per tailor run, to stay inside L
 # Visa question for a job whose country is unknown: ask (a card) or needs_sponsorship (answer as
 # for a country outside work_authorized_countries). Questions that name a country decide alone.
 visa_when_country_unknown: ask
+
+# Another application at the same company for a similar role: ask (a card) or allow.
+similar_roles: ask
+
+# A submit whose outcome is unknown (the worker vanished, no confirmation seen): ask you, or retry
+# it once (fill and submit again; at worst a duplicate application).
+interrupted_submits: ask
+
+# false: an application that cannot go out alone (a required question without an answer) waits
+# quietly in /questions instead of an «Отправить / Не отправлять» card.
+approval_cards: true
 
 # A message touching any of these always needs your Approve, whatever the level above.
 sensitive_topics:

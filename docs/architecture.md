@@ -1,12 +1,12 @@
 # jobpipe architecture
 
-Status: accepted for S0 (2026-11-26). Changes to a boundary add an ADR in `docs/adr/`.
+Status: accepted for S0 (2026-11-26), updated 2026-12-01 (live auto-apply). Changes to a boundary add an ADR in `docs/adr/`.
 
 jobpipe runs one person's job search end to end: it collects vacancies, filters and labels them,
 tailors a CV and cover letter from a fact base, applies through a browser, reads replies, drafts
-answers and tracks the funnel. The owner drives it from one Telegram bot. Nothing leaves the
-system on the owner's behalf without an explicit Approve, unless the owner raised that action to
-autonomy level L2.
+answers and tracks the funnel. The owner drives it from one Telegram bot. Applications go out
+automatically (L2) only when every check passes (ADR 0016); messages to people always need an
+explicit Approve.
 
 ## 1. Context
 
@@ -20,7 +20,7 @@ flowchart LR
   boards["Job sources<br/>ATS JSON, aggregators,<br/>t.me/s, HN, LinkedIn search"]
   llm["LLM providers<br/>Gemini, Groq, Cerebras,<br/>OpenRouter, Mistral"]
   gmail["Gmail (IMAP)"]
-  sites["hh.kz, ATS forms"]
+  sites["hh.kz, ATS forms,<br/>any site with Apply"]
   chats["Recruiter chats<br/>(Telegram, hh)"]
   gcs["GCS backup"]
 
@@ -29,7 +29,7 @@ flowchart LR
   core -->|"prompts, no secrets"| llm
   core -->|"read, create drafts"| gmail
   worker -->|"pull tasks, push results"| core
-  worker -->|"fill, submit after Approve"| sites
+  worker -->|"read search pages, fill, submit"| sites
   worker -->|"read, send approved"| chats
   core -->|"encrypted nightly"| gcs
 ```
@@ -40,19 +40,19 @@ flowchart LR
 flowchart TB
   subgraph vm["VM: GCP e2-micro, 1 GB RAM + 2 GB swap"]
     bot["jobpipe-bot.service<br/>resident, ~60 MB<br/>Telegram bot, /healthz, worker API, kill switch"]
-    timers["systemd timers (oneshot)<br/>run queue, collect, label, tailor, inbox, backup"]
+    timers["systemd timers (oneshot)<br/>queue, collect, label, tailor, apply, inbox,<br/>digest, selfcheck, backup, retention"]
     db[("SQLite WAL<br/>$JOBPIPE_HOME/data/jobpipe.db")]
     bot --- db
     timers --- db
   end
   subgraph laptop["Owner laptop (Windows, autostart)"]
     agent["worker-agent<br/>~30 MB idle, BELOW_NORMAL"]
-    chromium["Chromium<br/>started per batch"]
+    chromium["Edge (JOBPIPE_BROWSER_CHANNEL)<br/>off-screen window, shown only<br/>for a captcha or a code"]
     userbot["Telethon userbot<br/>(secondary account)"]
     agent --> chromium
     agent --> userbot
   end
-  agent -->|"long-poll over Tailscale"| bot
+  agent -->|"long-poll over an SSH tunnel<br/>(or Tailscale)"| bot
 ```
 
 * **One resident process** (`jobpipe bot`) holds what must react instantly: the Telegram bot, the
@@ -60,26 +60,34 @@ flowchart TB
   started by a systemd timer: it runs, writes to SQLite, exits. Between runs it costs no memory.
   See [ADR 0001](adr/0001-process-model.md).
 * **The browser worker and the userbot run on the owner's laptop**, which has a residential KZ IP
-  and enough RAM for Chromium. The laptop is behind NAT, so the worker pulls tasks from the core.
+  and enough RAM for a browser. The worker drives the installed Edge in a normal window kept off
+  the screen; it shows the window only when the owner must solve a captcha or enter a code, works
+  on battery too and does not wait for the owner to be idle (`--min-idle 0` by default). The laptop is behind NAT, so the worker pulls tasks from the core.
   Where the browser runs is a config value, not a code change. See [ADR 0006](adr/0006-browser-worker-pull.md).
 * **One Telegram bot** for everything: commands, approvals, alerts, worker status and, later, the
   approval Mini App (a Mini App is attached to the same bot). See [ADR 0013](adr/0013-single-telegram-bot.md).
+  The bot stays quiet: one summary per run instead of a card per job, a `/todo` queue the owner taps
+  through, `/questions` for form questions, and a pinned dashboard ([ADR 0028](adr/0028-quiet-bot-one-decision.md)).
 
 ## 3. Code layout (ports and adapters)
 
 ```
 src/jobpipe/
   domain/      states (transition tables), models, errors. No I/O.
-  ports/       Protocols: Clock, Notifier, LLMTransport, Source, Applier, Inbox, KnowledgeBase
+  ports/       Protocols: LLMTransport, Notifier
   adapters/
     storage/   sqlite: connection, migrations, repositories
-    llm/       openai_compat (Gemini, Groq, Cerebras, OpenRouter, Mistral); anthropic later
+    llm/       openai_compat (Gemini, Groq, Cerebras, OpenRouter, Mistral)
     notifier/  telegram (Bot API over httpx, used by oneshot jobs)
-    sources/   one module per source (S1)
-    appliers/  hh, greenhouse, lever, ashby (S4)
+    sources/   one module per source family (S1)
     inbox/     gmail_imap (IMAP, read-only + drafts), mail (parse, reply drafts) (S5)
-  services/    state transitions + events, task queue, LLM router, control (pause/kill), pii
-  workers/     queue runner and task handlers
+    http.py    polite HTTP client: pacing, robots.txt, stop on 403/429
+  services/    events + transition(), queue, LLM router, control (pause/kill), policy, label, tailor,
+               forms, questions, apply, inbox, cards (/todo), dashboard, retention, selfcheck, ...
+  workers/     queue runner and task handlers (VM)
+  api/         worker API served by the bot process (S4)
+  worker/      laptop side: agent, page (Playwright + Edge), appliers (greenhouse, lever, ashby, hh,
+               generic), scan (search pages, ADR 0026), tunnel, userbot
   bot/         aiogram app, owner-only middleware, status rendering
   config/      pydantic settings loaded from YAML + secrets.env
   cli.py       `jobpipe ...` entry point
@@ -135,7 +143,7 @@ Postgres. See [ADR 0002](adr/0002-sqlite.md).
 
 ## 6. State machines
 
-Every transition goes through `services.state.transition()`, which checks the transition table,
+Every transition goes through `services.events.transition()`, which checks the transition table,
 updates the row only if it is still in the expected state, and writes an `events` row in the same
 transaction.
 
@@ -268,24 +276,27 @@ See [ADR 0004](adr/0004-llm-router.md).
 |---|---|---|
 | `run queue` | every minute | VM |
 | `run collect` | 08, 11, 14, 17, 20, 23 | VM |
-| `run label` | 20 min after each collect | VM |
+| `run label` | every 10 min, around the clock, `Nice=19` (stops at the LLM quota) | VM |
 | `run digest` | 09:00 | VM |
-| `run tailor` | hourly 08–23 (drafts only) | VM |
-| `run apply` (schedule) + worker phases | every 20 min, weekdays 10–19, jitter | VM + laptop |
-| `run inbox` | every 15 min, 08–23 (S5) | VM + laptop |
+| `run tailor` | every 5 min, around the clock, `Nice=19`; `settings.tailor.per_run` drafts, `tailor.llm_plan` | VM |
+| `run apply` (schedule) + worker phases | every 20 min, weekdays 10–18 | VM + laptop |
+| `run inbox` | every 15 min, 08–23 (S5) | VM |
+| `selfcheck` | hourly | VM |
 | `backup` | 03:00 | VM |
 | `run retention` | 04:00 | VM |
 
-Timers use `OnCalendar=` with `Asia/Almaty`; schedules live in `ops/systemd/` and are generated
-from config from S1 on.
+Timers use `OnCalendar=` with `Asia/Almaty` (label, tailor and the minutely queue need no zone);
+the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
 
 ## 11. Safety rules in code
 
 * Truth gate: CVs are assembled from fact ids; free text is validated claim by claim (S3, ADR 0008).
 * Autonomy per action in `policy.yaml`. Applications default to L2: submitted automatically when
   every check passes (not protected, all questions answered from the KB, truth gate passed, no
-  similar application, dry run off, daily cap left), otherwise an approval card
-  ([ADR 0016](adr/0016-auto-apply.md)). Messages default to L1; L2 only after 20 clean approvals
+  similar application, dry run off, daily cap left; an empty `daily_caps` means no cap), otherwise
+  the owner decides in `/todo` or answers the form's questions once in `/questions`
+  ([ADR 0016](adr/0016-auto-apply.md), [ADR 0027](adr/0027-auto-approve-threshold.md),
+  [ADR 0030](adr/0030-form-questions-asked-once.md)). Messages default to L1; L2 only after 20 clean approvals
   and never for sensitive topics.
 * Idempotency: one application per (company, vacancy) forever; cooldowns only where configured;
   similar roles at the same company produce a warning ([ADR 0009](adr/0009-idempotency.md)).
@@ -293,8 +304,9 @@ from config from S1 on.
 * Code never sends a message: approved replies become Gmail or Telegram drafts the owner sends;
   sensitive questions get the owner's verbatim answer or a placeholder, never generated text
   ([ADR 0023](adr/0023-inbox.md)).
-* Captcha, 2FA or a security check pauses the task and asks the owner to solve it in the visible
-  worker window; no solvers, proxy rotation or fingerprint changes ([ADR 0012](adr/0012-captcha-human.md)).
+* Captcha, 2FA or a security check pauses the task and brings the worker's window on screen for
+  the owner to solve; an e-mailed security code (Greenhouse) is found in the mailbox and entered only
+  after the owner taps «✅ Ввести»; no solvers, proxy rotation or fingerprint changes ([ADR 0012](adr/0012-captcha-human.md)).
 * Logs are JSON lines to journald; emails and phone numbers of third parties and every secret value
   are masked by a logging filter ([ADR 0015](adr/0015-logging.md)).
 
@@ -324,6 +336,11 @@ from config from S1 on.
 | [0020](adr/0020-labeling-shortlist.md) | LLM labeling with verified output, shortlist, protected pool, cards, rating |
 | [0021](adr/0021-kb-truth-tailoring.md) | knowledge base, deterministic truth gate, tailoring plan, LaTeX, letter, approval |
 | [0022](adr/0022-applying.md) | worker API, form resolution on the VM, manifest hash, two-phase submit, appliers |
-| [0025](adr/0025-scheduling-whatsapp.md) | interview slots from iCal, invites + reminders, WhatsApp via the bot, placeholders from Telegram, kb extract |
-| [0024](adr/0024-selfcheck.md) | hourly selfcheck with one alert per failure, dead-man's switch, restore test, earned reply L2 |
 | [0023](adr/0023-inbox.md) | inbox: job-related mail only, triage, forward-only funnel moves, drafts the owner sends, userbot |
+| [0024](adr/0024-selfcheck.md) | hourly selfcheck with one alert per failure, dead-man's switch, restore test, earned reply L2 |
+| [0025](adr/0025-scheduling-whatsapp.md) | interview slots from iCal, invites + reminders, WhatsApp via the bot, placeholders from Telegram, kb extract |
+| [0026](adr/0026-worker-reads-search-pages.md) | the laptop worker reads job-board search pages the VM cannot fetch (hh via `scan.web`) |
+| [0027](adr/0027-auto-approve-threshold.md) | auto-approve threshold for high-scoring jobs |
+| [0028](adr/0028-quiet-bot-one-decision.md) | a quiet bot: one summary, `/todo` queue, pinned dashboard |
+| [0029](adr/0029-generic-applier.md) | every site is applied to through the browser (generic applier) |
+| [0030](adr/0030-form-questions-asked-once.md) | form questions the KB cannot answer are asked once; «🤖 LLM» answers from the KB |

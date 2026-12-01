@@ -43,3 +43,13 @@ Date: 2026-11-27 · Status: accepted (S4) · Implements ADR 0006, 0007, 0016
   platform starts in dry run, and the S4 done-condition requires 10 correct dry runs per platform.
 * Ashby forms are rendered by JavaScript; the scanner reads the rendered DOM through Playwright, but
   custom widgets (comboboxes) may need platform-specific handling. Workday is not attempted.
+
+## Update (2026-12-01)
+
+* Edge via `JOBPIPE_BROWSER_CHANNEL`, off-screen window, battery and no idle wait by default (see the
+  update in ADR 0006). Any other site goes through the `generic` applier (ADR 0029); questions the KB
+  cannot answer are asked once (ADR 0030).
+* A filled form waiting to be submitted is leased before a new fill, so approved submits never wait
+  behind fills.
+* Greenhouse's e-mailed security code is read from the mailbox, shown in Telegram and typed in only
+  after the owner taps «✅ Ввести».

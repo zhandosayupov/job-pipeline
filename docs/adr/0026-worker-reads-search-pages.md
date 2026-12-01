@@ -28,3 +28,8 @@ through the browser on the laptop instead, the one the worker already uses to ap
 * hh vacancies arrive only while the laptop is on and idle, so a scan queued during a busy hour waits.
 * If hh changes its page state, the parser raises an error, and the source shows `error` in
   selfcheck rather than silently returning nothing.
+
+## Update (2026-12-01)
+
+The worker no longer waits for AC power or an idle owner by default (ADR 0006 update), so hh scans
+run whenever the laptop is on and the worker is running.

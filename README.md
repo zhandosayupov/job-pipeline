@@ -11,23 +11,17 @@ plan: [docs/plan.html](docs/plan.html) · parked for later: [docs/TODO.md](docs/
 
 ## Status
 
-| sprint | scope | state |
-|---|---|---|
-| S0 | skeleton: config, SQLite + migrations, state machines, events, task queue, LLM router, bot (`/status` `/pause` `/resume`), systemd, provisioning, CI | done, deployed |
-| S1 | 10 sources, prefilter, dedupe, closures, daily digest | in review |
-| S2 | LLM labeling, shortlist, protected pool, Telegram cards with buttons, `/rate` | in review (stacked on S1) |
-| S3 | knowledge base, truth gate, CV tailoring (LaTeX), cover letter, approval cards | in review (stacked on S2) |
-| S4 | worker API, form resolution, two-phase submit, laptop worker (Playwright), Greenhouse/Lever/Ashby/hh appliers | in review (stacked on S3) |
-| S5 | Gmail inbox (IMAP), triage, funnel stages, reply drafts with Approve, hh alerts as a source, Telegram userbot | in review (stacked on S4) |
-| S7 | interview slots from your calendar (iCal), invites + reminders, WhatsApp via `/wa`, fill `[[ВПИШИ]]` from Telegram, `kb extract`, daily LLM ping, weekly Claude audit | in review (stacked on S6) |
-| S6 | selfcheck + dead-man's switch, backup restore test, digest funnel line, earned L2 for replies, provisioning rollback | in review (stacked on S5) |
+Sprints S0–S8 are merged and deployed; since 2026-12-01 applications go out for real (auto-apply,
+ADR 0016/0027). Collection, labeling, tailoring and the inbox run on the VM; the laptop worker fills
+and submits forms in an off-screen Edge window and reads job-board search pages the VM cannot fetch
+(hh.kz, ADR 0026). Any site with an "Apply" link goes through the generic applier (ADR 0029).
 
 ## Ground rules (enforced in code)
 
 * Every CV line, letter and answer comes from your fact base; unmatched claims block the item.
 * Applications are submitted automatically only when every check passes (not a protected company,
   every question answered from your KB, truth gate passed, dry run off, daily cap left); otherwise
-  you get an approval card. Code never sends a message: approved replies become Gmail/Telegram
+  the job waits in `/todo` or its form questions wait in `/questions`, each asked once (ADR 0028, 0030). Code never sends a message: approved replies become Gmail/Telegram
   drafts that you send; sensitive questions get your own answer or a placeholder.
 * One application per vacancy, ever. Every external side effect is journaled before it happens.
 * Everything carries an attention tag (`ok` / `needs_human` / `not_ok`), so you see what needs you.
@@ -79,11 +73,14 @@ git clone https://github.com/zhandosayupov/job-pipeline.git /tmp/jp && bash /tmp
 | `jobpipe pause` / `resume` / `status` | same as the bot commands |
 | `jobpipe llm ping` | one call through the LLM router |
 | `jobpipe run collect [--sources a,b] [--dry-run]` | fetch sources, prefilter, dedupe (timer: every 3 h, 08–23) |
-| `jobpipe run label [--limit N]` | LLM labeling + shortlist + cards (timer: 20 min after collect) |
-| `jobpipe run tailor [--limit N]` | CV + letter for application drafts, approval card (timer: hourly) |
+| `jobpipe run label [--limit N]` | LLM labeling + shortlist + one summary (timer: every 10 min, Nice=19) |
+| `jobpipe run tailor [--limit N]` | CV + letter for application drafts (timer: every 5 min, Nice=19; `settings.tailor.per_run`) |
 | `jobpipe kb check [--dir D]` | validate the knowledge base, run the truth gate over it |
-| `jobpipe run apply [--limit N]` | send approved applications to the worker (timer: weekdays 10–19) |
-| `jobpipe worker [--headed] [--login PLATFORM]` | the laptop browser worker |
+| `jobpipe run apply [--limit N]` | send approved applications to the worker (timer: every 20 min, weekdays 10–18) |
+| `jobpipe run inbox` | read job mail, triage, drafts (timer: every 15 min, 08–23) |
+| `jobpipe worker [--browser offscreen\|visible\|headless] [--login PLATFORM]` | the laptop browser worker (Edge via `JOBPIPE_BROWSER_CHANNEL`) |
+| `jobpipe tunnel` / `jobpipe userbot` | laptop: SSH tunnel to the worker API; Telegram userbot |
+| `jobpipe kb check\|extract` · `jobpipe selfcheck` · `jobpipe backup --verify` | KB tools, hourly checks, restore test |
 | `jobpipe run digest [--dry-run]` | daily digest to Telegram (timer: 09:00) |
 | `jobpipe jobs list [--state S]` / `jobs dropped` | inspect jobs, audit the filters |
 | `jobpipe backup` | online SQLite backup (timer: 03:00 Almaty) |

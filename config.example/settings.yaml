@@ -49,11 +49,13 @@ label:                      # S2 (spec §7)
   max_jobs_per_run: 200
   daily_max_jobs: 600         # budget guard: labeling stops for the day after this many
   shortlist_threshold: 60     # score >= this and action != skip -> shortlisted
-  alert_threshold: 80         # legacy instant cards (the bot now sends one summary per run)
   todo_min_score: 60          # /todo: shortlisted jobs from this score wait for your decision
-  max_cards_per_run: 10       # at most this many cards per labeling run, best first
   # Who the labels are for. Personal details belong only in your private copy of this file.
   profile: "Software engineer, about 3 years of C++ and backend experience. Prefers low-latency, trading, search, infrastructure and distributed-systems roles."
+
+tailor:                     # S3: `run tailor` every 5 minutes
+  per_run: 10               # drafts per run
+  llm_plan: true            # false: rank CV bullets by overlap with the job, no LLM (~7k tokens a draft saved)
 
 http:
   host: 127.0.0.1
