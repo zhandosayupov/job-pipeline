@@ -28,6 +28,9 @@ from .events import transition
 
 TEXT_FLAG = "questions.awaiting_text"
 NOT_ASKED_TOPICS = {"compensation"}
+# Work the owner has to do, not a fact to state: a take-home exercise, a test task, a code sample.
+WORK_ITEM = re.compile(r"exercise|assignment|take[- ]?home|coding (?:challenge|test)|test task|code sample|"
+                       r"тестов\w* задани", re.I)
 MAX_BUTTONS = 8
 
 
@@ -49,6 +52,8 @@ def record(conn: sqlite3.Connection, clock: Clock, app_id: str, company: str | N
     for f in unanswered:
         if not f.get("required") or f.get("kind") == "file":
             continue                     # files are the CV/letter, never a question for the owner
+        if WORK_ITEM.search(f.get("label", "")):
+            continue                     # reported with the application: «нужно тестовое задание»
         from .forms import topic_of
 
         if topic_of(f["label"]) in NOT_ASKED_TOPICS:

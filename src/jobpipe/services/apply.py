@@ -303,6 +303,11 @@ def _approval_text(title: str, url: str, data: dict, reasons: list[str]) -> str:
         lines.append(f"  • {labels.get(m['key'], m['key'])[:60]}: {v[:80]}")
     unanswered = form.get("unanswered") or []
     required = [f for f in unanswered if f.get("required")]
+    from .questions import WORK_ITEM
+
+    work = [f for f in required if WORK_ITEM.search(f.get("label", ""))]
+    if work:
+        lines.append("🧩 Нужно тестовое задание (сделай и подай сам): " + "; ".join(f["label"][:80] for f in work))
     optional = [f for f in unanswered if not f.get("required")]
     if required:
         lines.append("❗ Обязательные без ответа (без них не отправится):")

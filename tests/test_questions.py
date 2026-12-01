@@ -101,3 +101,9 @@ def test_queue_is_one_message_later_moves_back_and_known_answers_close(app_cfg, 
     clock.advance(1)
     text, _ = svc.question("n", a)                                      # «Позже»: to the end of the queue
     assert "SMS consent" in text
+
+
+def test_take_home_exercises_are_not_owner_questions(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    assert questions.record(conn, clock, "app:1", "Acme", [
+        {"label": "Exercise Submission (Shared URL)", "kind": "url", "required": True}]) == []
