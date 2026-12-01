@@ -95,6 +95,17 @@ class _Links(HTMLParser):
             self._href = None
 
 
+def looks_like_application(fields: list[FormField]) -> bool:
+    """An application form, not a board's newsletter box or a comment field: a file input for the CV,
+    or both a name and an e-mail field."""
+    if any(f.kind == "file" for f in fields):
+        return True
+    labels = [f.label.lower() for f in fields]
+    has_email = any(f.kind == "email" or "mail" in lbl for f, lbl in zip(fields, labels, strict=True))
+    has_name = any("name" in lbl for lbl in labels)
+    return has_email and has_name
+
+
 def apply_link(html: str, base_url: str, text_pattern: str) -> str | None:
     """The page's "Apply" link (absolute http(s) URL), preferring one that leaves the page's site."""
     p = _Links()
@@ -135,8 +146,8 @@ class Applier:
     def _follow_to_form(self) -> None:
         """Board or careers page -> the employer's application form, through its "Apply" link."""
         for _ in range(self.cfg.follow_hops):
-            if scan_form(self.page.html()):
-                return
+            if looks_like_application(scan_form(self.page.html())):
+                return                          # not a newsletter box or a comment field: the real form
             href = apply_link(self.page.html(), self.page.url(), self.cfg.apply_link_text)
             if href is None:
                 return                      # scan() reports "no form fields" with a screenshot

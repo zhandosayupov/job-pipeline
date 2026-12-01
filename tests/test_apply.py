@@ -763,3 +763,30 @@ def test_security_code_found_in_mail_and_entered_only_after_the_owners_tap(env, 
     svc = BotService(app_cfg, clock)
     assert "Ввожу код" in svc.code_decision("ok")
     assert api.take_code() == "X7k29QpA" and api.take_code() is None
+
+
+def test_generic_applier_skips_a_newsletter_box_and_follows_apply():
+    from jobpipe.worker.appliers import Applier, looks_like_application
+    from jobpipe.worker.scan import scan_form
+
+    board = ('<form><label for="nl">Email</label><input id="nl" type="email" name="newsletter"></form>'
+             '<textarea name="text" aria-label="Add comment"></textarea>'
+             '<a href="https://jobs.lever.co/acme/9">Apply for this position</a>')
+    assert not looks_like_application(scan_form(board))
+    form = ('<form><label for="n">Full name</label><input id="n" name="name">'
+            '<label for="e">Email</label><input id="e" type="email" name="email"></form>')
+    assert looks_like_application(scan_form(form))
+
+    class Hops(FakePage):
+        def __init__(self):
+            super().__init__(board)
+
+        def goto(self, url):
+            super().goto(url)
+            if "lever" in url:
+                self.page_html = form
+
+    page = Hops()
+    appliers = load_appliers(REPO / "config.example" / "appliers.yaml").platforms
+    Applier(appliers["generic"], page).open("https://weworkremotely.com/remote-jobs/acme")
+    assert page.actions[-1] == ("goto", "https://jobs.lever.co/acme/9/apply")
