@@ -90,9 +90,10 @@ def test_bot_text_answer_and_skip(app_cfg, clock):
 def test_queue_is_one_message_later_moves_back_and_known_answers_close(app_cfg, clock):
     setup_kb(app_cfg)
     conn = open_db(app_cfg.paths.db_path, clock)
-    a, _b, known = (questions.record(conn, clock, "app:1", "Acme", [{"label": lbl, "kind": "text", "required": True}])[0]
-                   for lbl in ("What percentage of time do you enjoy coding?", "SMS consent?",
-                               "How many years of industry experience do you have?"))
+    labels = ("What percentage of time do you enjoy coding?", "SMS consent?",
+              "How many years of industry experience do you have?")
+    a, _b, known = (questions.record(conn, clock, "app:1", "Acme",
+                                     [{"label": lbl, "kind": "text", "required": True}])[0] for lbl in labels)
     svc = BotService(app_cfg, clock)
     text, _ = svc.question("next")
     assert "Вопрос 1 из 2" in text and "percentage" in text           # years: from the roles, not asked
