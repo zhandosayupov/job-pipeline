@@ -587,3 +587,14 @@ def test_answers_derived_without_new_claims():
     assert got["#us"] == "Yes" and got["#pn"] == KB.profile.name
     assert got.get("#lin") == "Yes" or "linux" not in str(KB.profile.skills).lower()
     assert "#k8s" not in got                       # not in the KB: asked, never answered "No" by guess
+
+
+def test_unknown_country_visa_can_be_settled_by_policy():
+    from jobpipe.services.policy import needs_sponsorship
+
+    assert needs_sponsorship(PolicyCfg(), None) is None                           # default: ask
+    p = PolicyCfg(visa_when_country_unknown="needs_sponsorship")
+    assert needs_sponsorship(p, None) is True and needs_sponsorship(p, "KZ") is False
+    f = [FormField(key="#v", label="Do you require visa sponsorship?", kind="select", required=True,
+                   options=["Yes", "No"])]
+    assert {a.key: a.value for a in resolve(f, KB, p, job_country=None).answers}["#v"] == "Yes"

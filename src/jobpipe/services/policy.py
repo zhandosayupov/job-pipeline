@@ -42,7 +42,9 @@ def needs_sponsorship(policy: PolicyCfg, country: str | None) -> bool | None:
     """Whether to ask for visa sponsorship for a job in `country`. None when the country is unknown
     (then the question goes to the owner: never guess)."""
     if not country:
-        return None
+        # The owner may settle it: a citizen of a country few employers are in needs sponsorship nearly
+        # everywhere, so "unknown country" means "needs it" (policy.yaml: visa_when_country_unknown).
+        return True if policy.visa_when_country_unknown == "needs_sponsorship" else None
     return country.upper() not in {c.upper() for c in policy.work_authorized_countries}
 
 

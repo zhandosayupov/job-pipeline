@@ -141,6 +141,8 @@ class PlaywrightPage:
 
     def fill(self, key: str, value: str) -> None:
         loc = self._page.locator(key).first
+        if not loc.is_visible():
+            return              # a hidden field (Lever's US-only EEO block): not part of the visible form
         self._approach(loc)
         loc.click()
         loc.fill("")
@@ -240,6 +242,8 @@ class PlaywrightPage:
             return
         if kind == "select":
             loc = self._page.locator(key).first
+            if not loc.is_visible():
+                return          # a hidden list (Lever's US-only EEO block)
             self._approach(loc)
             loc.select_option(label=option)
         elif kind == "radio":

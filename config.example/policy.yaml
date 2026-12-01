@@ -24,6 +24,10 @@ daily_caps:          # applications per platform per day; the rest waits for tom
 auto_approve_min_score: null
 auto_approve_per_run: 10     # new applications per tailor run, to stay inside LLM quotas
 
+# Visa question for a job whose country is unknown: ask (a card) or needs_sponsorship (answer as
+# for a country outside work_authorized_countries). Questions that name a country decide alone.
+visa_when_country_unknown: ask
+
 # A message touching any of these always needs your Approve, whatever the level above.
 sensitive_topics:
   - compensation
