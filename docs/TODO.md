@@ -1,4 +1,4 @@
-# Later: after the main sprints (S0–S6)
+# Later: parked on purpose
 
 Ideas and decisions parked on purpose. Each item becomes an ADR or a sprint task when picked up.
 
@@ -44,7 +44,8 @@ Ideas and decisions parked on purpose. Each item becomes an ADR or a sprint task
 - **relocate.me**: HTML listing pages (robots.txt allows them; `/api/` is disallowed).
 - ~~Habr Career~~: S8 (its page JSON). **getmatch, Remowork**: rendered by JavaScript, need the browser worker.
 - ~~hh.kz search~~: S8 through the official API (needs your contact in `HH-User-Agent`); when the API
-  refuses the VM (403), `params.via: worker` reads the search pages in the laptop worker's browser.
+  refuses the VM (403), `params.via: worker` reads the search pages in the laptop worker's browser
+  (`scan.web`, ADR 0026). The same path can carry the JavaScript-rendered sites above.
 
 ## Tailoring (after S3)
 
@@ -60,8 +61,7 @@ Ideas and decisions parked on purpose. Each item becomes an ADR or a sprint task
 ## Applying (after S4)
 
 - **Mini App** for the approval queue (filter by `needs_human`, approve in a batch).
-- **Answering a question from Telegram**: reply to a card with the answer and save it to
-  `answers.yaml`, instead of editing the file.
+- ~~Answering a question from Telegram~~: done (`/questions`, ADR 0030; answers saved to the KB).
 - **LinkedIn Easy-Apply-only** postings: notification only (ADR 0011); **Workday**: not attempted.
 - **Ashby comboboxes** and other custom widgets may need platform-specific fill code.
 - **Live selector check**: a weekly dry run per platform that alerts when a selector stops matching.

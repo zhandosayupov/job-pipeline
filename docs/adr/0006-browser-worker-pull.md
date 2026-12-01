@@ -21,3 +21,10 @@ Chromium needs 400–700 MB, which the VM lacks. The laptop has a residential KZ
 
 ## Consequences
 Applications wait while the laptop is off. Tasks carry a TTL; expired ones go back to the owner.
+
+## Update (2026-12-01)
+
+The worker now drives the installed Edge (`JOBPIPE_BROWSER_CHANNEL=msedge`) in a normal window kept
+off the screen (`--browser offscreen`), shown only for a captcha or a code. It works on battery and
+does not wait for the owner to be idle by default (`--ac-only` and `--min-idle N` opt back in). The
+owner reaches the core over an SSH tunnel (`jobpipe tunnel`) instead of Tailscale; both work.

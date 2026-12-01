@@ -49,3 +49,9 @@ cards to act on, and a guarantee that target firms (the protected pool) are neve
   unquoted claim cannot push a job over the shortlist or alert threshold.
 * A job the model leaves out of its answer 3 times is dropped with `drop_rule = label_missing`
   instead of costing tokens every run. `/rate` stops after the 30-label sample.
+
+## Update (2026-12-01)
+
+Instant cards per job are replaced by one summary per labeling run, the `/todo` queue and a pinned
+dashboard (ADR 0028). `label.alert_threshold` and `label.max_cards_per_run` are accepted in
+`settings.yaml` but no longer used.

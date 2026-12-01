@@ -5,8 +5,12 @@
 * GCP Compute Engine `e2-micro` (2 shared vCPU, 1 GB), region `us-central1`, Debian 13 (trixie),
   30 GB **standard** persistent disk. Always Free regions: `us-central1`, `us-west1`, `us-east1`.
 * 2 GB swap file, journald capped at 200 MB.
-* One resident unit (`jobpipe-bot`) and oneshot units on timers (`jobpipe-queue` every minute,
-  `jobpipe-backup` 03:00 and `jobpipe-retention` 04:00 Almaty, i.e. 22:00 and 23:00 UTC).
+* One resident unit (`jobpipe-bot`) and oneshot units on timers: `jobpipe-queue` every minute,
+  `jobpipe-tailor` every 5 and `jobpipe-label` every 10 minutes (both `Nice=19`), `jobpipe-collect`
+  every 3 h 08–23, `jobpipe-apply` every 20 min on weekdays 10–18, `jobpipe-inbox` every 15 min 08–23,
+  `jobpipe-digest` 09:00, `jobpipe-selfcheck` hourly, `jobpipe-backup` 03:00 and `jobpipe-retention`
+  04:00 Almaty (22:00 and 23:00 UTC).
+* `tectonic` (CV to PDF) is installed by `provision.sh` as a static binary.
 
 ## Free Tier terms: verify at deploy time
 
@@ -100,8 +104,9 @@ jp run digest --dry-run                   # print what the 09:00 digest would se
 jp jobs dropped                           # why jobs were filtered out
 ```
 
-Timers: `jobpipe-collect.timer` (08, 11, 14, 17, 20, 23 Almaty), `jobpipe-label.timer` (20 minutes
-later) and `jobpipe-digest.timer` (09:00).
+Timers: `jobpipe-collect.timer` (08, 11, 14, 17, 20, 23 Almaty), `jobpipe-label.timer` (every 10
+minutes) and `jobpipe-digest.timer` (09:00). hh.kz is read by the laptop worker's browser
+(`params.via: worker`, task `scan.web`, ADR 0026) when its API refuses the VM.
 
 ## Labeling (S2)
 
@@ -109,7 +114,8 @@ later) and `jobpipe-digest.timer` (09:00).
 jp run label --limit 20                   # one small batch to check the LLM and the prompt
 ```
 
-Bot: `/shortlist`, `/funnel`, `/rate` (rate 30 labels: the S2 done-condition is >= 80% agreement),
+Bot: `/todo` (one job at a time, «↩️ Вернуть» undoes the last tap), `/questions`, `/shortlist`,
+`/funnel`, `/rate` (rate 30 labels: the S2 done-condition is >= 80% agreement), a pinned dashboard,
 `/protect <company>`, `/unprotect <company>`. Copy `config.example/protected.yaml` to
 `/var/lib/jobpipe/config/` and add companies you are in a process with.
 
@@ -135,7 +141,9 @@ jp run tailor --limit 1                                # one draft, card with CV
 
 Tailoring sends your CV facts to the LLM, pseudonymized. With only the free Gemini key (which may
 train on prompts) set `personal_on_training_providers: true` in `llm.yaml` to allow it, or add a
-provider that does not train on prompts. Without `tectonic` installed the card carries the `.tex`.
+provider that does not train on prompts. `settings.tailor.per_run` caps drafts per run and
+`settings.tailor.llm_plan: false` ranks CV bullets by overlap instead of an LLM plan (saves ~7k tokens a
+draft). Without `tectonic` the card carries the `.tex`.
 
 ## Browser worker on the laptop (S4)
 
@@ -158,14 +166,21 @@ a reboot heal on their own. In Task Manager they show as `jobpipe-tunnel.exe` an
 3. **On the laptop** (PowerShell, in the repository folder):
    ```powershell
    uv sync --group worker
-   uv run playwright install chromium
    mkdir $env:USERPROFILE\.jobpipe-worker
-   notepad $env:USERPROFILE\.jobpipe-worker\worker.env   # JOBPIPE_CORE_URL=http://<VM tailscale IP>:8080 and WORKER_TOKEN=...
+   notepad $env:USERPROFILE\.jobpipe-worker\worker.env   # JOBPIPE_CORE_URL=http://<VM tailscale IP>:8080, WORKER_TOKEN=..., JOBPIPE_BROWSER_CHANNEL=msedge
    uv run jobpipe worker --login hh --login-url https://hh.kz/account/login   # log in once, press Enter
    powershell -ExecutionPolicy Bypass -File ops\worker\install-worker.ps1
    ```
-4. **Dry runs first**: every platform starts with DRY_RUN on. Approve a CV card, wait for `jp run apply`
-   (or run it), check the dry-run report and screenshot. After 10 correct dry runs: `/dryrun hh off`.
+4. **Dry runs first**: every platform starts with DRY_RUN on. Approve a job in `/todo`, wait for
+   `jp run apply` (or run it), check the dry-run report and screenshot. After 10 correct dry runs:
+   `/dryrun hh off`.
+
+The worker drives the installed Edge (`JOBPIPE_BROWSER_CHANNEL=msedge`; without it Playwright's
+Chromium, which then needs `playwright install chromium`) in a normal window placed off the screen
+(`--browser offscreen`, the default). The window comes on screen only for a captcha or a code. It
+works on battery too and alongside the owner (`--min-idle 0`); `--ac-only` and `--min-idle N`
+restore the old behaviour. A Greenhouse security code e-mailed to you is found in the mailbox and
+shown in Telegram; it is typed in only after you tap «✅ Ввести».
 
 ## Inbox (S5)
 
