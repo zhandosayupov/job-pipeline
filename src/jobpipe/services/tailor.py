@@ -234,11 +234,12 @@ def _claims(rep: TruthReport) -> str:
 def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBase, router, notifier: Notifier,
         limit: int = 10) -> list[TailorResult]:
     """Tailor up to `limit` drafts and send their approval cards."""
-    from .cards import send_application_card
+    from .cards import auto_approve, send_application_card
 
     results = []
     if control.is_paused(conn):
         return results
+    auto_approve(conn, clock, cfg)              # policy.auto_approve_min_score: new work + approvals
     apps = conn.execute(
         "SELECT rowid, * FROM applications WHERE state = 'draft' "
         "AND json_array_length(COALESCE(json_extract(data_json, '$.blocked'), '[]')) = 0 "
@@ -279,4 +280,6 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBas
             transition(conn, clock, "application", app["id"], "ready", expected="tailoring", actor="tailor")
             send_application_card(conn, notifier, app["id"])
         results.append(r)
+    if results:
+        auto_approve(conn, clock, cfg)          # approve the ones just tailored (truth gate passed)
     return results

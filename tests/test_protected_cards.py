@@ -98,6 +98,30 @@ def test_job_actions(app_cfg, clock):
     assert "не найдена" in cards.handle_job_action(conn, clock, app_cfg, "go", 99999)
 
 
+def test_auto_approve_threshold(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    gh = "https://boards.greenhouse.io/acme/jobs/"
+    job(conn, clock, "hi", score=80, url=gh + "1")
+    job(conn, clock, "edge", score=75, company="Beta", url=gh + "2")
+    job(conn, clock, "low", score=74, company="Gamma", url=gh + "3")
+    job(conn, clock, "prot", score=95, company="IMC", protected=1, url=gh + "4")
+    job(conn, clock, "manual", score=90, company="Delta", url="https://delta.example/careers/5")
+    conn.execute("UPDATE jobs SET source = 'wwr', kind = 'aggregator' WHERE id = 'manual'")
+    assert cards.auto_approve(conn, clock, app_cfg) == (0, 0)                 # off by default
+    app_cfg.policy.auto_approve_min_score = 75
+    assert cards.auto_approve(conn, clock, app_cfg) == (2, 0)
+    made = {r[0] for r in conn.execute("SELECT job_id FROM applications")}
+    assert made == {"hi", "edge"}                     # not below 75, not protected, not a manual platform
+    assert json.loads(conn.execute("SELECT data_json FROM applications WHERE job_id='hi'").fetchone()[0])[
+        "auto_approved"]
+    for jid in ("hi", "edge"):                         # once tailored they become ready and get approved
+        transition(conn, clock, "application", f"app:{jid}", "tailoring")
+        transition(conn, clock, "application", f"app:{jid}", "ready")
+    assert cards.auto_approve(conn, clock, app_cfg) == (0, 2)
+    assert all(json.loads(r[0])["approved_cv"] for r in conn.execute("SELECT data_json FROM applications"))
+    assert cards.auto_approve(conn, clock, app_cfg) == (0, 0)                 # nothing twice
+
+
 def test_rating_flow(app_cfg, clock):
     conn = open_db(app_cfg.paths.db_path, clock)
     rowid = job(conn, clock, "a")

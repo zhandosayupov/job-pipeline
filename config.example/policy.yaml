@@ -17,6 +17,12 @@ daily_caps:          # applications per platform per day; the rest waits for tom
   lever: 10
   ashby: 10
 
+# Shortlisted jobs with a label score at least this, on a platform above, at a company that is not
+# protected: taken into work and their CV approved without your tap (current and future jobs).
+# The submit still passes every check above (dry run, caps, truth gate). null = always ask.
+auto_approve_min_score: null
+auto_approve_per_run: 10     # new applications per tailor run, to stay inside LLM quotas
+
 # A message touching any of these always needs your Approve, whatever the level above.
 sensitive_topics:
   - compensation

@@ -114,6 +114,55 @@ def handle_job_action(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, ac
     return "Неизвестное действие."
 
 
+def auto_approve(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> tuple[int, int]:
+    """policy.auto_approve_min_score: take high-scoring shortlisted jobs into work and approve their
+    CVs as the owner's tap would. Never a protected company; only platforms jobpipe applies on.
+    Returns (applications created, ready applications approved)."""
+    from .apply import platform_of
+
+    threshold = cfg.policy.auto_approve_min_score
+    if threshold is None:
+        return 0, 0
+    score = "CAST(json_extract(j.data_json, '$.label.score') AS INTEGER)"
+    created = 0
+    rows = conn.execute(
+        f"SELECT j.rowid, j.* FROM jobs j WHERE j.state = 'shortlisted' AND j.protected = 0 AND {score} >= ? "
+        "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id) "
+        f"ORDER BY {score} DESC", (threshold,)).fetchall()
+    for row in rows:
+        if created >= cfg.policy.auto_approve_per_run:
+            break
+        if platform_of(row["url"], row["source"]) not in cfg.policy.apply_platforms:
+            continue
+        if not handle_job_action(conn, clock, cfg, "go", row["rowid"]).startswith("✅"):
+            continue
+        app_id = f"app:{row['id']}"
+        data = json.loads(conn.execute("SELECT data_json FROM applications WHERE id = ?", (app_id,)).fetchone()[0]
+                          or "{}")
+        data["auto_approved"] = True
+        conn.execute("UPDATE applications SET data_json = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False),
+                                                                           app_id))
+        record_event(conn, clock, entity="application", entity_id=app_id, kind="auto_selected", actor="policy",
+                     data={"score": json.loads(row["data_json"] or "{}").get("label", {}).get("score"),
+                           "threshold": threshold})
+        created += 1
+    approved = 0
+    for app in conn.execute(
+            f"SELECT a.id, a.data_json FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.state = 'ready' "
+            f"AND j.protected = 0 AND {score} >= ?", (threshold,)).fetchall():
+        data = json.loads(app["data_json"] or "{}")
+        if data.get("approved_cv") or data.get("manual") or data.get("blocked"):
+            continue
+        data["approved_cv"] = True
+        data["auto_approved"] = True
+        conn.execute("UPDATE applications SET data_json = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False),
+                                                                           app["id"]))
+        record_event(conn, clock, entity="application", entity_id=app["id"], kind="approved", actor="policy",
+                     data={"what": "cv_letter", "threshold": threshold})
+        approved += 1
+    return created, approved
+
+
 # --- rating labels (S2 done-condition: owner agrees with >= 80% of 30 random labels) ----------
 
 RATING_SAMPLE = 30
