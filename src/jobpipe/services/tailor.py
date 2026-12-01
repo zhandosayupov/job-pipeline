@@ -68,6 +68,7 @@ class TailorResult:
     blocked: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     artifacts: dict[str, str] = field(default_factory=dict)
+    llm_unavailable: bool = False
 
 
 # --- deterministic helpers -----------------------------------------------------------------
@@ -178,7 +179,9 @@ def tailor_one(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: Knowl
     letter, letter_rep = _letter(router, kb, gate, job_text, plan, used, lang)
     if letter_rep is not None and not letter_rep.ok:
         res.blocked = [f"{c.kind}: {c.text}" for c in letter_rep.unmatched]
-    if letter is None:
+    if letter is None and letter_rep is None:
+        res.llm_unavailable = True        # quota or outage: retried next run, not the owner's problem
+    elif letter is None:
         res.blocked = res.blocked or ["письмо не получено от LLM"]
 
     # 4. render
@@ -257,6 +260,12 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBas
             log.exception("tailoring failed")
             notifier.send(f"Тейлоринг {job['company']} — {job['title']} упал: {type(e).__name__}: {str(e)[:200]}")
             continue
+        if r.llm_unavailable:
+            # No letter because the LLM was out of quota: back to draft quietly, tried again next run.
+            # Stop here: the next drafts would hit the same per-minute quota.
+            transition(conn, clock, "application", app["id"], "draft", expected="tailoring", actor="tailor",
+                       data={"retry": "llm unavailable"})
+            break
         data = json.loads(app["data_json"] or "{}")
         data.update({"artifacts": r.artifacts, "notes": r.notes, "blocked": r.blocked,
                      "tailored_at": iso(clock.now())})

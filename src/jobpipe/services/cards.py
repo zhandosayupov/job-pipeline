@@ -257,6 +257,11 @@ def auto_approve(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, create:
             break
         if platform_of(row["url"], row["source"]) not in cfg.policy.apply_platforms:
             continue
+        # One automatic application per company at a time (best-scoring job first): five
+        # applications to one employer on one day look like spam. The owner can still tap more.
+        if conn.execute("SELECT 1 FROM applications a JOIN jobs j2 ON j2.id = a.job_id WHERE lower(j2.company) = "
+                        "lower(?) AND a.state NOT IN ('withdrawn', 'rejected')", (row["company"],)).fetchone():
+            continue
         if not handle_job_action(conn, clock, cfg, "go", row["rowid"]).startswith("✅"):
             continue
         app_id = f"app:{row['id']}"

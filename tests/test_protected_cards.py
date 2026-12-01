@@ -119,6 +119,8 @@ def test_auto_approve_threshold(app_cfg, clock):
     assert json.loads(conn.execute("SELECT data_json FROM applications WHERE job_id='hi'").fetchone()[0])[
         "auto_approved"]
     assert all(json.loads(r[0])["approved_cv"] for r in conn.execute("SELECT data_json FROM applications"))
+    job(conn, clock, "hi2", score=85, url=gh + "6")                           # Acme again
+    assert cards.auto_approve(conn, clock, app_cfg) == (0, 0)                 # one auto application per company
     # an older ready application (made before this rule) above the threshold is approved too
     create_entity(conn, clock, "application", "app:low", columns={"job_id": "low", "idempotency_key": "k-low"},
                   data={"manual": False})

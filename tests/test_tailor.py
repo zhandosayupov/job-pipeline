@@ -274,9 +274,12 @@ def test_llm_down_uses_deterministic_plan_but_needs_a_letter(env, app_cfg, clock
         def complete(self, task, variables, schema=None, personal=False):
             raise LLMUnavailable(task, [])
 
-    [r] = tailor.run(env, clock, app_cfg, kb, Down(), RecordingNotifier())
-    assert not r.ok and r.blocked == ["письмо не получено от LLM"]
-    assert any("детерминированный план" in x for x in r.notes)
+    n = RecordingNotifier()
+    assert tailor.run(env, clock, app_cfg, kb, Down(), n) == []      # out of quota: quietly back to draft
+    state, data = app_state(env)
+    assert state == "draft" and not data.get("blocked") and not n.messages
+    [r] = tailor.run(env, clock, app_cfg, kb, FakeRouter(None, [GOOD_LETTER]), n)   # next run: plan still
+    assert r.ok and any("детерминированный план" in x for x in r.notes)           # deterministic, letter ok
 
 
 def test_application_buttons(env, app_cfg, clock, kb):
