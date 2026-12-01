@@ -122,6 +122,13 @@ def cmd_run(cfg: AppConfig, args) -> int:
         from .services.selfcheck import touch
 
         touch(conn, SystemClock(), args.what)
+    if args.what != "queue" or code == 0:            # queue runs every minute: refresh is cheap (hash)
+        try:
+            from .services import dashboard
+
+            dashboard.refresh(conn, cfg, SystemClock(), _notifier(cfg))
+        except Exception:                           # the dashboard must never fail a run
+            logging.getLogger(__name__).exception("dashboard refresh failed")
     return code
 
 
@@ -209,10 +216,13 @@ def _run(cfg: AppConfig, conn, args) -> int:
         notifier = _notifier(cfg)
         res = label.run(conn, SystemClock(), cfg, _router_factory(cfg, conn)(), notifier,
                         limit=args.limit)
-        sent = cards.send_cards(conn, notifier, res.shortlisted_ids, cfg.settings.label.alert_threshold,
-                                cfg.settings.label.max_cards_per_run)
+        summary = cards.label_summary(conn, cfg, res.shortlisted_ids)   # one message, not a card per job
+        sent = 0
+        if summary is not None:
+            waiting = len(summary[1]) > 0
+            sent = int(notifier.send(summary[0], buttons=summary[1] or None, silent=not waiting))
         print(f"labeled {res.labeled}, shortlisted {res.shortlisted} (protected {res.protected}), "
-              f"skipped {res.skipped}, failed batches {res.failed_batches}, cards sent {sent}"
+              f"skipped {res.skipped}, failed batches {res.failed_batches}, summary sent {sent}"
               + (", daily budget reached" if res.budget_stop else ""))
         return 0 if not res.failed_batches or res.labeled else 1
     if args.what == "digest":

@@ -86,14 +86,18 @@ def test_job_actions(app_cfg, clock):
     r1 = job(conn, clock, "a")
     r2 = job(conn, clock, "b")
     r3 = job(conn, clock, "c", protected=1, company="IMC")
-    assert "заявка создана" in cards.handle_job_action(conn, clock, app_cfg, "go", r1)
+    assert "подача без тебя" in cards.handle_job_action(conn, clock, app_cfg, "go", r1)
     assert "уже создана" in cards.handle_job_action(conn, clock, app_cfg, "go", r1)
     app = conn.execute("SELECT state, idempotency_key, data_json FROM applications").fetchone()
-    assert app[0] == "draft" and app[1] == "apply:acme:a" and json.loads(app[2]) == {"manual": False}
+    # «В работу» is the one decision: CV and letter need no second approval
+    assert app[0] == "draft" and app[1] == "apply:acme:a" and json.loads(app[2]) == {"manual": False,
+                                                                                     "approved_cv": True}
     assert "пропущена" in cards.handle_job_action(conn, clock, app_cfg, "skip", r2)
     assert conn.execute("SELECT state FROM jobs WHERE id='b'").fetchone()[0] == "skipped"
     assert "только черновик" in cards.handle_job_action(conn, clock, app_cfg, "go", r3)
-    assert "заявка создана" in cards.handle_job_action(conn, clock, app_cfg, "draft", r3)
+    assert "подашь сам" in cards.handle_job_action(conn, clock, app_cfg, "draft", r3)
+    assert "approved_cv" not in json.loads(conn.execute(
+        "SELECT data_json FROM applications WHERE job_id='c'").fetchone()[0])     # protected: manual draft
     assert "добавлена в protected" in cards.handle_job_action(conn, clock, app_cfg, "prot", r1)
     assert "не найдена" in cards.handle_job_action(conn, clock, app_cfg, "go", 99999)
 
@@ -114,12 +118,79 @@ def test_auto_approve_threshold(app_cfg, clock):
     assert made == {"hi", "edge"}                     # not below 75, not protected, not a manual platform
     assert json.loads(conn.execute("SELECT data_json FROM applications WHERE job_id='hi'").fetchone()[0])[
         "auto_approved"]
-    for jid in ("hi", "edge"):                         # once tailored they become ready and get approved
-        transition(conn, clock, "application", f"app:{jid}", "tailoring")
-        transition(conn, clock, "application", f"app:{jid}", "ready")
-    assert cards.auto_approve(conn, clock, app_cfg) == (0, 2)
     assert all(json.loads(r[0])["approved_cv"] for r in conn.execute("SELECT data_json FROM applications"))
+    # an older ready application (made before this rule) above the threshold is approved too
+    create_entity(conn, clock, "application", "app:low", columns={"job_id": "low", "idempotency_key": "k-low"},
+                  data={"manual": False})
+    conn.execute("UPDATE jobs SET data_json = json_set(data_json, '$.label.score', 76) WHERE id = 'low'")
+    transition(conn, clock, "application", "app:low", "tailoring")
+    transition(conn, clock, "application", "app:low", "ready")
+    assert cards.auto_approve(conn, clock, app_cfg, create=False) == (0, 1)
     assert cards.auto_approve(conn, clock, app_cfg) == (0, 0)                 # nothing twice
+
+
+def test_todo_queue_undo_and_summary(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    app_cfg.policy.auto_approve_min_score = 75
+    gh = "https://boards.greenhouse.io/acme/jobs/"
+    a = job(conn, clock, "a", score=70, url=gh + "1")
+    b = job(conn, clock, "b", score=65, company="Beta", url=gh + "2")
+    job(conn, clock, "auto", score=90, company="Gamma", url=gh + "3")          # goes by itself
+    job(conn, clock, "low", score=40, company="Low", url=gh + "4")            # below todo_min_score
+    p = job(conn, clock, "p", score=95, company="IMC", protected=1, url=gh + "5")
+    assert [r["id"] for r in cards.todo_rows(conn, app_cfg)] == ["p", "a", "b"]
+    text, btns = cards.todo_card(conn, app_cfg)
+    assert "Ждут решения: 3" in text and btns[0][0][1] == f"t:draft:{p}"
+    cards.todo_later(conn, clock, p)                                          # «Позже»: to the end, kept
+    assert [r["id"] for r in cards.todo_rows(conn, app_cfg)] == ["a", "b", "p"]
+    assert "снова первая" in cards.undo_job_action(conn, clock, app_cfg, "later", p)
+    cards.handle_job_action(conn, clock, app_cfg, "skip", b)
+    text, btns = cards.todo_card(conn, app_cfg, "⏭ Beta", ("skip", b))
+    assert text.startswith("⏭ Beta") and btns[-1] == [("↩️ Вернуть", f"u:skip:{b}")]
+    assert "снова ждёт" in cards.undo_job_action(conn, clock, app_cfg, "skip", b)
+    assert conn.execute("SELECT state FROM jobs WHERE id='b'").fetchone()[0] == "shortlisted"
+    cards.handle_job_action(conn, clock, app_cfg, "go", a)
+    assert "a" not in [r["id"] for r in cards.todo_rows(conn, app_cfg)]
+    assert "отозвана" in cards.undo_job_action(conn, clock, app_cfg, "go", a)
+    assert "a" in [r["id"] for r in cards.todo_rows(conn, app_cfg)]
+    assert "в работе" in cards.handle_job_action(conn, clock, app_cfg, "go", a)   # a fresh attempt
+    assert conn.execute("SELECT count(*) FROM applications WHERE job_id='a'").fetchone()[0] == 2
+    summary, sbtns = cards.label_summary(conn, app_cfg, ["auto", "b"])
+    assert "Новых в шортлисте: 2" in summary and "сам (≥75): 1" in summary and sbtns[0][0][1] == "t:next:0"
+    assert cards.label_summary(conn, app_cfg, []) is None
+
+
+def test_bot_service_todo_taps_through_one_card(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    a = job(conn, clock, "a", score=70)
+    job(conn, clock, "b", score=65, company="Beta")
+    svc = BotService(app_cfg, clock)
+    text, btns = svc.todo()
+    assert "Ждут решения: 2" in text and btns[0][0][1] == f"t:go:{a}"
+    text, btns = svc.todo("skip", a)
+    assert "пропущена" in text and "Beta" in text and btns[-1] == [("↩️ Вернуть", f"u:skip:{a}")]
+    text, _ = svc.undo("skip", a)
+    assert "снова ждёт" in text and "Ждут решения: 2" in text
+
+
+def test_dashboard_is_one_pinned_message_edited_in_place(app_cfg, clock):
+    from jobpipe.services import dashboard
+
+    conn = open_db(app_cfg.paths.db_path, clock)
+    job(conn, clock, "a", score=70)
+    n = RecordingNotifier()
+    assert dashboard.refresh(conn, app_cfg, clock, n)
+    assert len(n.posted) == 1 and n.pinned == [1000]
+    text = n.posted[1000][0]
+    assert text.startswith("📌 jobpipe") and "ждут решения: 1" in text and "Dry run" in text
+    assert dashboard.refresh(conn, app_cfg, clock, n) and len(n.posted) == 1   # unchanged: nothing sent
+    job(conn, clock, "b", score=66, company="Beta")
+    assert dashboard.refresh(conn, app_cfg, clock, n) and len(n.posted) == 1   # edited in place
+    assert "ждут решения: 2" in n.posted[1000][0]
+    n.fail_edit = True                                                         # deleted by the owner
+    job(conn, clock, "c", score=67, company="Gamma")
+    assert dashboard.refresh(conn, app_cfg, clock, n) and len(n.posted) == 2 and n.pinned == [1000, 1001]
+    assert not dashboard.refresh(conn, app_cfg, clock, object())               # notifier without editing
 
 
 def test_rating_flow(app_cfg, clock):

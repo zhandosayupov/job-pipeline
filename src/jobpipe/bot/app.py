@@ -35,6 +35,7 @@ from . import status as status_mod
 log = logging.getLogger(__name__)
 
 COMMANDS = [
+    BotCommand(command="todo", description="Разобрать вакансии по одной"),
     BotCommand(command="status", description="Состояние системы"),
     BotCommand(command="shortlist", description="Лучшие вакансии"),
     BotCommand(command="funnel", description="Воронка"),
@@ -49,6 +50,8 @@ COMMANDS = [
 
 HELP = (
     "Команды:\n"
+    "/todo — вакансии, которые ждут решения, по одной в одном сообщении (↩️ Вернуть — отменить)\n"
+    "📌 Закреплённое сообщение — сводка, обновляется само\n"
     "/status — очередь, запуски, LLM, источники, пауза\n"
     "/shortlist — лучшие вакансии после разметки\n"
     "/funnel — сколько вакансий и заявок на каждом этапе\n"
@@ -205,6 +208,48 @@ class BotService:
         with self._conn() as conn:
             return handle_job_action(conn, self.clock, self.cfg, action, rowid)
 
+    # --- /todo: one message the owner taps through --------------------------------------
+
+    def todo(self, action: str = "next", rowid: int = 0) -> tuple[str, list]:
+        """Apply a tap on the /todo card (go, draft, skip, prot, later, next) and return the next card."""
+        from ..services import cards
+
+        with self._conn() as conn:
+            note, undo = "", None
+            if action == "later":
+                cards.todo_later(conn, self.clock, rowid)
+                row = conn.execute("SELECT company, title FROM jobs WHERE rowid = ?", (rowid,)).fetchone()
+                note, undo = (f"➡️ {row['company']} — {row['title']}: в конец очереди." if row else ""), ("later", rowid)
+            elif action in ("go", "draft", "skip", "prot"):
+                note = cards.handle_job_action(conn, self.clock, self.cfg, action, rowid)
+                undo = (action, rowid)
+            text, buttons = cards.todo_card(conn, self.cfg, note, undo)
+        self.refresh_dashboard()
+        return text, buttons
+
+    def undo(self, action: str, rowid: int) -> tuple[str, list]:
+        from ..services import cards
+
+        with self._conn() as conn:
+            note = cards.undo_job_action(conn, self.clock, self.cfg, action, rowid)
+            text, buttons = cards.todo_card(conn, self.cfg, note)
+        self.refresh_dashboard()
+        return text, buttons
+
+    def refresh_dashboard(self) -> None:
+        from ..adapters.notifier.telegram import TelegramNotifier
+        from ..services import dashboard
+
+        token = self.cfg.secrets.get(self.cfg.settings.telegram.token_env)
+        if not token or not self.cfg.settings.telegram.owner_id:
+            return
+        try:
+            with self._conn() as conn:
+                notifier = TelegramNotifier(token, self.cfg.settings.telegram.owner_id)
+                dashboard.refresh(conn, self.cfg, self.clock, notifier)
+        except Exception:
+            log.exception("dashboard refresh failed")
+
     def app_action(self, action: str, rowid: int) -> str:
         from ..services.cards import handle_app_action
 
@@ -347,41 +392,93 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
             return
         await message.answer(card[0], reply_markup=_keyboard(card[1]), disable_web_page_preview=True)
 
+    async def _append_result(cb: CallbackQuery, result: str) -> None:
+        """The card itself shows what happened (no new message to scroll past)."""
+        if cb.message is None:
+            return
+        try:
+            body = cb.message.text or cb.message.caption or ""
+            await cb.message.edit_text(body + "\n\n" + result, reply_markup=None, disable_web_page_preview=True)
+        except Exception:
+            await cb.message.edit_reply_markup(reply_markup=None)
+            await cb.message.answer(result)
+        await asyncio.to_thread(service.refresh_dashboard)
+
+    @dp.message(Command("todo"))
+    async def _todo(message: Message) -> None:
+        text, buttons = await asyncio.to_thread(service.todo)
+        await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None,
+                             disable_web_page_preview=True)
+
+    async def _show_in_place(cb: CallbackQuery, text: str, buttons: list) -> None:
+        """Edit the tapped message into the next card; from the pinned dashboard, open a new one."""
+        await cb.answer()
+        if cb.message is None:
+            return
+        markup = _keyboard(buttons) if buttons else None
+        pinned = getattr(getattr(cb.message, "chat", None), "pinned_message", None)
+        if (cb.message.text and cb.message.text.startswith("📌")) or \
+                (pinned is not None and pinned.message_id == cb.message.message_id):
+            await cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
+            return
+        try:
+            await cb.message.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+        except Exception:                           # too old to edit or unchanged: send instead
+            await cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
+
+    @dp.callback_query(F.data.startswith("t:"))
+    async def _todo_button(cb: CallbackQuery) -> None:
+        _, action, rowid = cb.data.split(":", 2)
+        text, buttons = await asyncio.to_thread(service.todo, action, int(rowid))
+        await _show_in_place(cb, text, buttons)
+
+    @dp.callback_query(F.data.startswith("u:"))
+    async def _undo_button(cb: CallbackQuery) -> None:
+        _, action, rowid = cb.data.split(":", 2)
+        text, buttons = await asyncio.to_thread(service.undo, action, int(rowid))
+        await _show_in_place(cb, text, buttons)
+
+    @dp.callback_query(F.data.startswith("d:"))
+    async def _dashboard_button(cb: CallbackQuery) -> None:
+        await asyncio.to_thread(service.refresh_dashboard)
+        await cb.answer("Обновлено")
+
     @dp.callback_query(F.data.startswith("j:"))
     async def _job_button(cb: CallbackQuery) -> None:
+        """Older job cards: the card itself shows the result and a «Вернуть» button."""
         _, action, rowid = cb.data.split(":", 2)
         result = await asyncio.to_thread(service.job_action, action, int(rowid))
         await cb.answer(result[:190])
         if cb.message is not None:
-            await cb.message.edit_reply_markup(reply_markup=None)
-            await cb.message.answer(result, disable_web_page_preview=True)
+            undo = [[("↩️ Вернуть", f"u:{action}:{rowid}")]] if action in ("go", "draft", "skip", "prot") else []
+            try:
+                await cb.message.edit_text((cb.message.text or "") + "\n\n" + result,
+                                           reply_markup=_keyboard(undo) if undo else None,
+                                           disable_web_page_preview=True)
+            except Exception:
+                await cb.message.answer(result, disable_web_page_preview=True)
+        await asyncio.to_thread(service.refresh_dashboard)
 
     @dp.callback_query(F.data.startswith("a:"))
     async def _app_button(cb: CallbackQuery) -> None:
         _, action, rowid = cb.data.split(":", 2)
         result = await asyncio.to_thread(service.app_action, action, int(rowid))
         await cb.answer(result[:190])
-        if cb.message is not None:
-            await cb.message.edit_reply_markup(reply_markup=None)
-            await cb.message.answer(result)
+        await _append_result(cb, result)
 
     @dp.callback_query(F.data.startswith("s:"))
     async def _submit_button(cb: CallbackQuery) -> None:
         _, action, rowid = cb.data.split(":", 2)
         result = await asyncio.to_thread(service.submit_decision, action, int(rowid))
         await cb.answer(result[:190])
-        if cb.message is not None:
-            await cb.message.edit_reply_markup(reply_markup=None)
-            await cb.message.answer(result)
+        await _append_result(cb, result)
 
     @dp.callback_query(F.data.startswith("m:"))
     async def _message_button(cb: CallbackQuery) -> None:
         _, action, rowid = cb.data.split(":", 2)
         result = await asyncio.to_thread(service.message_decision, action, int(rowid))
         await cb.answer(result[:190])
-        if cb.message is not None:
-            await cb.message.edit_reply_markup(reply_markup=None)
-            await cb.message.answer(result)
+        await _append_result(cb, result)
 
     @dp.message(Command("wa"))
     async def _wa(message: Message, command: CommandObject) -> None:
@@ -474,7 +571,7 @@ async def run_bot(cfg: AppConfig) -> None:
 
     try:
         await bot.set_my_commands(COMMANDS)
-        await bot.send_message(owner_id, f"jobpipe-bot {__version__} запущен.", disable_notification=True)
+        await asyncio.to_thread(service.refresh_dashboard)     # no "started" message: the pin shows it
     except Exception:
         log.exception("startup message failed")
     try:
