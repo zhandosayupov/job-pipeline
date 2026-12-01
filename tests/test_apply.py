@@ -641,3 +641,22 @@ def test_emailed_code_after_the_click_waits_for_the_owner(env, app_cfg, clock):
     out = run_next(env, page)
     assert any(a[0] == "click" for a in page.actions)
     assert out["outcome"] != "applied" and "Нужен код из письма" in " ".join(notifier.messages)
+
+
+def test_submit_outcomes_confirmation_new_text_only_and_field_errors():
+    from jobpipe.worker.appliers import Applier, ApplyError
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["greenhouse"]
+    # a phrase already in the page before the click is not a confirmation
+    page = FakePage(FORM + "<p>Thank you for your interest in Acme.</p>",
+                    confirm_html=FORM + "<p>Thank you for your interest in Acme.</p>")
+    assert Applier(cfg, page).submit() is False
+    # a field error after the click: the site refused, nothing went out
+    page = FakePage(FORM, confirm_html=FORM + '<div class="helper-text--error">This field is required.</div>')
+    a = Applier(cfg, page)
+    with pytest.raises(ApplyError, match="refused"):
+        a.submit()
+    assert a.rejected
+    # a generic confirmation that appears only after the click
+    page = FakePage(FORM, confirm_html="<h1>Your application has been received</h1>")
+    assert Applier(cfg, page).submit() is True

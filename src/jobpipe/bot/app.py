@@ -269,6 +269,12 @@ class BotService:
                 return questions.ask_text(conn, self.clock, qid), []
             elif action == "n":
                 questions.later(conn, self.clock, qid)
+            elif action == "l":
+                from ..cli import _router_factory
+                from ..services import kb as kbmod
+
+                kb = kbmod.load(self.cfg.paths.home / "kb")
+                note = questions.llm_answer(conn, self.clock, self.cfg, qid, _router_factory(self.cfg, conn, kb)(), kb)
             elif action == "x":
                 note = questions.skip(conn, self.clock, qid)
             text, buttons = questions.next_card(conn, self.clock, self.cfg, note)

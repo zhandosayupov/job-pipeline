@@ -92,7 +92,8 @@ _PROFILE: list[tuple[str, re.Pattern]] = [
 ]
 _RESUME = re.compile(r"resume|cv\b|curriculum|резюме", re.I)
 _LETTER = re.compile(r"cover letter|motivation|why .*(?:join|interested|company)|^why [\w .&'-]{1,40}\?$|"
-                     r"why do you want|why are you interested|сопроводительн|почему (?:вы )?(?:хотите|мы)", re.I)
+                     r"why do you want|why are you interested|what attracted you|what (?:excites|interests) you|"
+                     r"what draws you|сопроводительн|почему (?:вы )?(?:хотите|мы)", re.I)
 _YES = re.compile(r"^(yes|да)\b", re.I)
 _NO = re.compile(r"^(no|нет)\b", re.I)
 

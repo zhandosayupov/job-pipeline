@@ -95,6 +95,11 @@ tasks:
     prompt_version: v1
     temperature: 0.3
     max_tokens: 1200
+  form_answer:                       # an application form question, on the owner's «🤖 LLM» tap; truth-gated
+    chain: [gemini]
+    prompt_version: v1
+    temperature: 0.3
+    max_tokens: 800
   triage:                            # S5: one recruiter message -> category, questions, topics (pseudonymized)
     chain: [gemini]
     prompt_version: v1

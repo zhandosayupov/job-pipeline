@@ -213,6 +213,9 @@ class Worker:
             confirmed = applier.submit()
         except ApplyError as e:
             _safe_shot(page, shot)
+            if getattr(applier, "rejected", False):
+                # the site showed field errors after the click: it refused the form, nothing went out
+                return self.core.result(task, "submit", {"clicked": False, "error": str(e)}, shot)
             if getattr(applier, "clicked", False):
                 # raised after the click (a post-click check): it may have gone out (S4 review)
                 return self.core.result(task, "submit", {"clicked": True, "confirmed": False, "error": str(e)}, shot)
