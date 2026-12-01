@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import tempfile
 import time
 from collections.abc import Callable
@@ -23,6 +24,8 @@ from .appliers import Applier, ApplierCfg, ApplyError
 from .page import Page
 
 log = logging.getLogger("jobpipe.worker")
+_STATE = re.compile(r'<template[^>]*id="HH-Lux-InitialState"[^>]*>.*?</template>', re.S)
+_CAPTCHA = re.compile(r"captcha|Подтвердите, что вы не робот|не робот", re.I)
 
 
 @dataclass
@@ -86,7 +89,38 @@ class Worker:
 
     # --- one task ------------------------------------------------------------------------
 
+    def scan(self, task: dict) -> dict:
+        """Read a board's search pages in the logged-in browser and hand them to the VM, which parses
+        them. A captcha or login page stops the scan (nothing is bypassed); the VM reports it."""
+        page = self.page_factory(task["platform"])
+        pages: list[dict] = []
+        try:
+            for url in task.get("urls", [])[:20]:
+                try:
+                    page.goto(url)
+                    page.wait(2)
+                    html = page.html()
+                except Exception as e:  # timeouts: report this page, keep the rest
+                    pages.append({"url": url, "error": f"{type(e).__name__}: {str(e)[:200]}"})
+                    continue
+                if _CAPTCHA.search(html) and not _STATE.search(html):
+                    pages.append({"url": url, "error": "captcha or bot check: left for the owner, not bypassed"})
+                    break
+                m = _STATE.search(html)
+                pages.append({"url": url, "html": m.group(0) if m else html[:2_000_000]})
+                self.sleep(3)           # one page at a time, at a person's pace
+        finally:
+            page.close()
+        payload = {"task_id": task["task_id"], "kind": "scan", "app_id": f"scan:{task['source']}",
+                   "result": {"source": task["source"], "pages": pages}}
+        r = self.core.client.post("/worker/result",
+                                  files=[("json", (None, json.dumps(payload), "application/json"))])
+        r.raise_for_status()
+        return r.json()
+
     def handle(self, task: dict) -> dict:
+        if task["type"] == "scan.web":
+            return self.scan(task)
         platform = task["platform"]
         acfg = self.appliers.get(platform)
         tmp = Path(tempfile.mkdtemp(prefix="jobpipe-"))
@@ -205,7 +239,7 @@ class Worker:
                     continue
                 task = self.core.lease(wait=25)
                 if task:
-                    log.info("task %s %s", task["type"], task["app_id"])
+                    log.info("task %s %s", task["type"], task.get("app_id") or task.get("source"))
                     self.handle(task)
             except httpx.HTTPError as e:
                 log.warning("core unreachable: %s", type(e).__name__)

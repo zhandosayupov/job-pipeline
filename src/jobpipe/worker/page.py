@@ -6,6 +6,7 @@ the owner once. No stealth patches, no fingerprint changes, no proxies (ADR 0012
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Protocol
 
@@ -32,7 +33,11 @@ class PlaywrightPage:
 
         self._pw = sync_playwright().start()
         profile_dir.mkdir(parents=True, exist_ok=True)
-        self._ctx = self._pw.chromium.launch_persistent_context(str(profile_dir), headless=headless)
+        # JOBPIPE_BROWSER_CHANNEL=msedge (or chrome) uses the browser installed on the laptop instead of
+        # Playwright's bundled Chromium, e.g. when the bundled one cannot start on this Windows build.
+        channel = os.environ.get("JOBPIPE_BROWSER_CHANNEL") or None
+        self._ctx = self._pw.chromium.launch_persistent_context(str(profile_dir), headless=headless,
+                                                                channel=channel)
         self._ctx.set_default_timeout(timeout_ms)
         self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
 

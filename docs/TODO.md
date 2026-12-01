@@ -43,7 +43,8 @@ Ideas and decisions parked on purpose. Each item becomes an ADR or a sprint task
   Options: run it on the laptop worker (S4), or a small own client for the public guest search.
 - **relocate.me**: HTML listing pages (robots.txt allows them; `/api/` is disallowed).
 - ~~Habr Career~~: S8 (its page JSON). **getmatch, Remowork**: rendered by JavaScript, need the browser worker.
-- ~~hh.kz search~~: S8 through the official API (needs your contact in `HH-User-Agent`).
+- ~~hh.kz search~~: S8 through the official API (needs your contact in `HH-User-Agent`); when the API
+  refuses the VM (403), `params.via: worker` reads the search pages in the laptop worker's browser.
 
 ## Tailoring (after S3)
 

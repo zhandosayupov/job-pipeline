@@ -281,6 +281,8 @@ def cmd_worker(cfg: AppConfig, args) -> int:
     env = parse_env_file((wdir / "worker.env").read_text(encoding="utf-8")) if (wdir / "worker.env").exists() else {}
     core_url = args.core or env.get("JOBPIPE_CORE_URL") or os.environ.get("JOBPIPE_CORE_URL")
     token = env.get("WORKER_TOKEN") or os.environ.get("WORKER_TOKEN")
+    if env.get("JOBPIPE_BROWSER_CHANNEL"):          # msedge / chrome instead of bundled Chromium
+        os.environ.setdefault("JOBPIPE_BROWSER_CHANNEL", env["JOBPIPE_BROWSER_CHANNEL"])
     if not core_url or not token:
         print(f"set JOBPIPE_CORE_URL and WORKER_TOKEN in {wdir / 'worker.env'}", file=sys.stderr)
         return 1
