@@ -112,6 +112,10 @@ def test_cv_layout_projects_awards_education_entries(kb):
     assert r"\cventry{Contest Finalist}{December 2023}" in tex
     assert "August 2020 - June 2025" in tex and r"\item Coursework: Algorithms" in tex
     assert "Open to relocation: London, Dubai" in tex
+    assert render._group_name("testing_and_ci") == "Testing and CI"
+    assert render._group_name("ml and data") == "ML and data"
+    assert render._phone("+70001112233") == "+7 000 111 22 33" and render._phone("+44 20 1234") == "+44 20 1234"
+    assert render._tex("2x better, 4.5x faster") == r"2$\times$ better, 4.5$\times$ faster"
     assert "BSc CS" in " ".join(kb.profile.education_lines())
     from jobpipe.services.truth import TruthGate, _experience_years
 

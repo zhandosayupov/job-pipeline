@@ -90,6 +90,8 @@ class Profile(_M):
             else:
                 out.append(", ".join(x for x in (e.degree, e.institution, e.location,
                                                  "-".join(x for x in (e.start, e.end or "present") if x)) if x))
+                if "bachelor of science" in e.degree.lower():
+                    out.append("BSc")              # the usual abbreviation of the same degree
                 out += e.notes
         return out
     skills: dict[str, list[str]] = Field(default_factory=dict)  # group -> items, all must be backed by facts

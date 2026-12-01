@@ -33,6 +33,8 @@ class CvContent:
 _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
            "November", "December"]
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
+_TIMES = re.compile(r"(\d)x(?=[\s.,;:)]|$)")          # "2x", "4.5x" -> 2×, 4.5×
+_ACRONYMS = {"ci", "ml", "ai", "api", "sql", "ui", "qa", "os", "hft", "cd"}
 
 
 def _month(ym: str | None) -> str:
@@ -51,7 +53,8 @@ def _span(start: str | None, end: str | None) -> str:
 
 def _tex(s: str) -> str:
     """Escape, then turn **bold** (allowed in fact wordings) into \textbf."""
-    return _BOLD.sub(lambda m: r"\textbf{" + m.group(1) + "}", tex_escape(s))
+    out = _BOLD.sub(lambda m: r"\textbf{" + m.group(1) + "}", tex_escape(s))
+    return _TIMES.sub(r"\1$\\times$", out)
 
 
 def _items(lines: list[str]) -> str:
@@ -63,14 +66,23 @@ def _short_link(url: str) -> str:
 
 
 def _group_name(g: str) -> str:
-    g = g.replace("_", " ").strip()
-    return g[:1].upper() + g[1:]
+    words = [w.upper() if w.lower() in _ACRONYMS else w for w in g.replace("_", " ").split()]
+    out = " ".join(words)
+    return out[:1].upper() + out[1:]
+
+
+def _phone(p: str) -> str:
+    """+7XXXXXXXXXX -> +7 XXX XXX XX XX (Kazakhstan/Russia); other numbers as written."""
+    d = re.sub(r"[^\d+]", "", p)
+    if re.fullmatch(r"\+7\d{10}", d):
+        return f"{d[:2]} {d[2:5]} {d[5:8]} {d[8:10]} {d[10:]}"
+    return p
 
 
 def build_tex(kb: KnowledgeBase, content: CvContent, template: Path | None = None) -> str:
     tpl = Template((template or REPO_ROOT / "templates" / "cv.tex").read_text(encoding="utf-8"))
     p = kb.profile
-    line1 = [x for x in (p.location, p.phone, p.email) if x]
+    line1 = [x for x in (p.location, _phone(p.phone) if p.phone else None, p.email) if x]
     line2 = [_short_link(u) for u in p.links.values()]
     if p.relocation:
         line2.append(f"Open to relocation: {p.relocation}")
@@ -99,8 +111,9 @@ def build_tex(kb: KnowledgeBase, content: CvContent, template: Path | None = Non
                 head += rf" \textit{{({tex_escape(r.location)})}}"
         return rf"\cventry{{{head}}}{{{_span(r.start, r.end)}}}" + "\n" + _items(items) + r"\vspace{4pt}"
 
-    jobs = [role_block(r) for r in kb.roles if r.kind == "job" and by_role.get(r.id)]
-    projects = [role_block(r) for r in kb.roles if r.kind == "project" and by_role.get(r.id)]
+    newest_first = sorted(kb.roles, key=lambda r: (r.end or "9999", r.start), reverse=True)
+    jobs = [role_block(r) for r in newest_first if r.kind == "job" and by_role.get(r.id)]
+    projects = [role_block(r) for r in newest_first if r.kind == "project" and by_role.get(r.id)]
     loose = [w for _, w in general.get("project", [])]
     if loose:
         projects.append(_items(loose))
@@ -150,7 +163,12 @@ def tectonic_available() -> bool:
 
 
 def pdf_pages(pdf: Path) -> int:
-    """Page count from the PDF page tree (good enough for tectonic output)."""
+    """Page count: tectonic's log ("Output written on x.xdv (1 page"), else the PDF page tree."""
+    log = pdf.with_suffix(".log")
+    if log.exists():
+        m = re.search(r"Output written on .*?\((\d+) pages?", log.read_text(encoding="utf-8", errors="replace"))
+        if m:
+            return int(m.group(1))
     data = pdf.read_bytes()
     counts = [int(x) for x in re.findall(rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)", data)]
     return max(counts) if counts else len(re.findall(rb"/Type\s*/Page\b", data))
