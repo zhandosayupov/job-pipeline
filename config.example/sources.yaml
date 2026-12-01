@@ -78,6 +78,9 @@ sources:
 
   # hh.kz / hh.ru official API (S8). hh requires HH-User-Agent with a real contact: put yours in
   # your private copy, e.g. contact: "jobpipe/0.1 (you@yourmail)". Areas: kz, ru, by, uz.
+  # The API refuses data-centre IPs (403). Then set `via: worker`: the laptop worker reads the search
+  # pages in its logged-in browser (jobpipe worker --login hh ...) and the VM parses them. A captcha
+  # stops the source and tells you; nothing is bypassed. Uses areas/queries/max_pages/period_days.
   hh:
     enabled: false
     params: {contact: null, areas: [kz], queries: ["c++", "backend"], per_page: 50, max_pages: 3, period_days: 7}

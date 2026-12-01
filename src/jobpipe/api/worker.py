@@ -7,7 +7,7 @@ set settings.yaml `http.host` to the VM's Tailscale address (never open the port
   GET  /worker/lease?worker=&wait= long-poll up to `wait` s (<= 25) -> {"task": {...}} or {"task": null}
   POST /worker/resolve             {"app_id", "fields": [FormField]} -> {"answers": [...], "unanswered": [...]}
   GET  /worker/artifact/{app}/{name}  CV (pdf|tex) or letter file of an application
-  POST /worker/result              multipart: "json" {"task_id", "kind": fill|submit|tg_draft, "app_id",
+  POST /worker/result              multipart: "json" {"task_id", "kind": fill|submit|tg_draft|scan, "app_id",
                                    "result"}, optional "screenshot" file
   POST /worker/inbound             {"messages": [...]} from the Telegram userbot (S5): stored and triaged
 
@@ -31,11 +31,12 @@ from ..clock import Clock, SystemClock, iso
 from ..config.settings import AppConfig
 from ..services import apply as ap
 from ..services import control
+from ..services.collect import WEB_SCAN
 from ..services.forms import FormField
 from ..services.queue import Queue
 
-TASK_TYPES = [ap.FILL, ap.SUBMIT]
-WORKER_TYPES = {ap.FILL, ap.SUBMIT, "tg.draft"}
+TASK_TYPES = [ap.FILL, ap.SUBMIT, WEB_SCAN]
+WORKER_TYPES = {ap.FILL, ap.SUBMIT, WEB_SCAN, "tg.draft"}
 
 
 class WorkerAPI:
@@ -159,6 +160,14 @@ class WorkerAPI:
         kind, app_id, task_id = payload["kind"], payload["app_id"], int(payload["task_id"])
         with self._conn() as conn:
             q = Queue(conn, self.clock, self.cfg.settings.queue)
+            if kind == "scan":
+                from ..services.collect import Collector
+
+                r = payload["result"]
+                res = Collector(conn, self.clock, self.cfg, None, self.notifier).ingest_web_scan(
+                    str(r.get("source")), list(r.get("pages") or [])[:50])
+                q.complete(task_id)
+                return {"outcome": res.status, "new": res.new}
             if kind == "tg_draft":
                 se = control.SideEffects(conn, self.clock)
                 ok = bool(payload["result"].get("ok"))

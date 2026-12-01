@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from ..adapters.http import Http
 from ..adapters.sources import ATS_SOURCES, SOURCES, FetchOutcome, SourceContext
+from ..adapters.sources.russian import hh_search_urls, parse_hh_search
 from ..adapters.storage.db import tx
 from ..clock import Clock, iso
 from ..config.settings import AppConfig
@@ -28,6 +29,9 @@ from .protected import ProtectedPool
 log = logging.getLogger(__name__)
 LIVE_STATES = ("prefiltered", "labeled", "shortlisted")
 DESCRIPTION_CHARS = 8000
+WEB_SCAN = "scan.web"                      # leased by the laptop worker only (no VM handler)
+WEB_SCAN_URLS = {"hh": hh_search_urls}
+WEB_SCAN_PARSERS = {"hh": parse_hh_search}
 
 
 @dataclass
@@ -105,6 +109,8 @@ class Collector:
             self._record_run(res, started)
             return res
         scfg = self.cfg.sources.sources[name]
+        if scfg.params.get("via") == "worker":
+            return self._queue_web_scan(name, dict(scfg.params), started)
         companies = (
             [c for c in self.cfg.companies.companies if c.ats == name and c.enabled] if name in ATS_SOURCES else []
         )
@@ -128,6 +134,45 @@ class Collector:
         self._record_run(res, started)
         self._health(name)
         log.info("source done", extra={"data": res.__dict__})
+        return res
+
+    def _queue_web_scan(self, name: str, params: dict, started: str) -> SourceResult:
+        """A board whose API refuses the VM (hh: 403) is read by the laptop worker in its logged-in
+        browser: queue the search pages once per hour; the pages come back to ingest_web_scan()."""
+        from .queue import Queue
+
+        urls = WEB_SCAN_URLS[name](params) if name in WEB_SCAN_URLS else []
+        res = SourceResult(name, "ok" if urls else "error",
+                           errors=[] if urls else [f"{name}: no worker scan for this source"])
+        if urls:
+            hour = self.clock.now().strftime("%Y-%m-%dT%H")
+            Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
+                WEB_SCAN, {"source": name, "platform": name, "urls": urls},
+                idempotency_key=f"{WEB_SCAN}:{name}:{hour}", max_attempts=1)
+        self._record_run(res, started)
+        return res
+
+    def ingest_web_scan(self, source: str, pages: list[dict]) -> SourceResult:
+        """Search pages the worker read: parse each, then the usual prefilter and dedupe."""
+        from ..adapters.http import FetchError
+
+        postings: list[Posting] = []
+        errors: list[str] = []
+        for p in pages:
+            if p.get("error"):
+                errors.append(f"{p.get('url')}: {p['error']}"[:300])
+                continue
+            try:
+                postings += WEB_SCAN_PARSERS[source](p.get("html") or "", p.get("url") or "")
+            except (FetchError, ValueError, KeyError) as e:
+                errors.append(f"{p.get('url')}: {e}"[:300])
+        res = self.ingest_postings(source, postings) if postings else SourceResult(source, "ok")
+        if errors:
+            res.errors += errors
+            res.status = "partial" if postings else ("blocked" if any("captcha" in e or "login" in e
+                                                                       for e in errors) else "error")
+            self._record_run(res, iso(self.clock.now()))
+            self._health(source)
         return res
 
     def _ingest(self, p: Posting, res: SourceResult) -> None:

@@ -71,6 +71,79 @@ class HabrCareer:
         return out
 
 
+_HH_STATE = re.compile(r'<template[^>]*id="HH-Lux-InitialState"[^>]*>(.*?)</template>', re.S)
+_HH_COUNTRY = {"kz": "KZ", "ru": "RU", "by": "BY", "uz": "UZ"}
+
+
+def hh_search_urls(params: dict) -> list[str]:
+    """Search pages the laptop worker opens in its logged-in browser (the API refuses the VM's IP)."""
+    from urllib.parse import urlencode
+
+    urls = []
+    for area in params.get("areas", ["kz"]):
+        host = "hh.ru" if area == "ru" else "hh.kz"
+        for q in params.get("queries", ["c++"]):
+            for page in range(int(params.get("max_pages", 2))):
+                query = {"text": q, "area": HH_AREAS.get(area, area), "order_by": "publication_time",
+                         "items_on_page": 50, "page": page}
+                if params.get("period_days"):
+                    query["search_period"] = params["period_days"]
+                urls.append(f"https://{host}/search/vacancy?{urlencode(query)}")
+    return urls
+
+
+def _first(d: dict, *keys):
+    for k in keys:
+        v = d.get(k)
+        if v not in (None, "", {}, []):
+            return v
+    return None
+
+
+def parse_hh_search(html: str, url: str = "") -> list[Posting]:
+    """Vacancies from an hh search page: the page carries its state as JSON in
+    <template id="HH-Lux-InitialState">. Raises FetchError when the layout is not recognised."""
+    m = _HH_STATE.search(html)
+    if not m:
+        raise FetchError("hh: no HH-Lux-InitialState in the page (layout changed, captcha or login page?)")
+    import html as htmllib
+
+    state = json.loads(htmllib.unescape(m.group(1)))
+    res = state.get("vacancySearchResult") or {}
+    if "vacancies" not in res:
+        raise FetchError("hh: no vacancySearchResult.vacancies in the page state")
+    area = "ru" if "//hh.ru" in url else "kz"
+    out = []
+    for v in res.get("vacancies") or []:
+        vid = _first(v, "vacancyId", "id")
+        if vid is None:
+            continue
+        comp = v.get("company") or {}
+        c = v.get("compensation") or {}
+        salary = None
+        if not c.get("noCompensation") and (c.get("from") or c.get("to")):
+            salary = _salary({"from": c.get("from"), "to": c.get("to"),
+                              "currency": c.get("currencyCode") or c.get("currency")})
+        snip = v.get("snippet") or {}
+        desc = html_to_text(" ".join(str(x) for x in (snip.get("req"), snip.get("resp"), snip.get("requirement"),
+                                                      snip.get("responsibility")) if x))
+        pub = v.get("publicationTime")
+        pub = pub.get("$") if isinstance(pub, dict) else pub
+        ws = v.get("workSchedule")
+        sched = v.get("@workSchedule") or (ws.get("id") if isinstance(ws, dict) else ws)
+        formats = [str(x.get("@workFormat") if isinstance(x, dict) else x) for x in v.get("workFormats") or []]
+        remote = "удалённо" if sched == "remote" or "REMOTE" in formats else None
+        link = (v.get("links") or {}).get("desktop") or f"https://{'hh.ru' if area == 'ru' else 'hh.kz'}/vacancy/{vid}"
+        out.append(Posting(
+            source="hh", kind="aggregator", source_job_id=str(vid),
+            company=_first(comp, "visibleName", "name") or "", title=v.get("name") or "",
+            url=link.split("?")[0], description=desc or (v.get("name") or ""),
+            location=(v.get("area") or {}).get("name"), country=_HH_COUNTRY.get(area), remote=remote,
+            posted_at=iso_utc(pub) if pub else None, salary_text=salary,
+            extra={"schedule": sched, "via": "worker"}))
+    return out
+
+
 class HeadHunter:
     name = "hh"
     kind = "aggregator"
