@@ -44,6 +44,10 @@ class ApplierCfg(BaseModel):
     apply_link_text: str = r"\b(apply|apply now|apply for this (job|position|role)|submit application)\b|" \
                            r"откликнуться|подать заявку|отклик"
     host_suffixes: dict[str, str] = Field(default_factory=dict)  # "jobs.lever.co": "/apply"
+    # hh: «Откликнуться» often sends the response at once, so the reveal clicks happen only when
+    # submitting (never during a fill), and a page with no form fields is fine.
+    click_on_submit: bool = False
+    fields_optional: bool = False
 
 
 class AppliersCfg(BaseModel):
@@ -135,7 +139,7 @@ class Applier:
     def open(self, url: str) -> None:
         self.page.goto(url.rstrip("/") + self.cfg.url_suffix if self.cfg.url_suffix else url)
         self.page.wait(self.cfg.settle_s)
-        for sel in self.cfg.reveal_clicks:
+        for sel in ([] if self.cfg.click_on_submit else self.cfg.reveal_clicks):
             if not self.page.exists(sel):
                 raise ApplyError(f"reveal selector not found: {sel}")
             self.page.click(sel)
@@ -168,12 +172,16 @@ class Applier:
         return any('data-size="invisible"' not in m.group(0).lower() for m in _WIDGET.finditer(html))
 
     def scan(self) -> list[FormField]:
+        if self.cfg.click_on_submit:
+            return []          # hh: the vacancy page's own inputs (search, filters) are not the response
         fields = scan_form(self.page.html())
         for _ in range(5):                       # single-page apps (Ashby) draw the form late
             if fields:
                 break
             self.page.wait(2.5)
             fields = scan_form(self.page.html())
+        if not fields and self.cfg.fields_optional:
+            return []                                # hh: a response needs no form
         if not fields:
             raise ApplyError("no form fields found on the page")
         read = getattr(self.page, "combobox_options", None)
@@ -216,6 +224,8 @@ class Applier:
 
     def submit(self) -> bool:
         """Click submit. Returns True if a confirmation is seen afterwards."""
+        if self.cfg.click_on_submit:
+            return self._submit_by_reveal()
         if not self.page.exists(self.cfg.submit):
             raise ApplyError(f"submit selector not found: {self.cfg.submit}")
         before = self.page.url()
@@ -233,6 +243,28 @@ class Applier:
             if errors:
                 self.rejected = True            # the site refused the form: nothing went out
                 raise ApplyError("the form was refused: " + "; ".join(errors[:4]))
+        return False
+
+    def _submit_by_reveal(self) -> bool:
+        """hh: «Откликнуться» (maybe the response itself), then the popup's submit when one opens."""
+        if self.confirmed():
+            return True                              # already responded to this vacancy
+        sel = next((s for s in self.cfg.reveal_clicks if self.page.exists(s)), None)
+        if sel is None:
+            raise ApplyError(f"no response button: {', '.join(self.cfg.reveal_clicks)}")
+        before = self.page.url()
+        self._seen_before = {p for p in [*self.cfg.confirm_patterns, *DEFAULT_CONFIRM]
+                             if re.search(p, self.page.html(), re.I)}
+        self.clicked = True                          # from here on it may have gone out
+        self.page.click(sel)
+        for _ in range(8):
+            self.page.wait(self.cfg.settle_s + 0.5)
+            if self.confirmed(before):
+                return True
+            if self.page.exists(self.cfg.submit):    # a popup: covering letter / resume choice
+                self.page.click(self.cfg.submit)
+                self.page.wait(self.cfg.settle_s)
+                return self.confirmed(before)
         return False
 
     def form_errors(self) -> list[str]:
