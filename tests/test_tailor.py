@@ -314,3 +314,10 @@ def test_gap_exemption_only_when_the_negation_is_about_that_technology(kb, sente
 
     rust = [c for c in TruthGate(kb).check(sentence).claims if c.kind == "tech" and c.text == "Rust"]
     assert rust and rust[0].ok is ok
+
+
+def test_llm_plan_can_be_switched_off_to_save_quota(env, app_cfg, clock, kb):
+    app_cfg.settings.tailor.llm_plan = False
+    router = FakeRouter(GOOD_PLAN, [GOOD_LETTER])
+    [r] = tailor.run(env, clock, app_cfg, kb, router, RecordingNotifier())
+    assert r.ok and [c[0] for c in router.calls] == ["cover_letter"]      # only the letter costs tokens
