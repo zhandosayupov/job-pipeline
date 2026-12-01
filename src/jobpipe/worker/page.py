@@ -159,8 +159,17 @@ class PlaywrightPage:
         self._page.wait_for_timeout(500)
         return loc
 
-    def _visible_options(self) -> list:
-        opts = self._page.locator("[role=option], [role=listbox] li, li[class*=option], div[class*=option]")
+    def _visible_options(self, key: str | None = None) -> list:
+        """Options of the list this field opened: the element its aria-controls / aria-owns names, else
+        the visible listbox options on the page (never other questions' buttons or checkboxes)."""
+        scope = None
+        if key is not None:
+            ref = self._page.locator(key).first.evaluate(
+                "e => e.getAttribute('aria-controls') || e.getAttribute('aria-owns') || ''")
+            if ref:
+                scope = self._page.locator(f'[id="{ref}"]')
+        opts = (scope.locator("[role=option]") if scope is not None
+                else self._page.locator("[role=listbox] [role=option], [role=option]"))
         return [opts.nth(i) for i in range(min(opts.count(), 300)) if opts.nth(i).is_visible()]
 
     def combobox_options(self, key: str) -> list[str]:
@@ -168,7 +177,7 @@ class PlaywrightPage:
         cities) are not read: those are answered by typing and picking the match."""
         try:
             self._open_options(key)
-            texts = [" ".join(o.inner_text().split()) for o in self._visible_options()]
+            texts = [" ".join(o.inner_text().split()) for o in self._visible_options(key)]
             self._page.keyboard.press("Escape")
             self._pause(0.2, 0.5)
         except Exception:
@@ -189,7 +198,7 @@ class PlaywrightPage:
                     self._page.wait_for_timeout(int(40 + 90 * self.rng.random()))
                 for _ in range(4):                   # remote search lists arrive late
                     self._page.wait_for_timeout(700)
-                    opts = self._visible_options()
+                    opts = self._visible_options(key)
                     if opts:
                         break
                 texts = [" ".join(o.inner_text().split()).lower() for o in opts]
