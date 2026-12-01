@@ -270,10 +270,13 @@ def test_changed_form_goes_back_to_owner_and_frees_the_key(env, app_cfg, clock):
     ap.schedule(conn, clock, app_cfg, q, notifier)
     run_next(env, FakePage(FORM))
     page = FakePage(FORM.replace("</form>", SALARY_FIELD + "</form>"))
-    assert run_next(env, page)["outcome"] == "changed"
-    assert not any(a[0] == "click" for a in page.actions)
-    assert state(conn) == "awaiting_approval" and "Форма изменилась" in notifier.messages[-1]
+    # an automatic submit whose form changed is filled again once, quietly (nothing was clicked)
+    assert run_next(env, page)["outcome"] == "refill"
+    assert not any(a[0] == "click" for a in page.actions) and state(conn) == "ready"
     assert control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") is None
+    # the refill sees the new required salary question: now it is the owner's
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    assert run_next(env, page)["outcome"] == "ask" and state(conn) == "awaiting_approval"
 
 
 def test_pause_right_before_click(env, app_cfg, clock):
