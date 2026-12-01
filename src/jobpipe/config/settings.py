@@ -185,6 +185,11 @@ class PolicyCfg(_Model):
     # Where the owner may work without sponsorship: Kazakhstan, and the EAEU states, whose
     # citizens need no work permit in each other's countries.
     work_authorized_countries: list[str] = Field(default_factory=lambda: ["KZ", "AM", "KG", "BY", "RU"])
+    # Shortlisted jobs scoring at least this (label score 0-100) on an auto-apply platform, at a
+    # company that is not protected, go to work and get their CV approved without the owner's tap.
+    # The submit itself still goes through decide_apply() (dry run, caps, truth gate). None = off.
+    auto_approve_min_score: int | None = None
+    auto_approve_per_run: int = 10        # new applications per tailor run (LLM quota)
     # Messages (not applications) may be raised to L2 only after this many clean approvals.
     l2_min_clean_approvals: int = 20
     # S4: an application goes to the browser only after the owner approved its CV and letter (S3 card).
