@@ -203,7 +203,8 @@ def _run(cfg: AppConfig, conn, args) -> int:
         llm = cfg.llm.model_copy(update={"pii_values": {**cfg.llm.pii_values, **kb.pii_values()}})
         router = Router(conn, SystemClock(), llm, cfg.secrets, OpenAICompatTransport(),
                         PromptStore(cfg.paths.prompts_dir))
-        results = tailor.run(conn, SystemClock(), cfg, kb, router, _notifier(cfg), limit=args.limit or 10)
+        results = tailor.run(conn, SystemClock(), cfg, kb, router, _notifier(cfg),
+                             limit=args.limit or cfg.settings.tailor.per_run)
         for r in results:
             print(f"{r.app_id}: {'ready' if r.ok else 'BLOCKED ' + '; '.join(r.blocked)} "
                   f"{' '.join(f'[{k}]' for k in r.artifacts)} {'; '.join(r.notes)}")

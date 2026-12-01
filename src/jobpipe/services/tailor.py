@@ -149,17 +149,20 @@ def tailor_one(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: Knowl
     gate = TruthGate(kb, allowed_extra=[job["company"] or "", job["title"] or ""])
 
     # 1. plan
-    try:
-        out = router.complete("tailor", {
-            "job": job_text, "headline": kb.profile.headline,
-            "skills": json.dumps(kb.profile.skills, ensure_ascii=False),
-            "roles": json.dumps([r.model_dump() for r in kb.roles], ensure_ascii=False),
-            "facts": _facts_json(kb),
-        }, schema=TailorPlan, personal=True)
-        plan = out.data
-    except LLMUnavailable as e:
-        res.notes.append(f"LLM недоступен для плана ({str(e)[:120]}): детерминированный план")
-        plan = TailorPlan()
+    if not cfg.settings.tailor.llm_plan:
+        plan = TailorPlan()                  # deterministic: bullets by overlap with the job
+    else:
+        try:
+            out = router.complete("tailor", {
+                "job": job_text, "headline": kb.profile.headline,
+                "skills": json.dumps(kb.profile.skills, ensure_ascii=False),
+                "roles": json.dumps([r.model_dump() for r in kb.roles], ensure_ascii=False),
+                "facts": _facts_json(kb),
+            }, schema=TailorPlan, personal=True)
+            plan = out.data
+        except LLMUnavailable as e:
+            res.notes.append(f"LLM недоступен для плана ({str(e)[:120]}): детерминированный план")
+            plan = TailorPlan()
     plan, notes = clean_plan(kb, plan, job_text)
     res.notes += notes
 

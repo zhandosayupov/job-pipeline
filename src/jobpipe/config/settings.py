@@ -124,6 +124,14 @@ class SelfcheckCfg(_Model):
         "retention": 26, "backup": 26})
 
 
+class TailorCfg(_Model):
+    per_run: int = 10                    # drafts per `run tailor`
+    # The LLM plan (which CV bullets fit the job) costs ~7k tokens a draft; free Groq allows ~200k a day
+    # per model. False: the bullets are ranked by overlap with the job (the fallback it used anyway),
+    # and only the letter goes to the LLM (~1.5k tokens).
+    llm_plan: bool = True
+
+
 class Settings(_Model):
     timezone: str = "Asia/Almaty"
     telegram: TelegramCfg = TelegramCfg()
@@ -132,6 +140,7 @@ class Settings(_Model):
     backup: BackupCfg = BackupCfg()
     retention: RetentionCfg = RetentionCfg()
     label: LabelCfg = LabelCfg()
+    tailor: TailorCfg = TailorCfg()
     http: HttpCfg = HttpCfg()
     inbox: InboxCfg = InboxCfg()
     selfcheck: SelfcheckCfg = SelfcheckCfg()
