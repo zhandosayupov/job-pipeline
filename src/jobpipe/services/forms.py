@@ -241,6 +241,11 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                     mode = "preapproved"
                 if mode == "work_authorization":
                     value, source = _work_auth_answer(label, policy, job_country, kb), "policy"
+                    if value is None:            # the rule cannot tell: the owner's own answer, if saved
+                        a = kb.answer_for(label)
+                        if a:
+                            value = a.answer_ru if lang == "ru" and a.answer_ru else a.answer
+                            source = "kb_answer"
                 elif mode == "posting_range" and posting_salary:
                     value, source = posting_salary, "posting"
                 elif mode == "preapproved":

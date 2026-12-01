@@ -598,3 +598,20 @@ def test_unknown_country_visa_can_be_settled_by_policy():
     f = [FormField(key="#v", label="Do you require visa sponsorship?", kind="select", required=True,
                    options=["Yes", "No"])]
     assert {a.key: a.value for a in resolve(f, KB, p, job_country=None).answers}["#v"] == "Yes"
+
+
+def test_visa_answer_saved_in_the_kb_is_used_and_does_not_block():
+    from jobpipe.services.kb import Answer
+    from jobpipe.services.policy import ApplyFacts, _sensitive_blockers
+
+    kb = KB.model_copy(deep=True)
+    kb.answers.append(Answer(topic="form", question_patterns=[r"^do\s+you\s+require\s+visa\s+sponsorship\?$"],
+                             answer="Yes"))
+    f = [FormField(key="#v", label="Do you require visa sponsorship?", kind="select", required=True,
+                   options=["Yes", "No"])]
+    res = resolve(f, kb, PolicyCfg(), job_country=None)
+    assert {a.key: a.value for a in res.answers}["#v"] == "Yes" and "visa" in res.topics_preapproved
+    facts = ApplyFacts(platform="greenhouse", protected=False, dry_run=False, paused=False, already_applied=False,
+                       truth_ok=True, unanswered_questions=0, similar_role_warning=False, applied_today=0,
+                       topics_asked=frozenset({"visa"}), topics_preapproved=frozenset({"visa"}), job_country=None)
+    assert _sensitive_blockers(PolicyCfg(), facts) == []

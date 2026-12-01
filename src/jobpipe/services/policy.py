@@ -55,7 +55,8 @@ def _sensitive_blockers(policy: PolicyCfg, f: ApplyFacts) -> list[str]:
         mode = policy.sensitive_answers.get(topic, policy.sensitive_answers.get("default", "preapproved"))
         if mode == "ask":
             out.append(f"{topic}: always asks you")
-        elif mode == "work_authorization" and needs_sponsorship(policy, f.job_country) is None:
+        elif (mode == "work_authorization" and needs_sponsorship(policy, f.job_country) is None
+              and topic not in f.topics_preapproved):     # answered from the KB: not a blocker
             out.append(f"{topic}: job country unknown")
         elif mode == "posting_range" and not f.posting_salary_known:
             out.append(f"{topic}: no salary range in the posting")
