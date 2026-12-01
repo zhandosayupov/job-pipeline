@@ -560,7 +560,8 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--core", help="VM API URL, e.g. http://100.x.y.z:8080 (default: worker.env)")
     wk.add_argument("--id", default="laptop")
     wk.add_argument("--headed", action="store_true", help="show the browser window")
-    wk.add_argument("--min-idle", type=float, default=300, help="seconds without keyboard/mouse input")
+    wk.add_argument("--min-idle", type=float, default=0,
+                    help="wait this many seconds without keyboard/mouse input (0: work alongside the owner)")
     wk.add_argument("--allow-battery", action="store_true")
     wk.add_argument("--login", metavar="PLATFORM", help="open a visible browser to log in once (e.g. hh)")
     wk.add_argument("--login-url", help="page to open for --login, e.g. https://hh.kz/account/login")
