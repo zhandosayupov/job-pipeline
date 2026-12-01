@@ -390,6 +390,20 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
         se.resolve(key, "reset", actor="apply")  # nothing went out
         if kb is not None and r.new_fields:
             resolve_for(conn, cfg, kb, app_id, r.new_fields)
+        data = _app_data(conn, app_id)
+        auto = (data.get("decision") or {}).get("route") == Route.SUBMIT.value   # L2, not the owner's Approve
+        if auto and data.get("changed_refills", 0) < 1:
+            # The answers moved on since the fill (a question answered, a rule added): fill again
+            # once, quietly; the new fill goes through decide_apply() like the first one.
+            data["changed_refills"] = data.get("changed_refills", 0) + 1
+            for k in ("form", "decision"):
+                data.pop(k, None)
+            _save(conn, app_id, data)
+            transition(conn, clock, "application", app_id, "awaiting_approval", expected="submitting",
+                       actor="worker", data={"reason": "form changed"})
+            transition(conn, clock, "application", app_id, "ready", expected="awaiting_approval", actor="apply",
+                       data={"refill": "form changed"})
+            return "refill"
         transition(conn, clock, "application", app_id, "awaiting_approval", expected="submitting", actor="worker",
                    data={"reason": "form changed"})
         rowid = conn.execute("SELECT rowid FROM applications WHERE id = ?", (app_id,)).fetchone()[0]
