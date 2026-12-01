@@ -36,6 +36,7 @@ from .text import norm_company
 
 log = logging.getLogger(__name__)
 FILL, SUBMIT = "apply.fill", "apply.submit"
+CAPTCHA_RETRIES, CAPTCHA_RETRY_MIN = 3, 30     # unsolved captcha: retry later, then give up with a note
 
 
 class FillResult(BaseModel):
@@ -201,6 +202,15 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     if r.screenshot:
         data.setdefault("screenshots", []).append(r.screenshot)
         _save(conn, app_id, data)
+    if not r.ok and r.captcha and data.get("captcha_retries", 0) < CAPTCHA_RETRIES:
+        # The owner did not solve it in time: the worker moves on to other sites, this one waits
+        # 30 minutes and is tried again (a fresh page often has no challenge). Nothing was sent.
+        data["captcha_retries"] = data.get("captcha_retries", 0) + 1
+        data["deferred_until"] = iso(clock.now() + timedelta(minutes=CAPTCHA_RETRY_MIN))
+        _save(conn, app_id, data)
+        transition(conn, clock, "application", app_id, "ready", expected="filling", actor="worker",
+                   data={"deferred": ["captcha not solved"], "captcha": True})
+        return None
     if not r.ok:
         transition(conn, clock, "application", app_id, "apply_failed", expected="filling", actor="worker",
                    data={"error": (r.error or "")[:300], "captcha": r.captcha})

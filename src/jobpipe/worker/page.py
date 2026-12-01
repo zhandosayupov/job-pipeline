@@ -3,12 +3,27 @@ on HTML fixtures; `PlaywrightPage` is the real one (optional dependency group `w
 
 The browser runs with a dedicated persistent profile per platform (profiles/<platform>/), logged in by
 the owner once. No stealth patches, no fingerprint changes, no proxies (ADR 0012).
+
+Modes:
+  offscreen (default) a normal, headed Edge whose window sits outside the screen: the owner's screen,
+                      cursor and focus are never touched, and sites see an ordinary browser.
+                      `show()` brings the window onto the screen when the owner must act (a captcha),
+                      `hide()` sends it back.
+  visible             a normal window (logins, debugging)
+  headless            no window at all (scans in CI-like setups)
+Typing and clicking go at a person's pace: characters one by one with uneven delays, short pauses
+between fields, the field scrolled into view and the mouse moved onto it before a click.
 """
 from __future__ import annotations
 
 import os
+import random
 from pathlib import Path
 from typing import Protocol
+
+OFFSCREEN = (-32000, -32000)
+ONSCREEN = {"left": 80, "top": 60, "width": 1280, "height": 900}
+TYPE_MAX = 400        # longer texts (a cover letter) are pasted at once, as a person would paste them
 
 
 class Page(Protocol):
@@ -25,24 +40,70 @@ class Page(Protocol):
     def close(self) -> None: ...
 
 
-class PlaywrightPage:
-    """Chromium through Playwright, one persistent context per platform. Started per batch, closed after."""
+def human_pause(rng: random.Random, lo: float = 0.4, hi: float = 1.6) -> float:
+    """A pause in seconds, skewed towards the short end like a person's."""
+    return round(lo + (hi - lo) * rng.random() ** 2, 2)
 
-    def __init__(self, profile_dir: Path, headless: bool = True, timeout_ms: int = 30000):
+
+class PlaywrightPage:
+    """Edge/Chromium through Playwright, one persistent context per platform. Started per task, closed after."""
+
+    def __init__(self, profile_dir: Path, headless: bool = False, timeout_ms: int = 30000,
+                 mode: str | None = None, rng: random.Random | None = None):
         from playwright.sync_api import sync_playwright  # optional dependency: uv sync --group worker
 
+        self.mode = mode or ("headless" if headless else "offscreen")
+        self.rng = rng or random.Random()
         self._pw = sync_playwright().start()
         profile_dir.mkdir(parents=True, exist_ok=True)
         # JOBPIPE_BROWSER_CHANNEL=msedge (or chrome) uses the browser installed on the laptop instead of
         # Playwright's bundled Chromium, e.g. when the bundled one cannot start on this Windows build.
         channel = os.environ.get("JOBPIPE_BROWSER_CHANNEL") or None
-        self._ctx = self._pw.chromium.launch_persistent_context(str(profile_dir), headless=headless,
-                                                                channel=channel)
+        args = [f"--window-position={OFFSCREEN[0]},{OFFSCREEN[1]}"] if self.mode == "offscreen" else []
+        self._ctx = self._pw.chromium.launch_persistent_context(
+            str(profile_dir), headless=self.mode == "headless", channel=channel, args=args,
+            viewport={"width": 1280, "height": 860}, no_viewport=False)
         self._ctx.set_default_timeout(timeout_ms)
         self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
 
+    # --- window ------------------------------------------------------------------------------
+
+    def _bounds(self, bounds: dict) -> None:
+        cdp = self._ctx.new_cdp_session(self._page)
+        win = cdp.send("Browser.getWindowForTarget")["windowId"]
+        cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"windowState": "normal"}})
+        cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": bounds})
+
+    def show(self) -> None:
+        """Bring the window onto the screen (the owner has to solve something)."""
+        if self.mode == "offscreen":
+            self._bounds(ONSCREEN)
+            self._page.bring_to_front()
+
+    def hide(self) -> None:
+        if self.mode == "offscreen":
+            self._bounds({"left": OFFSCREEN[0], "top": OFFSCREEN[1]})
+
+    # --- pace ---------------------------------------------------------------------------------
+
+    def _pause(self, lo: float = 0.4, hi: float = 1.6) -> None:
+        self._page.wait_for_timeout(int(human_pause(self.rng, lo, hi) * 1000))
+
+    def _approach(self, loc) -> None:
+        """Scroll the element into view and move the mouse onto it, as a person reaches for a field."""
+        loc.scroll_into_view_if_needed()
+        box = loc.bounding_box()
+        if box:
+            x = box["x"] + box["width"] * (0.3 + 0.4 * self.rng.random())
+            y = box["y"] + box["height"] * (0.3 + 0.4 * self.rng.random())
+            self._page.mouse.move(x, y, steps=self.rng.randint(8, 20))
+        self._pause(0.15, 0.6)
+
+    # --- Page ---------------------------------------------------------------------------------
+
     def goto(self, url: str) -> None:
         self._page.goto(url, wait_until="domcontentloaded")
+        self._pause(1.0, 3.0)                       # read the page before touching it
 
     def html(self) -> str:
         return self._page.content()
@@ -51,22 +112,41 @@ class PlaywrightPage:
         return self._page.url
 
     def fill(self, key: str, value: str) -> None:
-        self._page.locator(key).first.fill(value)
+        loc = self._page.locator(key).first
+        self._approach(loc)
+        loc.click()
+        loc.fill("")
+        if len(value) > TYPE_MAX:
+            loc.fill(value)                         # pasted
+        else:
+            for ch in value:                        # typed, at an uneven pace
+                loc.press_sequentially(ch, delay=0)
+                self._page.wait_for_timeout(int(35 + 110 * self.rng.random() ** 2))
+        self._pause()
 
     def choose(self, key: str, option: str, kind: str) -> None:
         if kind == "select":
-            self._page.locator(key).first.select_option(label=option)
+            loc = self._page.locator(key).first
+            self._approach(loc)
+            loc.select_option(label=option)
         elif kind == "radio":
-            self._page.get_by_label(option, exact=True).first.check()
+            loc = self._page.get_by_label(option, exact=True).first
+            self._approach(loc)
+            loc.check()
         else:
             loc = self._page.locator(key).first
+            self._approach(loc)
             (loc.check if option.lower() in ("yes", "true", "да", "on") else loc.uncheck)()
+        self._pause()
 
     def upload(self, key: str, path: str) -> None:
         self._page.locator(key).first.set_input_files(path)
+        self._pause(1.0, 2.5)
 
     def click(self, selector: str) -> None:
-        self._page.locator(selector).first.click()
+        loc = self._page.locator(selector).first
+        self._approach(loc)
+        loc.click(delay=self.rng.randint(40, 140))   # press and release, not an instant click
 
     def exists(self, selector: str) -> bool:
         return self._page.locator(selector).count() > 0
@@ -75,7 +155,7 @@ class PlaywrightPage:
         self._page.screenshot(path=path, full_page=True)
 
     def wait(self, seconds: float) -> None:
-        self._page.wait_for_timeout(int(seconds * 1000))
+        self._page.wait_for_timeout(int(seconds * 1000 * (0.8 + 0.5 * self.rng.random())))
 
     def close(self) -> None:
         self._ctx.close()

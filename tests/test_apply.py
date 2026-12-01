@@ -12,6 +12,7 @@ import pytest
 from jobpipe.adapters.notifier.telegram import RecordingNotifier
 from jobpipe.adapters.storage.db import open_db
 from jobpipe.api.worker import WorkerAPI
+from jobpipe.clock import iso
 from jobpipe.config.settings import PolicyCfg
 from jobpipe.services import apply as ap
 from jobpipe.services import control
@@ -299,7 +300,15 @@ def test_captcha_waits_then_fails_without_bypass(env, app_cfg, clock):
     conn, q, _api, notifier, _ = env
     ap.schedule(conn, clock, app_cfg, q, notifier)
     page = FakePage(FORM, captcha=True)
-    assert run_next(env, page)["outcome"] == "failed"
+    for _ in range(ap.CAPTCHA_RETRIES):              # not solved in time: on to other sites, retried later
+        run_next(env, page)
+        assert state(conn) == "ready"
+        data = json.loads(conn.execute("SELECT data_json FROM applications").fetchone()[0])
+        assert data["deferred_until"] > iso(clock.now())
+        assert ap.schedule(conn, clock, app_cfg, q, notifier) == []          # waits its 30 minutes
+        clock.advance(31 * 60)
+        assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
+    assert run_next(env, page)["outcome"] == "failed"   # after 3 tries: given up, the owner is told
     assert state(conn) == "apply_failed"
     assert any("капчу" in m for m in notifier.messages) and any("Капча" in m for m in notifier.messages)
     assert not any(a[0] in ("fill", "click") for a in page.actions)
@@ -463,3 +472,51 @@ def test_generic_applier_follows_the_apply_link_to_the_employer_form():
     Applier(appliers["generic"], page).open("https://weworkremotely.com/remote-jobs/acme")
     assert page.actions[-1] == ("goto", "https://jobs.lever.co/acme/123/apply")     # lever: form path added
     assert Applier(appliers["generic"], page).scan()[0].label == "Full name"
+
+
+def test_captcha_markers_only_match_challenges_a_person_must_solve():
+    from jobpipe.worker.appliers import Applier
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["ashby"]
+    invisible = '<script src="https://www.google.com/recaptcha/enterprise.js?render=k"></script><form></form>'
+    assert not Applier(cfg, FakePage(invisible)).captcha()          # Ashby's invisible reCAPTCHA: no challenge
+    for page in ('<div class="g-recaptcha" data-sitekey="k"></div>', "<title>Just a moment...</title>",
+                 '<div class="cf-turnstile"></div>'):
+        assert Applier(cfg, FakePage(page)).captcha()
+
+
+def test_captcha_brings_the_offscreen_window_on_screen_and_back(env, app_cfg, clock, tmp_path):
+    from jobpipe.worker.agent import Worker, WorkerCfg
+    from jobpipe.worker.appliers import Applier
+
+    events = []
+
+    class Shown(FakePage):
+        def show(self):
+            events.append("show")
+            self.page_html = "<form></form>"          # the owner solved it
+
+        def hide(self):
+            events.append("hide")
+
+    page = Shown('<div class="g-recaptcha"></div>')
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["greenhouse"]
+
+    class Core:
+        def heartbeat(self, info):
+            events.append(info.get("state"))
+            return {}
+
+    w = Worker(WorkerCfg(core_url="http://x", token="t"), {}, Core(), lambda p: page, sleep=lambda s: None)
+    assert w._wait_captcha(Applier(cfg, page), {"url": "https://x"})
+    assert events == ["waiting for the owner to solve a captcha", "show", "hide"]
+
+
+def test_human_pause_stays_in_range_and_leans_short():
+    import random
+
+    from jobpipe.worker.page import human_pause
+
+    rng = random.Random(1)
+    xs = [human_pause(rng, 0.4, 1.6) for _ in range(500)]
+    assert min(xs) >= 0.4 and max(xs) <= 1.6 and sum(x < 1.0 for x in xs) > 300

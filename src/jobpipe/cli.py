@@ -297,13 +297,13 @@ def cmd_worker(cfg: AppConfig, args) -> int:
         print(f"set JOBPIPE_CORE_URL and WORKER_TOKEN in {wdir / 'worker.env'}", file=sys.stderr)
         return 1
     wcfg = WorkerCfg(core_url=core_url, token=token, worker_id=args.id, profiles_dir=wdir / "profiles",
-                     headless=not args.headed, min_idle_s=args.min_idle, require_ac=args.ac_only)
+                     mode=args.browser, min_idle_s=args.min_idle, require_ac=args.ac_only)
     appliers = load_appliers(wdir / "appliers.yaml" if (wdir / "appliers.yaml").exists()
                              else REPO_ROOT / "config.example" / "appliers.yaml").platforms
     worker = Worker(wcfg, appliers, Core(wcfg),
-                    lambda platform: PlaywrightPage(wcfg.profiles_dir / platform, headless=wcfg.headless))
+                    lambda platform: PlaywrightPage(wcfg.profiles_dir / platform, mode=wcfg.mode))
     if args.login:
-        page = PlaywrightPage(wcfg.profiles_dir / args.login, headless=False)
+        page = PlaywrightPage(wcfg.profiles_dir / args.login, mode="visible")
         page.goto(args.login_url or "about:blank")
         input(f"Log in to {args.login} in the opened window, then press Enter here to save the profile...")
         page.close()
@@ -559,7 +559,8 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--dir", default="~/.jobpipe-worker", help="worker.env, appliers.yaml, profiles/")
     wk.add_argument("--core", help="VM API URL, e.g. http://100.x.y.z:8080 (default: worker.env)")
     wk.add_argument("--id", default="laptop")
-    wk.add_argument("--headed", action="store_true", help="show the browser window")
+    wk.add_argument("--browser", choices=["offscreen", "visible", "headless"], default="offscreen",
+                    help="offscreen: a normal Edge window outside the screen (default); visible; headless")
     wk.add_argument("--min-idle", type=float, default=0,
                     help="wait this many seconds without keyboard/mouse input (0: work alongside the owner)")
     wk.add_argument("--ac-only", action="store_true", help="work only on AC power (default: also on battery)")
