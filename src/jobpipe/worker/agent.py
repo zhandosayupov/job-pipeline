@@ -179,6 +179,7 @@ class Worker:
                 p.write_text(v, encoding="utf-8")
                 files[v] = str(p)
         applier.fill(fields, resolved["answers"], files)
+        applier.check_filled(fields, resolved["answers"])
         return fields, resolved
 
     def _fill(self, task, applier, page, tmp, shot) -> dict:

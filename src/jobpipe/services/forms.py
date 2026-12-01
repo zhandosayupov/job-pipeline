@@ -23,7 +23,8 @@ from .policy import needs_sponsorship
 class FormField(BaseModel):
     key: str                                   # selector or name the worker can fill again
     label: str
-    kind: Literal["text", "textarea", "email", "tel", "url", "select", "radio", "checkbox", "file"] = "text"
+    kind: Literal["text", "textarea", "email", "tel", "url", "select", "radio", "checkbox", "file", "combobox",
+                  "buttons"] = "text"
     required: bool = False
     options: list[str] = Field(default_factory=list)
 
@@ -80,7 +81,8 @@ _PROFILE: list[tuple[str, re.Pattern]] = [
     ("location", re.compile(r"^(?:current )?(?:location|city)|where are you (?:based|located)|город", re.I)),
 ]
 _RESUME = re.compile(r"resume|cv\b|curriculum|резюме", re.I)
-_LETTER = re.compile(r"cover letter|motivation|why .*(?:join|interested|company)|сопроводительн", re.I)
+_LETTER = re.compile(r"cover letter|motivation|why .*(?:join|interested|company)|^why [\w .&'-]{1,40}\?$|"
+                     r"why do you want|why are you interested|сопроводительн|почему (?:вы )?(?:хотите|мы)", re.I)
 _YES = re.compile(r"^(yes|да)\b", re.I)
 _NO = re.compile(r"^(no|нет)\b", re.I)
 
@@ -180,8 +182,10 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                         value = a.answer_ru if lang == "ru" and a.answer_ru else a.answer
                         source = "kb_answer"
 
-        if value is not None and f.kind in ("select", "radio", "checkbox"):
+        if value is not None and f.kind in ("select", "radio", "checkbox", "combobox", "buttons"):
             value = _pick_option(f.options, value)
+            if value is not None and f.kind == "combobox" and not f.options and len(value) > 40:
+                value = None        # a sentence typed into a list with unknown options: ask instead
         if value is None or source is None:
             if f.required or topic:
                 res.unanswered.append(f)
