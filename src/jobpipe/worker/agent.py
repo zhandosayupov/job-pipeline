@@ -3,7 +3,8 @@ real browser, one at a time. It decides nothing: answers come from the VM, submi
 `apply.submit` task, and the pause flag is checked again right before the click.
 
 Started by Windows Task Scheduler at logon (ops/worker/install-worker.ps1): hidden, restarted on
-failure, BELOW_NORMAL priority, also on battery. The browser is headless (no window, no cursor) and runs
+failure, BELOW_NORMAL priority, also on battery. The browser is an ordinary Edge window kept off the screen (the owner's
+screen, cursor and focus are untouched; it comes on screen only for a captcha) and runs
 one task at a time, so it works alongside the owner; `min_idle_s` > 0 makes it wait for idle instead.
 """
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import random
 import re
 import tempfile
 import time
@@ -22,7 +24,7 @@ import httpx
 
 from . import system
 from .appliers import Applier, ApplierCfg, ApplyError
-from .page import Page
+from .page import Page, human_pause
 
 log = logging.getLogger("jobpipe.worker")
 _STATE = re.compile(r'<template[^>]*id="HH-Lux-InitialState"[^>]*>.*?</template>', re.S)
@@ -35,8 +37,8 @@ class WorkerCfg:
     token: str
     worker_id: str = "laptop"
     profiles_dir: Path = field(default_factory=lambda: Path.home() / ".jobpipe-worker" / "profiles")
-    headless: bool = True
-    min_idle_s: float = 0               # > 0: wait until the owner is away this long (headless: not needed)
+    mode: str = "offscreen"              # see worker/page.py: offscreen | visible | headless
+    min_idle_s: float = 0               # > 0: wait until the owner is away this long (off-screen: not needed)
     require_ac: bool = False            # True (--ac-only): never on battery
     captcha_wait_s: float = 420         # must stay well below the 600 s lease (queue.lease_seconds)
 
@@ -81,12 +83,14 @@ class Core:
 
 class Worker:
     def __init__(self, cfg: WorkerCfg, appliers: dict[str, ApplierCfg], core: Core,
-                 page_factory: Callable[[str], Page], sleep: Callable[[float], None] = time.sleep):
+                 page_factory: Callable[[str], Page], sleep: Callable[[float], None] = time.sleep,
+                 rng: random.Random | None = None):
         self.cfg = cfg
         self.appliers = appliers
         self.core = core
         self.page_factory = page_factory
         self.sleep = sleep
+        self.rng = rng or random.Random()
 
     # --- one task ------------------------------------------------------------------------
 
@@ -199,6 +203,7 @@ class Worker:
             # Never click with a different form or an empty required field: back to the owner.
             return self.core.result(task, "submit", {"clicked": False, "changed": True,
                                                      "new_fields": [f.model_dump() for f in fields]}, shot)
+        self.sleep(human_pause(self.rng, 2, 8))     # a last look at the form before sending
         if self.core.heartbeat({"state": "about to submit"}).get("paused"):
             return self.core.result(task, "submit", {"clicked": False, "error": "paused before the click"}, shot)
         self._clicking = True
@@ -217,6 +222,16 @@ class Worker:
     def _wait_captcha(self, applier: Applier, task: dict) -> bool:
         """Ask the owner (via heartbeat info, surfaced by the VM) and wait; never solve it ourselves."""
         self.core.heartbeat({"captcha": task["url"], "state": "waiting for the owner to solve a captcha"})
+        show, hide = getattr(applier.page, "show", None), getattr(applier.page, "hide", None)
+        if show:
+            show()                      # the off-screen window comes onto the screen for the owner
+        try:
+            return self._captcha_loop(applier)
+        finally:
+            if hide:
+                hide()
+
+    def _captcha_loop(self, applier: Applier) -> bool:
         waited = 0.0
         while waited < self.cfg.captcha_wait_s:
             self.sleep(10)
@@ -246,6 +261,7 @@ class Worker:
                     continue
                 task = self.core.lease(wait=25)
                 if task:
+                    self.sleep(human_pause(self.rng, 5, 40))   # not back-to-back like a script
                     log.info("task %s %s", task["type"], task.get("app_id") or task.get("source"))
                     self.handle(task)
             except httpx.HTTPError as e:

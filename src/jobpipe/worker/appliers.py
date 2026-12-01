@@ -18,7 +18,11 @@ from ..services.forms import FormField
 from .page import Page
 from .scan import scan_form
 
-DEFAULT_CAPTCHA = ["g-recaptcha", "h-captcha", "cf-challenge", "challenge-platform", "captcha"]
+# Only checks a person has to solve. Invisible reCAPTCHA v3/Enterprise (Ashby, Greenhouse load it on every
+# form) and Cloudflare's background script are not challenges: matching the word "captcha" stopped every
+# Ashby form for nothing.
+DEFAULT_CAPTCHA = ['class="g-recaptcha"', "class=\"h-captcha\"", "hcaptcha.com/captcha", "cf-turnstile",
+                   "cf-challenge-running", "<title>Just a moment...</title>", "Подтвердите, что вы не робот"]
 
 
 class ApplierCfg(BaseModel):

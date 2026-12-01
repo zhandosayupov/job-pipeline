@@ -65,7 +65,8 @@ class WorkerAPI:
         if captcha_url and captcha_url not in self._captcha_alerted and self.notifier is not None:
             self._captcha_alerted.add(captcha_url)
             self.notifier.send(f"🧩 Воркер упёрся в капчу/проверку: {captcha_url}\n"
-                               "Реши её в окне браузера на ноуте — задача продолжится сама (ждёт до 10 минут). "
+                               "Окно Edge само появится на экране ноута: реши проверку там — задача продолжится сама "
+                               "(ждёт до 10 минут). "
                                "Обходить капчу jobpipe не будет.")
         with self._conn() as conn:
             conn.execute("INSERT INTO workers(id, last_seen, info_json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE "
