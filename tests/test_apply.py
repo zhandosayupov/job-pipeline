@@ -551,3 +551,12 @@ def test_invisible_widgets_are_not_captchas():
 
     widget = '<div class="h-captcha" data-sitekey="k"></div>'
     assert not Applier(cfg, Real(widget, False)).captcha() and Applier(cfg, Real(lever, True)).captcha()
+
+
+def test_ids_that_are_not_css_identifiers_get_attribute_keys():
+    from jobpipe.worker.scan import scan_form
+
+    html = ('<label for="3b20a0d7-46a0">Name</label><input id="3b20a0d7-46a0" name="n">'
+            '<label for="email">Email</label><input id="email" name="e">')
+    keys = [f.key for f in scan_form(html)]
+    assert keys == ['[id="3b20a0d7-46a0"]', "#email"]           # Ashby ids start with a digit
