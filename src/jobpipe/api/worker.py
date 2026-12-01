@@ -36,6 +36,7 @@ from ..services.forms import FormField
 from ..services.queue import Queue
 
 CODE_PENDING, CODE_VALUE = "code.pending", "code.value"   # an e-mailed code the owner sends in Telegram
+CODE_OFFERED, CODE_CHECKED = "code.offered", "code.checked_at"   # found in the mailbox, shown to the owner
 TASK_TYPES = [ap.FILL, ap.SUBMIT, WEB_SCAN]
 WORKER_TYPES = {ap.FILL, ap.SUBMIT, WEB_SCAN, "tg.draft"}
 
@@ -70,9 +71,8 @@ class WorkerAPI:
                     control.set_flag(conn, self.clock, CODE_PENDING, captcha_url, actor="worker")
                     control.set_flag(conn, self.clock, CODE_VALUE, "", actor="worker")
                 self.notifier.send(f"✉️ Нужен код из письма, чтобы отправить заявку: {captcha_url}\n"
-                                   "Пришли код сюда обычным сообщением (только код) — воркер впишет его и отправит "
-                                   "заявку. Или введи в окне Edge на ноуте. Ждёт до 5 минут. Сам код jobpipe из "
-                                   "почты не берёт: это проверка «вы человек», её проходишь ты.")
+                                   "Ищу письмо с кодом в почте — пришлю код с кнопкой «✅ Ввести». Можно и прислать "
+                                   "код сюда сообщением или ввести в окне Edge на ноуте. Ждёт до 5 минут.")
             else:
                 self.notifier.send(f"🧩 Воркер упёрся в капчу/проверку: {captcha_url}\n"
                                    "Окно Edge само появится на экране ноута: реши проверку там — задача продолжится "
@@ -84,14 +84,55 @@ class WorkerAPI:
             return {"paused": control.is_paused(conn)}
 
     def take_code(self) -> str | None:
-        """The code the owner sent for the pending prompt, once."""
+        """The code for the pending prompt, once the owner sent it or pressed «Ввести»."""
         with self._conn() as conn:
             value = control.get_flag(conn, CODE_VALUE) or ""
             if not value:
+                self._offer_code(conn)
                 return None
             control.set_flag(conn, self.clock, CODE_VALUE, "", actor="worker")
             control.set_flag(conn, self.clock, CODE_PENDING, "", actor="worker")
             return value
+
+    def _offer_code(self, conn) -> None:
+        """While a code prompt is pending: find the security-code mail (every 15 s at most) and show the
+        code to the owner with «✅ Ввести / ❌ Не вводить». Nothing is typed without the owner's tap."""
+        from datetime import timedelta
+
+        if not control.get_flag(conn, CODE_PENDING) or control.get_flag(conn, CODE_OFFERED):
+            return
+        now = self.clock.now()
+        checked = control.get_flag(conn, CODE_CHECKED) or ""
+        if checked and checked > iso(now - timedelta(seconds=15)):
+            return
+        control.set_flag(conn, self.clock, CODE_CHECKED, iso(now), actor="worker")
+        found = self.code_from_mail(since=now - timedelta(minutes=15))
+        if not found or self.notifier is None:
+            return
+        code, subject, _ts = found
+        control.set_flag(conn, self.clock, CODE_OFFERED, code, actor="worker")
+        self.notifier.send(f"✉️ {subject}\nКод: {code}\n\nВвести его в форму и отправить заявку?",
+                           buttons=[[("✅ Ввести", "c:ok:0"), ("❌ Не вводить", "c:no:0")]])
+
+    def code_from_mail(self, since) -> tuple[str, str, str] | None:
+        from ..adapters.inbox.mail import security_code
+        from ..cli import _mailbox_factory
+
+        kb = self.kb_loader() if self.kb_loader else None
+        factory = _mailbox_factory(self.cfg, kb)
+        if factory is None:
+            return None
+        try:
+            with factory() as mb:
+                raws = mb.recent_by_subject("Security code", since=since.date())
+        except Exception:
+            return None
+        cutoff = iso(since)
+        for raw in raws:
+            found = security_code(raw)
+            if found and found[2] >= cutoff:
+                return found
+        return None
 
     def lease_once(self, worker: str, types: list[str] | None = None) -> dict | None:
         types = [t for t in (types or TASK_TYPES) if t in WORKER_TYPES] or TASK_TYPES

@@ -119,6 +119,19 @@ class GmailImap:
             new_last = max(all_uids, default=0)
         return out, {"uidvalidity": validity, "last_uid": new_last}
 
+    def recent_by_subject(self, phrase: str, since: date, limit: int = 5) -> list[bytes]:
+        """Newest INBOX messages since `since` whose subject contains `phrase` (read-only, not marked read)."""
+        name = self.folders().get("inbox") or "INBOX"
+        self._ok(*self.conn.select(_quote(name), readonly=True), "SELECT inbox")
+        data = self._ok(*self.conn.uid("search", None, f'SINCE {since.strftime("%d-%b-%Y")} SUBJECT "{phrase}"'),
+                        "SEARCH")
+        uids = sorted((int(u) for u in (data[0] or b"").split()), reverse=True)[:limit]
+        out = []
+        for uid in uids:
+            resp = self._ok(*self.conn.uid("fetch", str(uid), "(BODY.PEEK[])"), "FETCH")
+            out += [item[1] for item in resp if isinstance(item, tuple) and len(item) > 1]
+        return out
+
     def append_draft(self, raw: bytes) -> None:
         name = self.folders().get("drafts")
         if name is None:

@@ -135,6 +135,21 @@ def parse_email(raw: bytes, *, thread_key: str | None = None, body_chars: int = 
     )
 
 
+_CODE_WORD = re.compile(r"\b(?:code|код)\b", re.I)
+_CODE_TOKEN = re.compile(r"\b[A-Za-z0-9]{6,10}\b")
+
+
+def security_code(raw: bytes) -> tuple[str, str, str] | None:
+    """(code, subject, ISO date) of an e-mailed application security code, or None: the first 6-10
+    character token with a digit within 300 characters after the word "code" in the body."""
+    m = parse_email(raw, body_chars=4000)
+    for w in _CODE_WORD.finditer(m.text):
+        for tok in _CODE_TOKEN.findall(m.text[w.end(): w.end() + 300]):
+            if any(ch.isdigit() for ch in tok):
+                return tok, m.subject, m.ts
+    return None
+
+
 def build_reply(*, from_name: str, from_addr: str, to_addr: str, subject: str, body: str,
                 in_reply_to: str | None, references: list[str], now: datetime | None = None) -> bytes:
     """A reply as a draft (RFC 5322 bytes for IMAP APPEND). Threaded with In-Reply-To/References so
