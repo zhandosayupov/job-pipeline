@@ -1,0 +1,72 @@
+"""Real application forms (Greenhouse new boards, Ashby) saved from public job pages, no login."""
+from pathlib import Path
+
+import pytest
+
+from jobpipe.services import apply as ap
+from jobpipe.services.forms import FormField, _pick_option
+from jobpipe.worker.appliers import Applier, ApplierCfg, ApplyError
+from jobpipe.worker.scan import scan_form
+
+FORMS = Path(__file__).parent / "fixtures" / "forms"
+
+
+def by_label(fields, text):
+    return next(f for f in fields if text.lower() in f.label.lower())
+
+
+def test_greenhouse_lists_resume_and_required_fields():
+    fields = scan_form((FORMS / "greenhouse_anthropic.html").read_text(encoding="utf-8"))
+    visa = by_label(fields, "require visa sponsorship")
+    assert visa.kind == "combobox" and visa.required                  # a list, not a text box
+    resume = by_label(fields, "Resume/CV")
+    assert resume.kind == "file" and resume.key == "#resume"           # the hidden «Attach» input
+    assert by_label(fields, "Why Anthropic").kind == "textarea" and by_label(fields, "Why Anthropic").required
+    assert not by_label(fields, "Website").required
+    assert not any("recaptcha" in f.key for f in fields)               # service fields are not questions
+
+
+def test_ashby_buttons_location_and_eeo_groups():
+    fields = scan_form((FORMS / "ashby_clickhouse.html").read_text(encoding="utf-8"))
+    sponsor = by_label(fields, "require sponsorship")
+    assert sponsor.kind == "buttons" and sponsor.options == ["Yes", "No"] and sponsor.required
+    assert sponsor.key.startswith('[data-field-path="')
+    loc = by_label(fields, "Your Location")
+    assert loc.kind == "combobox" and loc.required and loc.key.endswith('input[role="combobox"]')
+    assert by_label(fields, "Gender").kind == "radio"
+    assert by_label(fields, "LinkedIn profile").key.startswith('[id="3b20')   # id starting with a digit
+    assert not any(f.kind == "checkbox" and "14773d4e" in f.key for f in fields)  # hidden yes/no box
+
+
+def test_list_answers_pick_an_option_never_type_a_sentence():
+    assert _pick_option(["Yes", "No"], "Yes, I am open to relocation. Preferred: London") == "Yes"
+    from jobpipe.config.settings import PolicyCfg
+    from jobpipe.services.forms import resolve
+    from jobpipe.services.kb import load
+    from tests.conftest import REPO
+
+    kb = load(REPO / "config.example" / "kb")
+    reloc = FormField(key="#r", label="Are you open to relocation for this role?", kind="combobox", required=True)
+    res = resolve([reloc], kb, PolicyCfg(), job_country=None)
+    assert all(a.key != "#r" or len(a.value) <= 40 for a in res.answers)
+
+
+def test_greenhouse_jobs_open_the_hosted_form():
+    job = {"id": "greenhouse:coinbase:8031260", "source": "greenhouse",
+           "url": "https://www.coinbase.com/careers/positions/8031260?gh_jid=8031260"}
+    assert ap.form_url(job) == "https://job-boards.greenhouse.io/coinbase/jobs/8031260"
+    assert ap.form_url({"id": "lever:acme:x", "source": "lever", "url": "https://jobs.lever.co/acme/x"}) == \
+        "https://jobs.lever.co/acme/x"
+
+
+def test_answered_required_field_left_empty_stops_the_application():
+    class Page:
+        def empty_required(self, fields):
+            return [f.label for f in fields if f.key == "#visa"]
+
+    f = [FormField(key="#visa", label="Visa?", kind="combobox", required=True),
+         FormField(key="#opt", label="Optional", kind="text")]
+    applier = Applier(ApplierCfg(name="x", submit="button"), Page())
+    with pytest.raises(ApplyError, match="Visa"):
+        applier.check_filled(f, [{"key": "#visa", "value": "No"}, {"key": "#opt", "value": "x"}])
+    applier.check_filled(f, [{"key": "#opt", "value": "x"}])          # unanswered ones are reported elsewhere

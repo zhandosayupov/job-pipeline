@@ -145,7 +145,55 @@ class PlaywrightPage:
                 self._page.wait_for_timeout(int(35 + 110 * self.rng.random() ** 2))
         self._pause()
 
+    def _open_options(self, key: str):
+        loc = self._page.locator(key).first
+        self._approach(loc)
+        loc.click()
+        self._page.wait_for_timeout(500)
+        return loc
+
+    def _visible_options(self) -> list:
+        opts = self._page.locator("[role=option]")
+        return [opts.nth(i) for i in range(min(opts.count(), 300)) if opts.nth(i).is_visible()]
+
+    def combobox_options(self, key: str) -> list[str]:
+        """Open a combobox and read its options (closed again with Escape). Long lists (countries,
+        cities) are not read: those are answered by typing and picking the match."""
+        try:
+            self._open_options(key)
+            texts = [" ".join(o.inner_text().split()) for o in self._visible_options()]
+            self._page.keyboard.press("Escape")
+            self._pause(0.2, 0.5)
+        except Exception:
+            return []
+        return texts if 0 < len(texts) <= 40 else []
+
     def choose(self, key: str, option: str, kind: str) -> None:
+        if kind == "combobox":
+            loc = self._open_options(key)
+            want = option.strip().lower()
+            for ch in option[:40]:                   # type to filter, as a person would
+                loc.press_sequentially(ch, delay=0)
+                self._page.wait_for_timeout(int(40 + 90 * self.rng.random()))
+            self._page.wait_for_timeout(700)
+            opts = self._visible_options()
+            texts = [" ".join(o.inner_text().split()).lower() for o in opts]
+            pick = next((i for i, t in enumerate(texts) if t == want), None)
+            if pick is None:
+                pick = next((i for i, t in enumerate(texts) if t.startswith(want) or want.startswith(t)), None)
+            if pick is None:
+                self._page.keyboard.press("Escape")
+                raise LookupError(f"no option {option!r} in the list (saw: {texts[:5]})")
+            self._approach(opts[pick])
+            opts[pick].click()
+            self._pause()
+            return
+        if kind == "buttons":                        # Ashby yes/no: the button inside the question
+            btn = self._page.locator(key).first.get_by_role("button", name=option, exact=True).first
+            self._approach(btn)
+            btn.click(delay=self.rng.randint(40, 140))
+            self._pause()
+            return
         if kind == "select":
             loc = self._page.locator(key).first
             self._approach(loc)
@@ -168,6 +216,43 @@ class PlaywrightPage:
         loc = self._page.locator(selector).first
         self._approach(loc)
         loc.click(delay=self.rng.randint(40, 140))   # press and release, not an instant click
+
+    def empty_required(self, fields: list) -> list[str]:
+        """Labels of required fields that are still empty in the live page: text has no value, a file
+        input no file, a combobox no chosen value, buttons none pressed, a radio group none checked."""
+        missing = []
+        for f in fields:
+            if not getattr(f, "required", False):
+                continue
+            try:
+                loc = self._page.locator(f.key)
+                if loc.count() == 0:
+                    missing.append(f.label)
+                    continue
+                el = loc.first
+                if f.kind == "file":
+                    filled = el.evaluate("e => e.files && e.files.length > 0")
+                elif f.kind == "buttons":
+                    filled = el.locator("button[aria-pressed=true]").count() > 0
+                elif f.kind == "radio" or f.kind == "checkbox":
+                    filled = self._page.locator(f.key + ":checked").count() > 0
+                elif f.kind == "combobox":
+                    filled = el.evaluate("""e => {
+                        if (e.value && e.value.trim()) return true;
+                        let n = e;
+                        for (let i = 0; i < 5 && n; i++, n = n.parentElement) {
+                            const v = n.querySelector(
+                                '[class*="single-value"],[class*="singleValue"],[class*="multi-value"]');
+                            if (v && v.textContent.trim()) return true;
+                        }
+                        return false; }""")
+                else:
+                    filled = bool((el.input_value() or "").strip())
+            except Exception:
+                filled = False
+            if not filled:
+                missing.append(f.label)
+        return missing
 
     def challenge_visible(self) -> bool:
         """A captcha a person has to solve is on the screen: a visible challenge frame (reCAPTCHA,

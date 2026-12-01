@@ -146,11 +146,17 @@ class Applier:
         fields = scan_form(self.page.html())
         if not fields:
             raise ApplyError("no form fields found on the page")
+        read = getattr(self.page, "combobox_options", None)
+        if read is not None:                     # options of list questions live only in the browser
+            for f in fields:
+                if f.kind == "combobox" and not f.options:
+                    f.options = read(f.key)
         return fields
 
     def fill(self, fields: list[FormField], answers: list[dict], files: dict[str, str]) -> None:
         """answers: [{"key", "value"}] from the VM. `files` maps artifact values to local paths."""
         kinds = {f.key: f.kind for f in fields}
+        labels = {f.key: f.label for f in fields}
         for a in answers:
             key, value = a["key"], a["value"]
             kind = kinds.get(key, "text")
@@ -159,10 +165,24 @@ class Applier:
                 if local is None:
                     raise ApplyError(f"no local file for {value}")
                 self.page.upload(key, local)
-            elif kind in ("select", "radio", "checkbox"):
-                self.page.choose(key, value, kind)
+            elif kind in ("select", "radio", "checkbox", "combobox", "buttons"):
+                try:
+                    self.page.choose(key, value, kind)
+                except LookupError as e:
+                    raise ApplyError(f"{labels.get(key, key)}: {e}") from e
             else:
                 self.page.fill(key, value)
+
+    def check_filled(self, fields: list[FormField], answers: list[dict]) -> None:
+        """Every required field we had an answer for must hold it in the live page now (a list that
+        did not take the choice, a file that did not attach): otherwise nothing is sent."""
+        check = getattr(self.page, "empty_required", None)
+        if check is None:
+            return
+        answered = {a["key"] for a in answers}
+        empty = check([f for f in fields if f.required and f.key in answered])
+        if empty:
+            raise ApplyError("required fields still empty after filling: " + "; ".join(empty[:8]))
 
     def submit(self) -> bool:
         """Click submit. Returns True if a confirmation is seen afterwards."""

@@ -78,6 +78,18 @@ def platform_of(url: str, source: str | None = None) -> str | None:
     return "generic" if host else None
 
 
+def form_url(job) -> str:
+    """Where the worker opens the form. Greenhouse jobs often point at the employer's careers page
+    (coinbase.com/careers/...?gh_jid=...), which embeds the form and can be slow or blocked: open
+    Greenhouse's own hosted form instead."""
+    url = job["url"]
+    if job["source"] == "greenhouse":
+        board, _, jid = job["id"].split(":", 1)[-1].partition(":")
+        if board and jid.isdigit():
+            return f"https://job-boards.greenhouse.io/{board}/jobs/{jid}"
+    return url
+
+
 def _app_data(conn, app_id) -> dict:
     return json.loads(conn.execute("SELECT data_json FROM applications WHERE id = ?", (app_id,)).fetchone()[0] or "{}")
 
@@ -128,7 +140,7 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
         data["attempt"] = data.get("attempt", 0) + 1
         _save(conn, app["id"], data)
         transition(conn, clock, "application", app["id"], "filling", expected="ready", actor="apply")
-        queue.enqueue(FILL, {"app_id": app["id"], "platform": platform, "url": job["url"]},
+        queue.enqueue(FILL, {"app_id": app["id"], "platform": platform, "url": form_url(job)},
                       idempotency_key=f"fill:{app['id']}:{data['attempt']}", max_attempts=2)
         out.append(app["id"])
     return out
@@ -151,6 +163,8 @@ def resolve_for(conn: sqlite3.Connection, cfg: AppConfig, kb: KnowledgeBase, app
         "manifest": res.manifest(), "hash": res.manifest_hash(),
         "unanswered": [f.model_dump() for f in res.unanswered],
         "topics_asked": sorted(res.topics_asked), "topics_preapproved": sorted(res.topics_preapproved),
+        "labels": {f.key: f.label for f in fields},
+        "required_total": sum(1 for f in fields if f.required),
     }
     _save(conn, app_id, data)
     return res
@@ -256,7 +270,7 @@ def _start_submit(conn, clock, queue: Queue, app_id: str, expected: str) -> bool
     data["submit_attempt"] = data.get("submit_attempt", 0) + 1  # a returned form may be approved again
     _save(conn, app_id, data)
     transition(conn, clock, "application", app_id, "submitting", expected=expected, actor="apply")
-    queue.enqueue(SUBMIT, {"app_id": app_id, "platform": data.get("platform"), "url": _job(conn, app_id)["url"],
+    queue.enqueue(SUBMIT, {"app_id": app_id, "platform": data.get("platform"), "url": form_url(_job(conn, app_id)),
                            "manifest_hash": data.get("form", {}).get("hash")},
                   idempotency_key=f"submit:{app_id}:{data['submit_attempt']}", max_attempts=1)
     return True
@@ -267,12 +281,19 @@ def _approval_text(title: str, url: str, data: dict, reasons: list[str]) -> str:
     lines = [f"Заявка: {title}", url, ""]
     if reasons:
         lines.append("Почему нужен ты: " + "; ".join(reasons))
+    labels = form.get("labels", {})
     lines.append("Заполнено:")
-    for m in form.get("manifest", [])[:20]:
-        v = m["value"] if not m["value"].startswith("artifact:") else "[файл CV]"
-        lines.append(f"  {m['key']}: {v[:80]}")
-    if form.get("unanswered"):
-        lines.append("Без ответа: " + "; ".join(f["label"][:80] for f in form["unanswered"]))
+    for m in form.get("manifest", [])[:25]:
+        v = "[файл CV]" if m["value"].startswith("artifact:") else m["value"]
+        lines.append(f"  • {labels.get(m['key'], m['key'])[:60]}: {v[:80]}")
+    unanswered = form.get("unanswered") or []
+    required = [f for f in unanswered if f.get("required")]
+    optional = [f for f in unanswered if not f.get("required")]
+    if required:
+        lines.append("❗ Обязательные без ответа (без них не отправится):")
+        lines += [f"  • {f['label'][:90]}" for f in required]
+    if optional:
+        lines.append("Необязательные без ответа: " + "; ".join(f["label"][:60] for f in optional))
     return "\n".join(lines)
 
 
