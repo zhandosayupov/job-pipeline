@@ -61,6 +61,18 @@ if ! [[ -x $UV ]] || ! "$UV" --version | grep -q "$UV_VERSION"; then
   curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
 fi
 
+# tectonic compiles the tailored CV to PDF (one static binary; its TeX bundle is fetched on first use
+# into the service user's cache). Without it the cards carry the .tex.
+TECTONIC_VERSION=0.15.0
+log "tectonic $TECTONIC_VERSION"
+if ! tectonic --version 2>/dev/null | grep -q "$TECTONIC_VERSION"; then
+  tmp=$(mktemp -d)
+  curl -fsSL -o "$tmp/t.tgz" \
+    "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40$TECTONIC_VERSION/tectonic-$TECTONIC_VERSION-x86_64-unknown-linux-musl.tar.gz"
+  tar -xzf "$tmp/t.tgz" -C "$tmp" && install -m 755 "$tmp/tectonic" /usr/local/bin/tectonic
+  rm -rf "$tmp"
+fi
+
 # Code, virtualenv and Python runtime are owned by root and read-only to the service user, so a
 # compromised service cannot change what root later runs or installs (unit files included).
 log "code in $APP_DIR ($BRANCH): fresh root-owned clone"
