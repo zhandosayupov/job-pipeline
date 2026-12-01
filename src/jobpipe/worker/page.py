@@ -111,9 +111,16 @@ class PlaywrightPage:
         self._page.wait_for_timeout(int(human_pause(self.rng, lo, hi) * 1000))
 
     def _approach(self, loc) -> None:
-        """Scroll the element into view and move the mouse onto it, as a person reaches for a field."""
-        loc.scroll_into_view_if_needed()
-        box = loc.bounding_box()
+        """Scroll the element into view and move the mouse onto it, as a person reaches for a field.
+        Inputs hidden behind styled controls (Lever radios, file inputs) are skipped: the action itself
+        still works on them, only the reach does not."""
+        try:
+            if not loc.is_visible():
+                return
+            loc.scroll_into_view_if_needed(timeout=3000)
+            box = loc.bounding_box()
+        except Exception:
+            return
         if box:
             x = box["x"] + box["width"] * (0.3 + 0.4 * self.rng.random())
             y = box["y"] + box["height"] * (0.3 + 0.4 * self.rng.random())
@@ -153,7 +160,7 @@ class PlaywrightPage:
         return loc
 
     def _visible_options(self) -> list:
-        opts = self._page.locator("[role=option]")
+        opts = self._page.locator("[role=option], [role=listbox] li, li[class*=option], div[class*=option]")
         return [opts.nth(i) for i in range(min(opts.count(), 300)) if opts.nth(i).is_visible()]
 
     def combobox_options(self, key: str) -> list[str]:
@@ -170,17 +177,30 @@ class PlaywrightPage:
 
     def choose(self, key: str, option: str, kind: str) -> None:
         if kind == "combobox":
-            loc = self._open_options(key)
             want = option.strip().lower()
-            for ch in option[:40]:                   # type to filter, as a person would
-                loc.press_sequentially(ch, delay=0)
-                self._page.wait_for_timeout(int(40 + 90 * self.rng.random()))
-            self._page.wait_for_timeout(700)
-            opts = self._visible_options()
-            texts = [" ".join(o.inner_text().split()).lower() for o in opts]
-            pick = next((i for i, t in enumerate(texts) if t == want), None)
-            if pick is None:
-                pick = next((i for i, t in enumerate(texts) if t.startswith(want) or want.startswith(t)), None)
+            # A search box (cities) may know only the first part: "Almaty, Kazakhstan" -> "Almaty".
+            queries = [option[:40]] + ([option.split(",")[0].strip()] if "," in option else [])
+            opts, texts, pick = [], [], None
+            for query in queries:
+                loc = self._open_options(key)
+                loc.fill("")
+                for ch in query:                     # type to filter, as a person would
+                    loc.press_sequentially(ch, delay=0)
+                    self._page.wait_for_timeout(int(40 + 90 * self.rng.random()))
+                for _ in range(4):                   # remote search lists arrive late
+                    self._page.wait_for_timeout(700)
+                    opts = self._visible_options()
+                    if opts:
+                        break
+                texts = [" ".join(o.inner_text().split()).lower() for o in opts]
+                pick = next((i for i, t in enumerate(texts) if t == want), None)
+                if pick is None:
+                    pick = next((i for i, t in enumerate(texts) if t.startswith(want) or want.startswith(t)), None)
+                if pick is None:
+                    words = [w for w in want.replace(",", " ").split() if len(w) > 2]
+                    pick = next((i for i, t in enumerate(texts) if words and all(w in t for w in words)), None)
+                if pick is not None:
+                    break
             if pick is None:
                 self._page.keyboard.press("Escape")
                 raise LookupError(f"no option {option!r} in the list (saw: {texts[:5]})")
@@ -196,7 +216,7 @@ class PlaywrightPage:
                 if box.count() == 0:
                     raise LookupError(f"no checkbox {part!r}")
                 self._approach(box.first)
-                box.first.check()
+                box.first.check(force=not box.first.is_visible())
                 self._pause(0.3, 0.9)
             return
         if kind == "buttons":                        # Ashby yes/no: the button inside the question
@@ -210,9 +230,18 @@ class PlaywrightPage:
             self._approach(loc)
             loc.select_option(label=option)
         elif kind == "radio":
-            loc = self._page.get_by_label(option, exact=True).first
+            loc = self._page.locator(f'{key}[value="{option}"]')
+            if loc.count() == 0:                     # value differs from the text: match the label
+                group = self._page.locator(key)
+                idx = next((i for i in range(group.count()) if " ".join(group.nth(i).evaluate(
+                    "e => (e.labels && e.labels[0] ? e.labels[0].innerText : e.closest('label')?.innerText || '')"
+                ).split()).lower() == option.strip().lower()), None)
+                if idx is None:
+                    raise LookupError(f"no radio option {option!r}")
+                loc = group.nth(idx)
+            loc = loc.first
             self._approach(loc)
-            loc.check()
+            loc.check(force=not loc.is_visible())
         else:
             loc = self._page.locator(key).first
             self._approach(loc)

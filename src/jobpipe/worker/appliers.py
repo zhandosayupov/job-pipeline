@@ -144,6 +144,11 @@ class Applier:
 
     def scan(self) -> list[FormField]:
         fields = scan_form(self.page.html())
+        for _ in range(5):                       # single-page apps (Ashby) draw the form late
+            if fields:
+                break
+            self.page.wait(2.5)
+            fields = scan_form(self.page.html())
         if not fields:
             raise ApplyError("no form fields found on the page")
         read = getattr(self.page, "combobox_options", None)
