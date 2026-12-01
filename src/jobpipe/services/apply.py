@@ -70,7 +70,11 @@ def platform_of(url: str, source: str | None = None) -> str | None:
         return "ashby"
     if _on(host, "hh.kz", "hh.ru"):
         return "hh"
-    return source if source in {"greenhouse", "lever", "ashby"} else None
+    if source in {"greenhouse", "lever", "ashby"}:
+        return source
+    # Any other site: the worker follows the page's "Apply" link to the employer's form in the
+    # owner's logged-in browser (profiles/generic) and fills whatever form it finds there.
+    return "generic" if host else None
 
 
 def _app_data(conn, app_id) -> dict:

@@ -7,7 +7,9 @@ A missing selector is a failure with a screenshot; nothing is retried blindly.
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 import yaml
 from pydantic import BaseModel, Field
@@ -29,6 +31,13 @@ class ApplierCfg(BaseModel):
     confirm_selectors: list[str] = Field(default_factory=list)
     captcha_markers: list[str] = Field(default_factory=lambda: list(DEFAULT_CAPTCHA))
     settle_s: float = 2.0
+    # generic: a job page without a form (a board, a careers page) is followed through its "Apply"
+    # link, at most `follow_hops` times; a known ATS host then gets its form path appended.
+    follow_apply_links: bool = False
+    follow_hops: int = 2
+    apply_link_text: str = r"\b(apply|apply now|apply for this (job|position|role)|submit application)\b|" \
+                           r"откликнуться|подать заявку|отклик"
+    host_suffixes: dict[str, str] = Field(default_factory=dict)  # "jobs.lever.co": "/apply"
 
 
 class AppliersCfg(BaseModel):
@@ -44,6 +53,49 @@ class ApplyError(Exception):
     pass
 
 
+class _Links(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links: list[tuple[str, str]] = []
+        self._href: str | None = None
+        self._text: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "a" and a.get("href"):
+            self._href, self._text = a["href"], [a.get("aria-label") or "", a.get("title") or ""]
+
+    def handle_data(self, data):
+        if self._href is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self._href is not None:
+            self.links.append((self._href, " ".join(" ".join(self._text).split())))
+            self._href = None
+
+
+def apply_link(html: str, base_url: str, text_pattern: str) -> str | None:
+    """The page's "Apply" link (absolute http(s) URL), preferring one that leaves the page's site."""
+    p = _Links()
+    try:
+        p.feed(html)
+    except Exception:
+        return None
+    rx = re.compile(text_pattern, re.I)
+    found = []
+    for href, text in p.links:
+        if not rx.search(text) or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        url = urljoin(base_url, href)
+        if urlsplit(url).scheme in ("http", "https"):
+            found.append(url)
+    if not found:
+        return None
+    here = urlsplit(base_url).hostname
+    return next((u for u in found if urlsplit(u).hostname != here), found[0])
+
+
 class Applier:
     def __init__(self, cfg: ApplierCfg, page: Page):
         self.cfg = cfg
@@ -56,6 +108,23 @@ class Applier:
             if not self.page.exists(sel):
                 raise ApplyError(f"reveal selector not found: {sel}")
             self.page.click(sel)
+            self.page.wait(self.cfg.settle_s)
+        if self.cfg.follow_apply_links:
+            self._follow_to_form()
+
+    def _follow_to_form(self) -> None:
+        """Board or careers page -> the employer's application form, through its "Apply" link."""
+        for _ in range(self.cfg.follow_hops):
+            if scan_form(self.page.html()):
+                return
+            href = apply_link(self.page.html(), self.page.url(), self.cfg.apply_link_text)
+            if href is None:
+                return                      # scan() reports "no form fields" with a screenshot
+            host = (urlsplit(href).hostname or "").lower()
+            suffix = next((s for h, s in self.cfg.host_suffixes.items() if host == h or host.endswith("." + h)), "")
+            if suffix and not urlsplit(href).path.rstrip("/").endswith(suffix):
+                href = href.split("?")[0].rstrip("/") + suffix
+            self.page.goto(href)
             self.page.wait(self.cfg.settle_s)
 
     def captcha(self) -> bool:

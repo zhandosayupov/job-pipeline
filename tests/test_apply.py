@@ -181,11 +181,19 @@ def test_schedule_only_approved_and_supported(env, app_cfg, clock):
     conn, q, _api, notifier, _ = env
     assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
     assert state(conn) == "filling" and q.counts() == {"pending": 1}
-    assert ap.platform_of("https://hh.kz/vacancy/1") == "hh" and ap.platform_of("https://acme.com/jobs") is None
+    assert ap.platform_of("https://hh.kz/vacancy/1") == "hh" and ap.platform_of("https://acme.com/jobs") == "generic"
+
+
+def test_any_site_goes_to_the_generic_applier(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    conn.execute("UPDATE jobs SET url = 'https://weworkremotely.com/remote-jobs/acme-eng', source = 'wwr'")
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
+    assert not any("Подай вручную" in m for m in notifier.messages)
 
 
 def test_unsupported_platform_notified_once(env, app_cfg, clock):
     conn, q, _api, notifier, _ = env
+    app_cfg.policy.apply_platforms = ["greenhouse", "lever", "ashby", "hh"]      # generic switched off
     conn.execute("UPDATE jobs SET url = 'https://careers.acme.com/1', source = 'hn'")
     ap.schedule(conn, clock, app_cfg, q, notifier)
     ap.schedule(conn, clock, app_cfg, q, notifier)
@@ -420,10 +428,38 @@ def test_submit_lost_never_overwrites_a_known_outcome(env, app_cfg, clock):
     ("https://jobs.lever.co/acme/1", "lever"),
     ("https://jobs.ashbyhq.com/acme/1", "ashby"),
     ("https://almaty.hh.kz/vacancy/1", "hh"),
-    ("https://greenhouse.io.evil.example/x", None),     # CodeQL: substring match is not a domain match
-    ("https://fakeashbyhq.com/x", None),
-    ("https://notjobs.lever.co.example/x", None),
-    ("https://evilhh.kz/vacancy/1", None),
+    ("https://greenhouse.io.evil.example/x", "generic"),  # CodeQL: a lookalike is no trusted ATS, just a site
+    ("https://fakeashbyhq.com/x", "generic"),
+    ("https://notjobs.lever.co.example/x", "generic"),
+    ("https://evilhh.kz/vacancy/1", "generic"),
 ])
 def test_platform_of_matches_whole_domains_only(url, platform):
     assert ap.platform_of(url) == platform
+
+
+def test_generic_applier_follows_the_apply_link_to_the_employer_form():
+    from jobpipe.worker.appliers import Applier, apply_link
+
+    board = ('<html><a href="/remote-jobs">Jobs</a><a href="/apply-help">How to apply</a>'
+             '<a class="btn" href="https://jobs.lever.co/acme/123?src=wwr">Apply for this position</a></html>')
+    assert apply_link(board, "https://weworkremotely.com/remote-jobs/acme", r"\bapply for this") == \
+        "https://jobs.lever.co/acme/123?src=wwr"
+    assert apply_link("<a href='/x'>About</a>", "https://a.com", r"apply") is None
+    assert apply_link("<a href='mailto:hr@acme.example'>Apply</a>", "https://a.com", r"apply") is None
+
+    form = '<form><label for="name">Full name</label><input id="name" name="name"></form>'
+
+    class Hops(FakePage):
+        def __init__(self):
+            super().__init__(board)
+
+        def goto(self, url):
+            super().goto(url)
+            if "lever" in url:
+                self.page_html = form
+
+    appliers = load_appliers(REPO / "config.example" / "appliers.yaml").platforms
+    page = Hops()
+    Applier(appliers["generic"], page).open("https://weworkremotely.com/remote-jobs/acme")
+    assert page.actions[-1] == ("goto", "https://jobs.lever.co/acme/123/apply")     # lever: form path added
+    assert Applier(appliers["generic"], page).scan()[0].label == "Full name"
