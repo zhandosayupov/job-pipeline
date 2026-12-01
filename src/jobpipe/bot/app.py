@@ -299,6 +299,18 @@ class BotService:
             control.set_flag(conn, self.clock, CODE_VALUE, code, actor="owner")
         return "Ок, передал код воркеру — впишет и отправит. Результат придёт отдельным сообщением."
 
+    def code_decision(self, action: str) -> str:
+        from ..api.worker import CODE_OFFERED, CODE_PENDING, CODE_VALUE
+
+        with self._conn() as conn:
+            offered = control.get_flag(conn, CODE_OFFERED) or ""
+            control.set_flag(conn, self.clock, CODE_OFFERED, "", actor="owner")
+            if action == "ok" and offered:
+                control.set_flag(conn, self.clock, CODE_VALUE, offered, actor="owner")
+                return "✅ Ввожу код и отправляю заявку. Результат придёт отдельным сообщением."
+            control.set_flag(conn, self.clock, CODE_PENDING, "", actor="owner")
+            return "Ок, код не ввожу: заявка не отправится."
+
     def question_text_pending(self) -> bool:
         from ..services import questions
 
@@ -526,6 +538,12 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
                 await cb.message.answer(text)
             return
         await _show_in_place(cb, text, buttons)
+
+    @dp.callback_query(F.data.startswith("c:"))
+    async def _code_button(cb: CallbackQuery) -> None:
+        result = await asyncio.to_thread(service.code_decision, cb.data.split(":")[1])
+        await cb.answer(result[:190])
+        await _append_result(cb, result)
 
     @dp.callback_query(F.data.startswith("d:"))
     async def _dashboard_button(cb: CallbackQuery) -> None:

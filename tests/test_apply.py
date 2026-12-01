@@ -668,7 +668,7 @@ def test_code_sent_in_telegram_is_relayed_typed_and_submitted(env, app_cfg, cloc
 
     _conn, _q, api, notifier, _ = env
     api.heartbeat("laptop", {"captcha": "https://x/job", "state": "waiting for the owner to type the e-mailed code"})
-    assert "Пришли код сюда" in notifier.messages[-1]
+    assert "Ищу письмо с кодом" in notifier.messages[-1]
     svc = BotService(app_cfg, clock)
     assert svc.code_pending() and "не похоже" in svc.take_owner_code("hello there!")
     assert "передал код" in svc.take_owner_code("5652 9053")
@@ -736,3 +736,30 @@ def test_no_approval_card_on_autopilot_when_disabled(env, app_cfg, clock):
     assert run_next(env, FakePage(FORM.replace("</form>", SALARY_FIELD + "</form>")))["outcome"] == "ask"
     assert state(conn) == "awaiting_approval"
     assert not any("Отправить" in str(b) for b in notifier.buttons[before:])
+
+
+def test_security_code_found_in_mail_and_entered_only_after_the_owners_tap(env, app_cfg, clock):
+    from email.message import EmailMessage
+
+    from jobpipe.adapters.inbox.mail import security_code
+    from jobpipe.bot.app import BotService
+
+    msg = EmailMessage()
+    msg["From"] = "Greenhouse <no-reply@us.greenhouse-mail.io>"
+    msg["Subject"] = "Security code for your application to Acme"
+    msg["Date"] = "Tue, 01 Dec 2026 13:32:00 +0000"
+    msg.set_content("Copy and paste this code into the security code field on your application: X7k29QpA\n"
+                    "This code expires in 10 minutes.")
+    code, subject, _ = security_code(msg.as_bytes())
+    assert code == "X7k29QpA" and "Acme" in subject
+
+    _conn, _q, api, notifier, _ = env
+    found = ("X7k29QpA", "Security code for your application to Acme", "2026-12-01T13:32:00Z")
+    api.code_from_mail = lambda since: found
+    api.heartbeat("laptop", {"captcha": "https://x/job", "state": "waiting for the owner to type the e-mailed code"})
+    assert api.take_code() is None                          # found and shown, not handed out
+    assert "Код: X7k29QpA" in notifier.messages[-1] and notifier.buttons[-1][0][0][1] == "c:ok:0"
+    assert api.take_code() is None                          # still waiting for the owner
+    svc = BotService(app_cfg, clock)
+    assert "Ввожу код" in svc.code_decision("ok")
+    assert api.take_code() == "X7k29QpA" and api.take_code() is None
