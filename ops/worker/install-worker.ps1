@@ -62,7 +62,7 @@ if ($Tunnel) {
 
 $workerExe = Join-Path $repo ".venv\Scripts\jobpipe-worker.exe"
 Copy-Item $launcher $workerExe -Force
-Register-Jobpipe "jobpipe-worker" $workerExe "-m jobpipe.cli worker" "jobpipe browser worker (applies only on AC power when idle)"
+Register-Jobpipe "jobpipe-worker" $workerExe "-m jobpipe.cli worker" "jobpipe browser worker (headless, one task at a time, on AC power)"
 
 if ($Userbot) {
     if (-not (Test-Path (Join-Path $wdir "userbot.session"))) {
