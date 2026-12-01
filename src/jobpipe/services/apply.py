@@ -127,6 +127,13 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
             continue
         if data.get("dry_run_done") and control.is_dry_run(conn, data.get("platform", "")):
             continue    # one dry-run report per application until dry run is switched off (S4 review)
+        if not (data.get("artifacts") or {}).get("pdf") and not data.get("manual"):
+            # Made before tectonic: only a .tex, which forms reject (Ashby drops it silently). Build the
+            # PDF first: back to draft, the next tailor run renders it.
+            transition(conn, clock, "application", app["id"], "tailoring", expected="ready", actor="apply",
+                       data={"reason": "no PDF CV"})
+            transition(conn, clock, "application", app["id"], "draft", expected="tailoring", actor="apply")
+            continue
         job = _job(conn, app["id"])
         platform = platform_of(job["url"], job["source"])
         if platform not in cfg.policy.apply_platforms:
@@ -157,7 +164,7 @@ def resolve_for(conn: sqlite3.Connection, cfg: AppConfig, kb: KnowledgeBase, app
     letter = Path(arts["letter"]).read_text(encoding="utf-8") if arts.get("letter") else None
     job_data = json.loads(job["data_json"] or "{}")
     res = resolve(fields, kb, cfg.policy, job_country=job["country"], lang=job_data.get("lang", "en"),
-                  cv_path=f"artifact:{app_id}:{'pdf' if arts.get('pdf') else 'tex'}", letter=letter,
+                  cv_path=f"artifact:{app_id}:pdf" if arts.get("pdf") else None, letter=letter,
                   posting_salary=job_data.get("salary"))
     data["form"] = {
         "manifest": res.manifest(), "hash": res.manifest_hash(),

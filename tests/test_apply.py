@@ -119,9 +119,10 @@ def env(app_cfg, clock, tmp_path):
     art.mkdir()
     (art / "cv.tex").write_text("\\documentclass{article}", encoding="utf-8")
     (art / "letter.txt").write_text("I would like to join Acme.", encoding="utf-8")
+    (art / "cv.pdf").write_bytes(b"%PDF-1.4 fake")
     create_entity(conn, clock, "application", "app:gh:acme:1",
                   columns={"job_id": "gh:acme:1", "idempotency_key": "apply:acme:gh:acme:1"},
-                  data={"approved_cv": True, "artifacts": {"tex": str(art / "cv.tex"),
+                  data={"approved_cv": True, "artifacts": {"tex": str(art / "cv.tex"), "pdf": str(art / "cv.pdf"),
                                                            "letter": str(art / "letter.txt")}})
     for s in ("tailoring", "ready"):
         transition(conn, clock, "application", "app:gh:acme:1", s)
@@ -560,3 +561,10 @@ def test_ids_that_are_not_css_identifiers_get_attribute_keys():
             '<label for="email">Email</label><input id="email" name="e">')
     keys = [f.key for f in scan_form(html)]
     assert keys == ['[id="3b20a0d7-46a0"]', "#email"]           # Ashby ids start with a digit
+
+
+def test_application_without_a_pdf_goes_back_to_tailoring_not_to_the_form(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    conn.execute("UPDATE applications SET data_json = json_remove(data_json, '$.artifacts.pdf')")
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == []
+    assert state(conn) == "draft"                       # the next tailor run renders the PDF
