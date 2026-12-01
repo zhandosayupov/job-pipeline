@@ -11,6 +11,7 @@ Not asked here: salary (policy.yaml sends it to the owner per application) and o
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shutil
@@ -69,17 +70,55 @@ def record(conn: sqlite3.Connection, clock: Clock, app_id: str, company: str | N
     return new
 
 
-def card(conn: sqlite3.Connection, qid: int, company: str | None = None) -> tuple[str, Buttons]:
-    q = conn.execute("SELECT * FROM questions WHERE id = ?", (qid,)).fetchone()
+def open_ids(conn: sqlite3.Connection) -> list[int]:
+    return [r[0] for r in conn.execute("SELECT id FROM questions WHERE state = 'open' ORDER BY created_at, id")]
+
+
+def sweep(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb) -> int:
+    """Close open questions the knowledge base can answer now (a profile field, an answer saved since):
+    the owner is never asked twice. Their applications are filled again."""
+    from .forms import FormField, resolve
+
+    closed = 0
+    for row in conn.execute("SELECT * FROM questions WHERE state = 'open'").fetchall():
+        f = FormField(key="#q", label=row["label"], kind=row["kind"] if row["kind"] in (
+            "text", "textarea", "select", "radio", "checkbox", "combobox", "buttons") else "text",
+            required=True, options=json.loads(row["options_json"] or "[]"))
+        res = resolve([f], kb, cfg.policy, job_country=None)
+        if res.answers:
+            conn.execute("UPDATE questions SET state = 'answered', answer = ?, answered_at = ? WHERE id = ?",
+                         (res.answers[0].value, iso(clock.now()), row["id"]))
+            refill(conn, clock, json.loads(row["app_ids_json"] or "[]"))
+            closed += 1
+    return closed
+
+
+def next_card(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, note: str = "") -> tuple[str, Buttons]:
+    """The first open question as one message the owner answers in place; after an answer the same
+    message becomes the next question."""
+    from . import kb as kbmod
+
+    with contextlib.suppress(Exception):          # a broken kb must not hide the queue
+        sweep(conn, clock, cfg, kbmod.load(Path(cfg.paths.home) / "kb"))
+    ids = open_ids(conn)
+    head = (note + "\n\n") if note else ""
+    if not ids:
+        return head + "✅ Вопросов нет: на всё, что спрашивали формы, ответ есть.", []
+    q = conn.execute("SELECT * FROM questions WHERE id = ?", (ids[0],)).fetchone()
     options = json.loads(q["options_json"] or "[]")
     waiting = len(json.loads(q["app_ids_json"] or "[]"))
-    text = (f"❓ Вопрос из формы{f' ({company})' if company else ''}, ответишь один раз — дальше подставлю сам:\n\n"
-            f"{q['label']}\n\nЖдут ответа заявок: {waiting}")
+    text = (f"{head}❓ Вопрос 1 из {len(ids)} — отвечаешь один раз, дальше подставлю сам\n\n{q['label']}\n\n"
+            f"Ждут ответа заявок: {waiting}")
     buttons: Buttons = []
     if options and len(options) <= MAX_BUTTONS:
-        buttons += [[(o[:60], f"q:a:{qid}:{i}")] for i, o in enumerate(options)]
-    buttons.append([("✍️ Ответить текстом", f"q:t:{qid}"), ("🚫 Не отвечать", f"q:x:{qid}")])
+        buttons += [[(o[:60], f"q:a:{q['id']}:{i}")] for i, o in enumerate(options)]
+    buttons.append([("✍️ Текстом", f"q:t:{q['id']}"), ("➡️ Позже", f"q:n:{q['id']}"),
+                    ("🚫 Не отвечать", f"q:x:{q['id']}")])
     return text, buttons
+
+
+def later(conn: sqlite3.Connection, clock: Clock, qid: int) -> None:
+    conn.execute("UPDATE questions SET created_at = ? WHERE id = ?", (iso(clock.now()), qid))
 
 
 def _kb_answers_path(cfg: AppConfig) -> Path:

@@ -27,6 +27,10 @@ def build(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock) -> tuple[str, 
     todo = len(todo_rows(conn, cfg))
     apps = dict(conn.execute("SELECT state, count(*) FROM applications GROUP BY state").fetchall())
     convs = conn.execute("SELECT count(*) FROM conversations WHERE state = 'draft_ready'").fetchone()[0]
+    try:
+        open_q = conn.execute("SELECT count(*) FROM questions WHERE state = 'open'").fetchone()[0]
+    except sqlite3.OperationalError:        # before migration 0005
+        open_q = 0
     waiting_apps = apps.get("awaiting_approval", 0) + apps.get("submit_unknown", 0)
     today = iso(clock.now())[:10]
     sent_today = conn.execute("SELECT count(*) FROM events WHERE entity = 'application' AND kind = 'transition' "
@@ -41,6 +45,7 @@ def build(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock) -> tuple[str, 
     lines += [
         "",
         f"🗂 Вакансии ждут решения: {todo}",
+        f"❓ Вопросы из форм ждут ответа: {open_q}" + ("  ← /questions" if open_q else ""),
         f"📨 Ждут тебя по заявкам: {waiting_apps}" + ("  ← проверь карточки" if waiting_apps else ""),
         f"✍️ Ответы рекрутерам на проверку: {convs}" + ("  ← /inbox" if convs else ""),
         "",
@@ -58,6 +63,8 @@ def build(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock) -> tuple[str, 
                      f"(сигнал {worker['last_seen'][11:16]} UTC)")
     lines.append("🧪 Dry run (без отправки): " + (", ".join(dry) if dry else "выключен везде"))
     buttons: Buttons = [[(f"🗂 Разобрать ({todo})", "t:next:0")]] if todo else []
+    if open_q:
+        buttons.append([(f"❓ Ответить на вопросы ({open_q})", "q:next:0")])
     buttons.append([("🔄 Обновить", "d:refresh:0")])
     return "\n".join(lines), buttons
 

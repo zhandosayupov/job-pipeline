@@ -235,9 +235,12 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     data = _app_data(conn, app_id)
     from . import questions
 
-    for qid in questions.record(conn, clock, app_id, job["company"], data.get("form", {}).get("unanswered", [])):
-        q_text, q_buttons = questions.card(conn, qid, job["company"])
-        notifier.send(q_text, buttons=q_buttons)          # asked once, however many forms ask it
+    new = questions.record(conn, clock, app_id, job["company"], data.get("form", {}).get("unanswered", []))
+    if new and len(questions.open_ids(conn)) == len(new):
+        # The queue was empty: one message with the first question. Otherwise the open queue message
+        # already walks through them, and the dashboard shows how many wait.
+        q_text, q_buttons = questions.next_card(conn, clock, cfg)
+        notifier.send(q_text, buttons=q_buttons)
     data["decision"] = {"route": d.route.value, "reasons": d.reasons}
     _save(conn, app_id, data)
     rowid = conn.execute("SELECT rowid FROM applications WHERE id = ?", (app_id,)).fetchone()[0]
