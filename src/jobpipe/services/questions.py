@@ -82,7 +82,7 @@ def sweep(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb) -> int:
     closed = 0
     for row in conn.execute("SELECT * FROM questions WHERE state = 'open'").fetchall():
         f = FormField(key="#q", label=row["label"], kind=row["kind"] if row["kind"] in (
-            "text", "textarea", "select", "radio", "checkbox", "combobox", "buttons") else "text",
+            "text", "textarea", "select", "radio", "checkbox", "checkboxes", "combobox", "buttons") else "text",
             required=True, options=json.loads(row["options_json"] or "[]"))
         res = resolve([f], kb, cfg.policy, job_country=None)
         if res.answers:

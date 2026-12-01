@@ -4,14 +4,16 @@ Each field gets a key the page can fill again: `#id` when the element has an id 
 identifier, `[id="..."]` for other ids, else `[name="..."]`, else a selector through the question's
 container (`[data-field-path="..."] ...`, Ashby).
 
-Labels come from <label for> (pointing at the element or at its question container), an enclosing
-<label>, aria-label, placeholder or name. Required: the `required` attribute, aria-required, a
-label ending in "*", or a label whose class says required (Ashby).
+Labels come from <label for> (pointing at the element or at its question container), the question
+container's own label (Lever `.application-question` > `.application-label`, Ashby `data-field-path`),
+an enclosing <label>, aria-label, placeholder or name. Required: the `required` attribute,
+aria-required, a label with "*" or "✱", or a label whose class says required (Ashby).
 
 Kinds beyond plain inputs:
-  combobox  an input with role="combobox" (Greenhouse react-select, Ashby autocomplete): a value is
-            typed and an option picked from the list it opens; options are read in the browser.
-  buttons   a question answered by buttons (Ashby yes/no: `<button data-option="yes">`).
+  combobox    an input with role="combobox" (Greenhouse react-select, Ashby autocomplete): a value is
+              typed and an option picked from the list it opens; options are read in the browser.
+  buttons     a question answered by buttons (Ashby yes/no: `<button data-option="yes">`).
+  checkboxes  several checkboxes sharing one name: one multiple-choice question (Lever languages).
 Radio buttons with one name are one field whose options are their labels.
 """
 
@@ -23,10 +25,13 @@ from html.parser import HTMLParser
 from ..services.forms import FormField
 
 _SKIP_TYPES = {"hidden", "submit", "button", "reset", "image", "search"}
+_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track",
+         "wbr"}
 _CSS_IDENT = re.compile(r"^-?[A-Za-z_][A-Za-z0-9_-]*$")
 _SERVICE = re.compile(r"recaptcha|hcaptcha|cf-turnstile|honeypot", re.I)
 _RESUME_ID = re.compile(r"resume|(^|[_-])cv($|[_-])", re.I)
 _LETTER_ID = re.compile(r"cover_?letter", re.I)
+_REQ_MARK = re.compile(r"\s*[*✱]")
 
 
 def _q(value: str) -> str:
@@ -43,34 +48,59 @@ def _clean(text: str) -> str:
     return " ".join(text.split())
 
 
+def _split_label(text: str) -> tuple[str, bool]:
+    """'Current location ✱No location found…' -> ('Current location', True): the mark ends the label."""
+    m = _REQ_MARK.search(text)
+    if m:
+        return text[: m.start()].strip(), True
+    return text.strip(), False
+
+
 class _Scanner(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.labels_for: dict[str, str] = {}
         self.required_for: set[str] = set()
+        self.container_label: dict[str, list[str]] = {}
         self.elements: list[dict] = []
-        self.buttons: dict[str, list[str]] = {}          # question path -> button options
+        self.buttons: dict[str, list[str]] = {}            # question container -> button options
+        self._stack: list[dict] = []                         # open tags: {"tag", "cid", "capture"}
         self._label: dict | None = None
         self._select: dict | None = None
         self._option: dict | None = None
         self._button: dict | None = None
-        self._div_depth = 0
-        self._paths: list[tuple[str, int]] = []           # (data-field-path, div depth)
+        self._n = 0
 
     @property
-    def _path(self) -> str | None:
-        return self._paths[-1][0] if self._paths else None
+    def _cid(self) -> str | None:
+        for fr in reversed(self._stack):
+            if fr["cid"]:
+                return fr["cid"]
+        return None
+
+    def _capturing(self) -> str | None:
+        for fr in reversed(self._stack):
+            if fr["capture"]:
+                return fr["capture"]
+        return None
 
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "") for k, v in attrs}
-        if tag == "div":
-            self._div_depth += 1
+        cls = a.get("class", "")
+        if tag not in _VOID:
+            cid, capture = None, None
             if a.get("data-field-path"):
-                self._paths.append((a["data-field-path"], self._div_depth))
+                cid = a["data-field-path"]
+            elif re.search(r"\bapplication-question\b", cls):
+                self._n += 1
+                cid = f"lever-q{self._n}"
+            elif re.search(r"\bapplication-label\b", cls) and self._cid:
+                capture = self._cid
+                self.container_label.setdefault(capture, [])
+            self._stack.append({"tag": tag, "cid": cid, "capture": capture})
         if tag == "label":
-            self._label = {"for": a.get("for"), "text": [], "inputs": [],
-                           "required": "required" in (a.get("class") or "").lower()}
-        elif tag == "button" and a.get("data-option") and self._path:
+            self._label = {"for": a.get("for"), "text": [], "inputs": [], "required": "required" in cls.lower()}
+        elif tag == "button" and a.get("data-option") and self._cid:
             self._button = {"option": a["data-option"], "text": []}
         elif tag in ("input", "select", "textarea"):
             default = "select" if tag == "select" else "textarea" if tag == "textarea" else "text"
@@ -81,9 +111,9 @@ class _Scanner(HTMLParser):
                 typ = "combobox"
             el = {
                 "tag": tag, "type": typ, "id": a.get("id"), "name": a.get("name"), "aria": a.get("aria-label"),
-                "placeholder": a.get("placeholder"), "labelledby": a.get("aria-labelledby"),
+                "placeholder": a.get("placeholder"), "value": a.get("value"),
                 "required": "required" in a or a.get("aria-required") == "true",
-                "options": [], "label": None, "path": self._path,
+                "options": [], "label": None, "path": self._cid,
             }
             self.elements.append(el)
             if self._label is not None:
@@ -94,11 +124,12 @@ class _Scanner(HTMLParser):
             self._option = {"value": a.get("value"), "text": []}
 
     def handle_endtag(self, tag):
-        if tag == "div":
-            if self._paths and self._paths[-1][1] == self._div_depth:
-                self._paths.pop()
-            self._div_depth -= 1
-        elif tag == "label" and self._label is not None:
+        if tag not in _VOID:
+            for i in range(len(self._stack) - 1, -1, -1):  # browser HTML is well formed; tolerate strays
+                if self._stack[i]["tag"] == tag:
+                    del self._stack[i:]
+                    break
+        if tag == "label" and self._label is not None:
             text = _clean("".join(self._label["text"]))
             if self._label["for"]:
                 self.labels_for[self._label["for"]] = text
@@ -109,7 +140,7 @@ class _Scanner(HTMLParser):
             self._label = None
         elif tag == "button" and self._button is not None:
             text = _clean("".join(self._button["text"])) or self._button["option"].capitalize()
-            self.buttons.setdefault(self._path or "", []).append(text)
+            self.buttons.setdefault(self._cid or "", []).append(text)
             self._button = None
         elif tag == "option" and self._option is not None and self._select is not None:
             text = _clean("".join(self._option["text"]))
@@ -120,6 +151,9 @@ class _Scanner(HTMLParser):
             self._select = None
 
     def handle_data(self, data):
+        cap = self._capturing()
+        if cap:
+            self.container_label[cap].append(data)
         if self._option is not None:
             self._option["text"].append(data)
         elif self._button is not None:
@@ -131,44 +165,51 @@ class _Scanner(HTMLParser):
 def scan_form(html: str) -> list[FormField]:
     s = _Scanner()
     s.feed(html)
+    for cid, parts in s.container_label.items():           # Lever: the question text of its container
+        s.labels_for.setdefault(cid, _clean("".join(parts)))
     fields: list[FormField] = []
-    radios: dict[str, FormField] = {}
-    done_paths: set[str] = set()
+    groups: dict[tuple[str, str], FormField] = {}           # (kind, name) -> radio / checkboxes group
+    done: set[str] = set()
 
-    for path, options in s.buttons.items():        # Ashby yes/no questions
-        label = s.labels_for.get(path, "").rstrip(" *").strip()
+    for cid, options in s.buttons.items():                 # Ashby yes/no questions
+        label, marked = _split_label(s.labels_for.get(cid, ""))
         if label:
-            fields.append(FormField(key=f'[data-field-path="{_q(path)}"]', label=label, kind="buttons",
-                                    required=path in s.required_for or s.labels_for.get(path, "").endswith("*"),
-                                    options=options))
-            done_paths.add(path)
+            fields.append(FormField(key=f'[data-field-path="{_q(cid)}"]', label=label, kind="buttons",
+                                    required=marked or cid in s.required_for, options=options))
+            done.add(cid)
+
+    names = [el["name"] for el in s.elements if el["type"] == "checkbox" and el["name"]]
+    multi = {n for n in names if names.count(n) > 1}
 
     for el in s.elements:
         path = el["path"]
-        if path in done_paths and el["type"] == "checkbox":
-            continue                                 # the hidden checkbox behind yes/no buttons
-        label = (s.labels_for.get(el["id"] or "") or el["label"]
-                 or (s.labels_for.get(path or "") if el["type"] != "radio" else "")
-                 or el["aria"] or el["placeholder"] or el["name"] or "").strip()
-        required = (el["required"] or label.endswith("*") or (el["id"] or "") in s.required_for
-                    or (path or "") in s.required_for)
-        label = label.rstrip(" *").strip()
+        if path in done and el["type"] == "checkbox":
+            continue                                       # the hidden checkbox behind yes/no buttons
+        own = s.labels_for.get(el["id"] or "") or el["label"]
+        question = s.labels_for.get(path or "", "")
+        grouped = el["type"] == "radio" or (el["type"] == "checkbox" and el["name"] in multi)
+        raw = (own if grouped else (own or question)) or el["aria"] or el["placeholder"] or el["name"] or ""
+        label, marked = _split_label(_clean(raw))
+        q_label, q_marked = _split_label(question)
+        required = (el["required"] or marked or (el["id"] or "") in s.required_for
+                    or (path or "") in s.required_for or (q_marked and not grouped and not own))
         if el["type"] == "file":
             ident = f'{el["id"] or ""} {el["name"] or ""} {path or ""}'
             if _RESUME_ID.search(ident) and not re.search(r"resume|cv", label, re.I):
                 label = "Resume/CV"
             elif _LETTER_ID.search(ident) and not re.search(r"cover", label, re.I):
                 label = "Cover Letter"
-        if el["type"] == "radio":
+        if grouped:
+            kind = "radio" if el["type"] == "radio" else "checkboxes"
             name = el["name"] or el["id"] or label
-            group = radios.get(name)
+            group = groups.get((kind, name))
             if group is None:
-                group_label = s.labels_for.get(path or "", "").rstrip(" *").strip() or name
-                group = FormField(key=f'[name="{_q(name)}"]', label=group_label, kind="radio", required=required)
-                radios[name] = group
+                group = FormField(key=f'[name="{_q(name)}"]', label=q_label or name, kind=kind,
+                                  required=q_marked or required)
+                groups[(kind, name)] = group
                 fields.append(group)
-            group.options.append(label)
-            group.required = group.required or required
+            group.options.append(label or el["value"] or "")
+            group.required = group.required or el["required"] or q_marked
             continue
         if el["id"]:
             key = _id_key(el["id"])
