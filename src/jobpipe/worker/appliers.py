@@ -59,6 +59,16 @@ _CODE_PROMPT = re.compile(r"verification code (?:was|has been) sent|enter the \d
                           r"security code|код подтверждения", re.I)
 
 
+# Seen after a successful submit on most sites, on top of each platform's own patterns.
+DEFAULT_CONFIRM = [r"thank(?:s| you) for (?:your )?(?:applying|application|submitting|interest)",
+                   r"application (?:has been |was )?(?:received|submitted|sent|complete)",
+                   r"we(?:'|’)ve received your", r"successfully (?:submitted|applied)",
+                   r"спасибо за (?:отклик|заявку)", r"отклик отправлен", r"резюме доставлено"]
+_CONFIRM_URL = re.compile(r"confirm|thank|success|submitted|applied", re.I)
+# A field error shown after the click: the site refused the form, nothing went out.
+_FIELD_ERROR = re.compile(r'<[^>]+class="[^"]*(?:error|invalid)[^"]*"[^>]*>\s*([^<]{3,200}?)\s*<', re.I)
+
+
 class ApplyError(Exception):
     pass
 
@@ -197,18 +207,43 @@ class Applier:
         """Click submit. Returns True if a confirmation is seen afterwards."""
         if not self.page.exists(self.cfg.submit):
             raise ApplyError(f"submit selector not found: {self.cfg.submit}")
+        before = self.page.url()
+        self._seen_before = {p for p in [*self.cfg.confirm_patterns, *DEFAULT_CONFIRM]
+                             if re.search(p, self.page.html(), re.I)}       # e.g. in the job's own text
         self.clicked = True                     # from here on the outcome is unknown, whatever raises
         self.page.click(self.cfg.submit)
-        self.page.wait(self.cfg.settle_s * 2)
-        return self.confirmed()
+        for _ in range(8):                      # a confirmation, a code prompt or field errors: up to ~20 s
+            self.page.wait(self.cfg.settle_s + 0.5)
+            if self.confirmed(before):
+                return True
+            if self.asks_for_code():
+                return False
+            errors = self.form_errors()
+            if errors:
+                self.rejected = True            # the site refused the form: nothing went out
+                raise ApplyError("the form was refused: " + "; ".join(errors[:4]))
+        return False
+
+    def form_errors(self) -> list[str]:
+        out = []
+        for m in _FIELD_ERROR.finditer(self.page.html()):
+            text = " ".join(m.group(1).split())
+            if text and not text.startswith(("{", ".", "#")) and text not in out:
+                out.append(text)
+        return out
 
     def asks_for_code(self) -> bool:
         """After the click the site wants a code from the owner's e-mail "to confirm you're a human"
         (Greenhouse). A bot check: the owner types it, the worker never reads the mailbox for it."""
         return bool(_CODE_PROMPT.search(self.page.html()))
 
-    def confirmed(self) -> bool:
+    def confirmed(self, before_url: str | None = None) -> bool:
         html = self.page.html()
-        if any(re.search(p, html, re.I) for p in self.cfg.confirm_patterns):
+        seen_before = getattr(self, "_seen_before", set())
+        if any(re.search(p, html, re.I) for p in [*self.cfg.confirm_patterns, *DEFAULT_CONFIRM]
+               if p not in seen_before):
+            return True
+        url = self.page.url()
+        if before_url and url != before_url and _CONFIRM_URL.search(url):
             return True
         return any(self.page.exists(s) for s in self.cfg.confirm_selectors)

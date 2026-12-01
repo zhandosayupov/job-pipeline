@@ -107,3 +107,34 @@ def test_take_home_exercises_are_not_owner_questions(app_cfg, clock):
     conn = open_db(app_cfg.paths.db_path, clock)
     assert questions.record(conn, clock, "app:1", "Acme", [
         {"label": "Exercise Submission (Shared URL)", "kind": "url", "required": True}]) == []
+
+
+def test_llm_answer_saved_only_when_the_truth_gate_passes(app_cfg, clock):
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    kb = kbmod.load(app_cfg.paths.home / "kb")
+
+    class Router:
+        def __init__(self, text):
+            self.text = text
+
+        def complete(self, task, variables, schema=None, personal=False):
+            assert task == "form_answer" and personal
+            return type("C", (), {"data": schema(answer=self.text)})()
+
+    [q1] = questions.record(conn, clock, "app:1", "Acme", [
+        {"label": "Tell us about a project you are proud of", "kind": "textarea", "required": True}])
+    bad = questions.llm_answer(conn, clock, app_cfg, q1, Router("I spent 9 years at Google."), kb)
+    assert "не сохраняю" in bad and questions.open_ids(conn) == [q1]
+    good = kb.facts[0].statement
+    assert "Запомнил" in questions.llm_answer(conn, clock, app_cfg, q1, Router(good), kb)
+    assert questions.open_ids(conn) == []
+    text, _buttons = questions.next_card(conn, clock, app_cfg)
+    assert "Вопросов нет" in text
+
+
+def test_llm_button_on_text_questions_only(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    questions.record(conn, clock, "app:1", "Acme", [{"label": "Why us?", "kind": "textarea", "required": True}])
+    _, buttons = questions.next_card(conn, clock, app_cfg)
+    assert any("LLM" in t for row in buttons for t, _ in row)

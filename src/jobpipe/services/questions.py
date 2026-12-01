@@ -117,6 +117,8 @@ def next_card(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, note: str 
     buttons: Buttons = []
     if options and len(options) <= MAX_BUTTONS:
         buttons += [[(o[:60], f"q:a:{q['id']}:{i}")] for i, o in enumerate(options)]
+    if q["kind"] in ("text", "textarea"):
+        buttons.append([("🤖 Пусть ответит LLM (из базы знаний)", f"q:l:{q['id']}")])
     buttons.append([("✍️ Текстом", f"q:t:{q['id']}"), ("➡️ Позже", f"q:n:{q['id']}"),
                     ("🚫 Не отвечать", f"q:x:{q['id']}")])
     return text, buttons
@@ -171,6 +173,41 @@ def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, val
     control.set_flag(conn, clock, TEXT_FLAG, "", actor="owner")
     refilled = refill(conn, clock, json.loads(q["app_ids_json"] or "[]"))
     return f"✅ Запомнил: «{value[:80]}». Заявок отправлено на перезаполнение: {refilled}."
+
+
+def llm_answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, router, kb) -> str:
+    """«🤖 LLM»: an answer written from the KB facts only, checked by the truth gate; saved like the
+    owner's own answer when every claim is backed, otherwise the question stays open."""
+    from pydantic import BaseModel
+
+    from .llm_router import LLMUnavailable
+    from .truth import TruthGate
+
+    class FormAnswer(BaseModel):
+        answer: str
+
+    q = conn.execute("SELECT * FROM questions WHERE id = ?", (qid,)).fetchone()
+    if q is None:
+        return "Вопрос не найден."
+    apps = json.loads(q["app_ids_json"] or "[]")
+    company = ""
+    if apps:
+        row = conn.execute("SELECT j.company FROM jobs j JOIN applications a ON a.job_id = j.id WHERE a.id = ?",
+                           (apps[0],)).fetchone()
+        company = row["company"] if row else ""
+    facts = [{"wordings": f.wordings(), "tech": f.tech} for f in kb.facts]
+    try:
+        out = router.complete("form_answer", {"question": q["label"], "company": company, "language": "English",
+                                              "facts": json.dumps(facts, ensure_ascii=False)},
+                              schema=FormAnswer, personal=True)
+    except LLMUnavailable as e:
+        return f"LLM сейчас недоступен ({str(e)[:80]}). Ответь текстом или нажми позже."
+    text = " ".join(out.data.answer.split())
+    rep = TruthGate(kb, allowed_extra=[company]).check(text)
+    if not rep.ok:
+        bad = ", ".join(c.text for c in rep.unmatched)[:200]
+        return f"LLM написал то, чего нет в базе знаний ({bad}) — не сохраняю. Ответь текстом."
+    return answer(conn, clock, cfg, qid, text)
 
 
 def skip(conn: sqlite3.Connection, clock: Clock, qid: int) -> str:
