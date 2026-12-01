@@ -23,8 +23,8 @@ from .policy import needs_sponsorship
 class FormField(BaseModel):
     key: str                                   # selector or name the worker can fill again
     label: str
-    kind: Literal["text", "textarea", "email", "tel", "url", "select", "radio", "checkbox", "file", "combobox",
-                  "buttons"] = "text"
+    kind: Literal["text", "textarea", "email", "tel", "url", "select", "radio", "checkbox", "checkboxes", "file",
+                  "combobox", "buttons"] = "text"
     required: bool = False
     options: list[str] = Field(default_factory=list)
 
@@ -70,6 +70,8 @@ TOPICS: list[tuple[str, re.Pattern]] = [
     ("relocation", re.compile(r"relocat|переезд", re.I)),
 ]
 _PROFILE: list[tuple[str, re.Pattern]] = [
+    ("languages", re.compile(r"language skill|languages? (?:do )?you speak|spoken languages|languages? spoken|"
+                             r"which languages|языки", re.I)),
     ("years_experience", re.compile(r"years of (?:industry |professional |relevant |work |commercial )?experience|"
                                     r"how many years|опыт\w* работы.*лет|сколько лет", re.I)),
     ("work_location", re.compile(r"address from which you plan|where do you plan (?:on|to) work|"
@@ -111,6 +113,7 @@ def _profile_value(kind: str, kb: KnowledgeBase) -> str | None:
         "website": p.links.get("site") or p.links.get("website"), "location": p.location,
         "country": (p.location or "").rsplit(",", 1)[-1].strip() or None,
         "years_experience": _years(kb),
+        "languages": "; ".join(p.languages) or None,
         "work_location": p.location,
         "projects_link": _projects_link(kb),
     }.get(kind)
@@ -128,6 +131,21 @@ def _projects_link(kb: KnowledgeBase) -> str | None:
     gh = kb.profile.links.get("github")
     projects = [f"{r.employer}: {r.link}" for r in kb.roles if r.kind == "project" and r.link]
     return "; ".join([x for x in [gh, *projects] if x]) or None
+
+
+def _pick_many(options: list[str], wanted: str) -> str | None:
+    """Several answers ("English (B2); Russian (native)") onto checkbox options: each part by its
+    first word ("English" -> "English (ENG)"); parts with no option go to "Other" when there is one."""
+    picked: list[str] = []
+    other = next((o for o in options if o.strip().lower() == "other"), None)
+    for part in [x.strip() for x in wanted.split(";") if x.strip()]:
+        head = part.split()[0].strip("(),").lower()
+        hit = next((o for o in options if o.strip() and o.strip().lower().split()[0].strip("(),") == head), None)
+        hit = hit or _pick_option(options, part)
+        hit = hit if hit in options else other
+        if hit and hit not in picked:
+            picked.append(hit)
+    return "; ".join(picked) or None
 
 
 def _pick_option(options: list[str], wanted: str) -> str | None:
@@ -208,7 +226,9 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                         value = a.answer_ru if lang == "ru" and a.answer_ru else a.answer
                         source = "kb_answer"
 
-        if value is not None and f.kind in ("select", "radio", "checkbox", "combobox", "buttons"):
+        if value is not None and f.kind == "checkboxes":
+            value = _pick_many(f.options, value)
+        elif value is not None and f.kind in ("select", "radio", "checkbox", "combobox", "buttons"):
             value = _pick_option(f.options, value)
             if value is not None and f.kind == "combobox" and not f.options and len(value) > 40:
                 value = None        # a sentence typed into a list with unknown options: ask instead

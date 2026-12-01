@@ -165,7 +165,7 @@ class Applier:
                 if local is None:
                     raise ApplyError(f"no local file for {value}")
                 self.page.upload(key, local)
-            elif kind in ("select", "radio", "checkbox", "combobox", "buttons"):
+            elif kind in ("select", "radio", "checkbox", "checkboxes", "combobox", "buttons"):
                 try:
                     self.page.choose(key, value, kind)
                 except LookupError as e:

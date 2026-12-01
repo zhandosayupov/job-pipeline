@@ -70,3 +70,20 @@ def test_answered_required_field_left_empty_stops_the_application():
     with pytest.raises(ApplyError, match="Visa"):
         applier.check_filled(f, [{"key": "#visa", "value": "No"}, {"key": "#opt", "value": "x"}])
     applier.check_filled(f, [{"key": "#opt", "value": "x"}])          # unanswered ones are reported elsewhere
+
+
+def test_lever_questions_checkbox_group_and_required_mark():
+    fields = scan_form((FORMS / "lever_palantir.html").read_text(encoding="utf-8"))
+    langs = by_label(fields, "Language Skill")
+    assert langs.kind == "checkboxes" and langs.required and "English (ENG)" in langs.options
+    assert by_label(fields, "legally authorized to work").kind == "radio"
+    assert by_label(fields, "Current location").label == "Current location"        # «✱No location found…» cut
+    assert sum(f.required for f in fields) == 12 and not any(f.label.startswith("cards[") for f in fields)
+
+
+def test_languages_pick_listed_ones_and_other():
+    from jobpipe.services.forms import _pick_many
+
+    opts = ["English (ENG)", "Spanish (SPA)", "Polish", "Other"]
+    assert _pick_many(opts, "Russian (native); English (B2, Upper-Intermediate)") == "Other; English (ENG)"
+    assert _pick_many(["English (ENG)"], "Russian (native)") is None

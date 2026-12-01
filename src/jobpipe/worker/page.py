@@ -188,6 +188,17 @@ class PlaywrightPage:
             opts[pick].click()
             self._pause()
             return
+        if kind == "checkboxes":                     # several answers, "; "-separated
+            for part in [x.strip() for x in option.split(";") if x.strip()]:
+                box = self._page.locator(f'{key}[value="{part}"]')
+                if box.count() == 0:
+                    box = self._page.get_by_label(part, exact=True)
+                if box.count() == 0:
+                    raise LookupError(f"no checkbox {part!r}")
+                self._approach(box.first)
+                box.first.check()
+                self._pause(0.3, 0.9)
+            return
         if kind == "buttons":                        # Ashby yes/no: the button inside the question
             btn = self._page.locator(key).first.get_by_role("button", name=option, exact=True).first
             self._approach(btn)
@@ -234,7 +245,7 @@ class PlaywrightPage:
                     filled = el.evaluate("e => e.files && e.files.length > 0")
                 elif f.kind == "buttons":
                     filled = el.locator("button[aria-pressed=true]").count() > 0
-                elif f.kind == "radio" or f.kind == "checkbox":
+                elif f.kind in ("radio", "checkbox", "checkboxes"):
                     filled = self._page.locator(f.key + ":checked").count() > 0
                 elif f.kind == "combobox":
                     filled = el.evaluate("""e => {
