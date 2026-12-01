@@ -171,7 +171,7 @@ class PlaywrightPage:
             if ref:
                 scope = self._page.locator(f'[id="{ref}"]')
         opts = (scope.locator("[role=option]") if scope is not None
-                else self._page.locator("[role=listbox] [role=option], [role=option]"))
+                else self._page.locator("[role=listbox] [role=option], [role=option], .dropdown-results > div"))
         return [opts.nth(i) for i in range(min(opts.count(), 300)) if opts.nth(i).is_visible()]
 
     def combobox_options(self, key: str) -> list[str]:

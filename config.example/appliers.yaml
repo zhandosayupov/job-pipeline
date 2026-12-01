@@ -11,12 +11,12 @@ platforms:
 
   lever:
     url_suffix: "/apply"
-    submit: "#btn-submit, button[type=submit]"
+    submit: "#btn-submit"        # a hidden hCaptcha button with type=submit comes first in the page
     confirm_patterns: ["Application submitted", "Thanks for applying"]
 
   ashby:
     url_suffix: "/application"
-    submit: "button[type=submit]"
+    submit: "button.ashby-application-form-submit-button"     # no type=submit on Ashby's button
     confirm_patterns: ["Thanks for applying", "Your application was successfully submitted"]
 
   hh:

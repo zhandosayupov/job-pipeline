@@ -87,3 +87,19 @@ def test_languages_pick_listed_ones_and_other():
     opts = ["English (ENG)", "Spanish (SPA)", "Polish", "Other"]
     assert _pick_many(opts, "Russian (native); English (B2, Upper-Intermediate)") == "Other; English (ENG)"
     assert _pick_many(["English (ENG)"], "Russian (native)") is None
+
+
+def test_lever_location_is_a_list_and_submit_selectors_are_exact():
+    from jobpipe.worker.appliers import load_appliers
+
+    fields = scan_form((FORMS / "lever_palantir.html").read_text(encoding="utf-8"))
+    assert by_label(fields, "Current location").kind == "combobox"            # pick a suggested city
+    cfgs = load_appliers(Path(__file__).parents[1] / "config.example" / "appliers.yaml").platforms
+    assert cfgs["lever"].submit == "#btn-submit"                             # not the hidden hCaptcha button
+    assert "ashby-application-form-submit-button" in cfgs["ashby"].submit     # Ashby's button has no type
+
+
+def test_no_control_characters_in_the_source():
+    root = Path(__file__).parents[1]
+    files = [*root.joinpath("src").rglob("*.py"), *root.joinpath("config.example").rglob("*.yaml")]
+    assert not [str(p) for p in files if any(ord(c) < 9 for c in p.read_text(encoding="utf-8"))]

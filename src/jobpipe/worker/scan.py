@@ -107,8 +107,8 @@ class _Scanner(HTMLParser):
             typ = (a.get("type") or default).lower()
             if typ in _SKIP_TYPES or _SERVICE.search(a.get("id", "") + " " + a.get("name", "")):
                 return
-            if a.get("role") == "combobox" and typ == "text":
-                typ = "combobox"
+            if typ == "text" and (a.get("role") == "combobox" or re.search(r"\blocation-input\b", cls)):
+                typ = "combobox"     # a list to pick from (Lever's location suggests cities as you type)
             el = {
                 "tag": tag, "type": typ, "id": a.get("id"), "name": a.get("name"), "aria": a.get("aria-label"),
                 "placeholder": a.get("placeholder"), "value": a.get("value"),
