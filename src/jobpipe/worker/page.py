@@ -40,6 +40,25 @@ class Page(Protocol):
     def close(self) -> None: ...
 
 
+def quiet_profile(profile_dir: Path) -> None:
+    """Turn off the browser's own popups in a worker profile: the "translate this page?" bubble
+    (Edge offers it whenever the page language differs from the UI language) would cover the form."""
+    import json
+
+    prefs_path = profile_dir / "Default" / "Preferences"
+    prefs_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        prefs = json.loads(prefs_path.read_text(encoding="utf-8")) if prefs_path.exists() else {}
+    except (ValueError, OSError):
+        return                                       # a profile being written by a running browser
+    translate = prefs.setdefault("translate", {})
+    if translate.get("enabled") is False:
+        return
+    translate["enabled"] = False
+    prefs.setdefault("translate_site_blacklist_with_time", {})
+    prefs_path.write_text(json.dumps(prefs), encoding="utf-8")
+
+
 def human_pause(rng: random.Random, lo: float = 0.4, hi: float = 1.6) -> float:
     """A pause in seconds, skewed towards the short end like a person's."""
     return round(lo + (hi - lo) * rng.random() ** 2, 2)
@@ -56,10 +75,12 @@ class PlaywrightPage:
         self.rng = rng or random.Random()
         self._pw = sync_playwright().start()
         profile_dir.mkdir(parents=True, exist_ok=True)
+        quiet_profile(profile_dir)
         # JOBPIPE_BROWSER_CHANNEL=msedge (or chrome) uses the browser installed on the laptop instead of
         # Playwright's bundled Chromium, e.g. when the bundled one cannot start on this Windows build.
         channel = os.environ.get("JOBPIPE_BROWSER_CHANNEL") or None
         args = [f"--window-position={OFFSCREEN[0]},{OFFSCREEN[1]}"] if self.mode == "offscreen" else []
+        args.append("--disable-features=Translate,TranslateUI,msEdgeTranslate")   # no translate bubble
         self._ctx = self._pw.chromium.launch_persistent_context(
             str(profile_dir), headless=self.mode == "headless", channel=channel, args=args,
             viewport={"width": 1280, "height": 860}, no_viewport=False)
