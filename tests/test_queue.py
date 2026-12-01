@@ -107,3 +107,13 @@ def test_complete_and_release(q):
 def test_next_run_at_is_iso_utc(q):
     tid, _ = q.enqueue("x", delay_s=60)
     assert parse_iso(q.get(tid).next_run_at).tzinfo is not None
+
+
+def test_submit_tasks_go_before_new_fills(conn, clock, queue_cfg):
+    from jobpipe.services.queue import Queue
+
+    q = Queue(conn, clock, queue_cfg)
+    q.enqueue("apply.fill", {"n": 1}, idempotency_key="f1")
+    clock.advance(1)
+    q.enqueue("apply.submit", {"n": 2}, idempotency_key="s1")
+    assert q.lease("w", ["apply.fill", "apply.submit"]).type == "apply.submit"

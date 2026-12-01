@@ -155,7 +155,8 @@ class Queue:
             row = self.conn.execute(
                 "UPDATE tasks SET status = 'running', lease_owner = ?, lease_until = ?, updated_at = ? "
                 "WHERE id = (SELECT id FROM tasks WHERE status = 'pending' AND next_run_at <= ?"
-                f"{type_clause} ORDER BY next_run_at, id LIMIT 1) RETURNING *",
+                # Finishing beats starting: a filled form waiting to be sent goes before a new fill.
+                f"{type_clause} ORDER BY (type LIKE '%.submit') DESC, next_run_at, id LIMIT 1) RETURNING *",
                 (owner, until, iso(now), iso(now), *params),
             ).fetchone()
         return Task.from_row(row) if row else None
