@@ -125,7 +125,7 @@ class TruthGate:
         for fid, w in self.fact_texts:
             for m in _NUMBER.finditer(w):
                 self.numbers.setdefault(_num_key(m.group(1), m.group(2)), fid)
-        edu = " ".join(kb.profile.education)
+        edu = " ".join(kb.profile.education_lines())
         for m in _NUMBER.finditer(edu):
             self.numbers.setdefault(_num_key(m.group(1), m.group(2)), "profile.education")
         self.years = {r.start[:4] for r in kb.roles} | {(r.end or "")[:4] for r in kb.roles}
