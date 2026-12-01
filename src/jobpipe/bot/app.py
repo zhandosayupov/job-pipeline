@@ -281,6 +281,24 @@ class BotService:
         self.refresh_dashboard()
         return text, buttons
 
+    def code_pending(self) -> bool:
+        from ..api.worker import CODE_PENDING
+
+        with self._conn() as conn:
+            return bool(control.get_flag(conn, CODE_PENDING))
+
+    def take_owner_code(self, text: str) -> str:
+        import re as _re
+
+        from ..api.worker import CODE_VALUE
+
+        code = _re.sub(r"[\s-]", "", text or "")
+        if not _re.fullmatch(r"[A-Za-z0-9]{4,10}", code):
+            return "Это не похоже на код. Пришли только код из письма (4–10 букв/цифр)."
+        with self._conn() as conn:
+            control.set_flag(conn, self.clock, CODE_VALUE, code, actor="owner")
+        return "Ок, передал код воркеру — впишет и отправит. Результат придёт отдельным сообщением."
+
     def question_text_pending(self) -> bool:
         from ..services import questions
 
@@ -576,7 +594,9 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     @dp.message(F.text)
     async def _plain(message: Message) -> None:
         """Plain text: the answer to a form question, the value for a pending «✍️ Заполнить», else a hint."""
-        if await asyncio.to_thread(service.question_text_pending):
+        if await asyncio.to_thread(service.code_pending):
+            await message.answer(await asyncio.to_thread(service.take_owner_code, message.text or ""))
+        elif await asyncio.to_thread(service.question_text_pending):
             text, buttons = await asyncio.to_thread(service.question_text, message.text or "")
             await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None)
         elif await asyncio.to_thread(service.fill_pending):

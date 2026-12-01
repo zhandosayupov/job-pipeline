@@ -35,6 +35,7 @@ from ..services.collect import WEB_SCAN
 from ..services.forms import FormField
 from ..services.queue import Queue
 
+CODE_PENDING, CODE_VALUE = "code.pending", "code.value"   # an e-mailed code the owner sends in Telegram
 TASK_TYPES = [ap.FILL, ap.SUBMIT, WEB_SCAN]
 WORKER_TYPES = {ap.FILL, ap.SUBMIT, WEB_SCAN, "tg.draft"}
 
@@ -65,10 +66,13 @@ class WorkerAPI:
         if captcha_url and captcha_url not in self._captcha_alerted and self.notifier is not None:
             self._captcha_alerted.add(captcha_url)
             if "e-mailed code" in str(info.get("state", "")):
+                with self._conn() as conn:
+                    control.set_flag(conn, self.clock, CODE_PENDING, captcha_url, actor="worker")
+                    control.set_flag(conn, self.clock, CODE_VALUE, "", actor="worker")
                 self.notifier.send(f"✉️ Нужен код из письма, чтобы отправить заявку: {captcha_url}\n"
-                                   "Сайт прислал на твою почту код подтверждения. Окно Edge уже на экране ноута — "
-                                   "введи код там, отправка засчитается сама (ждёт до 5 минут). Сам код jobpipe "
-                                   "из почты не берёт: это проверка «вы человек».")
+                                   "Пришли код сюда обычным сообщением (только код) — воркер впишет его и отправит "
+                                   "заявку. Или введи в окне Edge на ноуте. Ждёт до 5 минут. Сам код jobpipe из "
+                                   "почты не берёт: это проверка «вы человек», её проходишь ты.")
             else:
                 self.notifier.send(f"🧩 Воркер упёрся в капчу/проверку: {captcha_url}\n"
                                    "Окно Edge само появится на экране ноута: реши проверку там — задача продолжится "
@@ -78,6 +82,16 @@ class WorkerAPI:
                          "SET last_seen = excluded.last_seen, info_json = excluded.info_json",
                          (worker[:64], iso(self.clock.now()), json.dumps(info, ensure_ascii=False)[:4000]))
             return {"paused": control.is_paused(conn)}
+
+    def take_code(self) -> str | None:
+        """The code the owner sent for the pending prompt, once."""
+        with self._conn() as conn:
+            value = control.get_flag(conn, CODE_VALUE) or ""
+            if not value:
+                return None
+            control.set_flag(conn, self.clock, CODE_VALUE, "", actor="worker")
+            control.set_flag(conn, self.clock, CODE_PENDING, "", actor="worker")
+            return value
 
     def lease_once(self, worker: str, types: list[str] | None = None) -> dict | None:
         types = [t for t in (types or TASK_TYPES) if t in WORKER_TYPES] or TASK_TYPES
@@ -253,6 +267,9 @@ class WorkerAPI:
                 raise web.HTTPBadRequest(text="json part required first")
             return web.json_response(await asyncio.to_thread(self.result, payload, shot))
 
+        async def code(request):
+            return web.json_response({"code": await asyncio.to_thread(self.take_code)})
+
         async def inbound(request):
             body = await request.json()
             return web.json_response(await asyncio.to_thread(self.inbound, list(body.get("messages") or [])))
@@ -261,6 +278,7 @@ class WorkerAPI:
             web.post("/worker/inbound", guard(inbound)),
             web.post("/worker/heartbeat", guard(heartbeat)),
             web.get("/worker/lease", guard(lease)),
+            web.get("/worker/code", guard(code)),
             web.post("/worker/resolve", guard(resolve)),
             web.get("/worker/artifact/{app}/{name}", guard(artifact)),
             web.post("/worker/result", guard(result)),

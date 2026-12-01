@@ -660,3 +660,39 @@ def test_submit_outcomes_confirmation_new_text_only_and_field_errors():
     # a generic confirmation that appears only after the click
     page = FakePage(FORM, confirm_html="<h1>Your application has been received</h1>")
     assert Applier(cfg, page).submit() is True
+
+
+def test_code_sent_in_telegram_is_relayed_typed_and_submitted(env, app_cfg, clock):
+    from jobpipe.bot.app import BotService
+    from jobpipe.worker.appliers import Applier
+
+    _conn, _q, api, notifier, _ = env
+    api.heartbeat("laptop", {"captcha": "https://x/job", "state": "waiting for the owner to type the e-mailed code"})
+    assert "Пришли код сюда" in notifier.messages[-1]
+    svc = BotService(app_cfg, clock)
+    assert svc.code_pending() and "не похоже" in svc.take_owner_code("hello there!")
+    assert "передал код" in svc.take_owner_code("5652 9053")
+    assert api.take_code() == "56529053" and api.take_code() is None and not svc.code_pending()
+
+    typed = []
+
+    class CodePage(FakePage):
+        def code_boxes(self, code):
+            typed.append(code)
+            self.page_html = "<h1>Thank you for applying</h1>"
+
+    page = CodePage("<p>A verification code was sent. Enter the 8-character code</p><button type=submit>Go</button>")
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["greenhouse"]
+
+    class Core:
+        def __init__(self):
+            self.codes = ["56529053"]
+
+        def heartbeat(self, info):
+            return {}
+
+        def code(self):
+            return self.codes.pop() if self.codes else None
+
+    w = Worker(WorkerCfg(core_url="http://x", token="t"), {}, Core(), lambda p: page, sleep=lambda s: None)
+    assert w._wait_code(Applier(cfg, page), {"url": "https://x/job"}) and typed == ["56529053"]
