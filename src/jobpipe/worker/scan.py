@@ -180,6 +180,9 @@ def scan_form(html: str) -> list[FormField]:
 
     names = [el["name"] for el in s.elements if el["type"] == "checkbox" and el["name"]]
     multi = {n for n in names if names.count(n) > 1}
+    # Ashby: one question, a checkbox per option, each with its own name: group them by the question.
+    paths = [el["path"] for el in s.elements if el["type"] == "checkbox" and el["path"] and el["path"] not in done]
+    multi_paths = {pth for pth in paths if paths.count(pth) > 1}
 
     for el in s.elements:
         path = el["path"]
@@ -187,7 +190,8 @@ def scan_form(html: str) -> list[FormField]:
             continue                                       # the hidden checkbox behind yes/no buttons
         own = s.labels_for.get(el["id"] or "") or el["label"]
         question = s.labels_for.get(path or "", "")
-        grouped = el["type"] == "radio" or (el["type"] == "checkbox" and el["name"] in multi)
+        by_path = el["type"] == "checkbox" and el["name"] not in multi and path in multi_paths
+        grouped = el["type"] == "radio" or (el["type"] == "checkbox" and (el["name"] in multi or by_path))
         raw = (own if grouped else (own or question)) or el["aria"] or el["placeholder"] or el["name"] or ""
         label, marked = _split_label(_clean(raw))
         q_label, q_marked = _split_label(question)
@@ -201,11 +205,13 @@ def scan_form(html: str) -> list[FormField]:
                 label = "Cover Letter"
         if grouped:
             kind = "radio" if el["type"] == "radio" else "checkboxes"
-            name = el["name"] or el["id"] or label
+            name = (f"path:{path}" if by_path else None) or el["name"] or el["id"] or label
             group = groups.get((kind, name))
             if group is None:
-                group = FormField(key=f'[name="{_q(name)}"]', label=q_label or name, kind=kind,
-                                  required=q_marked or required)
+                key = (f'[data-field-path="{_q(path)}"] input[type="checkbox"]' if by_path
+                       else f'[name="{_q(name)}"]')
+                group = FormField(key=key, label=q_label or name, kind=kind, required=q_marked or required
+                                  or (path or "") in s.required_for)
                 groups[(kind, name)] = group
                 fields.append(group)
             group.options.append(label or el["value"] or "")

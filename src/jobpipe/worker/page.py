@@ -220,10 +220,14 @@ class PlaywrightPage:
         if kind == "checkboxes":                     # several answers, "; "-separated
             for part in [x.strip() for x in option.split(";") if x.strip()]:
                 box = self._page.locator(f'{key}[value="{part}"]')
-                if box.count() == 0:
-                    box = self._page.get_by_label(part, exact=True)
-                if box.count() == 0:
-                    raise LookupError(f"no checkbox {part!r}")
+                if box.count() == 0:                 # match the label inside this question only
+                    group = self._page.locator(key)
+                    idx = next((i for i in range(group.count()) if " ".join(group.nth(i).evaluate(
+                        "e => (e.labels && e.labels[0] ? e.labels[0].innerText : e.closest('label')?.innerText || '')"
+                    ).split()).lower() == part.lower()), None)
+                    if idx is None:
+                        raise LookupError(f"no checkbox {part!r}")
+                    box = group.nth(idx)
                 self._approach(box.first)
                 box.first.check(force=not box.first.is_visible())
                 self._pause(0.3, 0.9)

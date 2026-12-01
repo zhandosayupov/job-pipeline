@@ -81,7 +81,7 @@ _PROFILE: list[tuple[str, re.Pattern]] = [
                                  r"(?:projects|work|code)", re.I)),
     ("first_name", re.compile(r"first name|given name|^name \(first\)|^имя$", re.I)),
     ("last_name", re.compile(r"last name|surname|family name|^фамилия", re.I)),
-    ("full_name", re.compile(r"^(?:full |legal )?name\b|^фио|^имя и фамилия", re.I)),
+    ("full_name", re.compile(r"^(?:full |legal |preferred (?:full )?)?name\b|^фио|^имя и фамилия", re.I)),
     ("country", re.compile(r"^country(?: of residence)?$|^country you (?:live|reside) in|^страна", re.I)),
     ("email", re.compile(r"e-?mail|почта", re.I)),
     ("phone", re.compile(r"phone|mobile|телефон", re.I)),
@@ -167,11 +167,46 @@ def _pick_option(options: list[str], wanted: str) -> str | None:
     return None
 
 
+_COUNTRIES = {
+    "US": re.compile(r"\b(?:U\.?S\.?A?|United States|America)\b"), "CA": re.compile(r"\bCanada\b"),
+    "GB": re.compile(r"\b(?:UK|U\.K\.|United Kingdom|Britain)\b"), "DE": re.compile(r"\bGermany\b"),
+    "NL": re.compile(r"\bNetherlands\b"), "IE": re.compile(r"\bIreland\b"),
+    "SG": re.compile(r"\bSingapore\b"), "AE": re.compile(r"\b(?:UAE|Dubai|United Arab Emirates)\b"),
+    "KZ": re.compile(r"\bKazakhstan\b"),
+}
+_ONSITE = re.compile(r"on-?site|in[- ]person|in (?:the|our) office|in-office", re.I)
+_EXPERIENCE_YN = re.compile(r"^(?:have you|do you have|are you)\b.*\b"
+                            r"(?:experience|expereince|worked|used|familiar|built)", re.I)
+
+
+def _derived_yes(label: str, kb: KnowledgeBase, options: list[str]) -> str | None:
+    """Yes/no questions the knowledge base settles without a new claim: on-site work (the owner's own
+    remote answer says on-site is fine) and experience with a technology the KB proves (a fact's tech
+    or a skill). The absence of a technology is never turned into "No": that stays the owner's."""
+    if options and not any(_YES.match(o.strip()) for o in options):
+        return None
+    if _ONSITE.search(label):
+        a = kb.answer_for("remote work")
+        return "Yes" if a and re.search(r"on-?site", a.answer, re.I) else None
+    if _EXPERIENCE_YN.search(label):
+        tech = {t.lower() for f in kb.facts for t in f.tech} | {
+            x.lower() for items in kb.profile.skills.values() for x in items}
+        words = [w.lower().rstrip(".,?") for w in re.findall(r"[A-Za-z][A-Za-z0-9+#./-]*", label)]
+        if any(len(w) > 1 and w in tech for w in words):
+            return "Yes"
+    return None
+
+
 def _work_auth_answer(label: str, policy: PolicyCfg, job_country: str | None, kb: KnowledgeBase) -> str | None:
     """Visa questions answered by rule; None when the job's country is unknown (never guess)."""
     if re.search(r"citizenship|nationality|гражданств", label, re.I):
         return kb.profile.citizenship
     need = needs_sponsorship(policy, job_country)
+    if need is None:
+        # The question may name the country itself: "...right to work in the US or Canada?"
+        named = [c for c, rx in _COUNTRIES.items() if rx.search(label)]
+        if named:
+            need = any(c not in policy.work_authorized_countries for c in named)
     if need is None:
         return None
     if re.search(r"(?:require|need|will you need|now or in the future).*sponsor|sponsorship.*(?:require|need)|"
@@ -225,6 +260,15 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                     if a:
                         value = a.answer_ru if lang == "ru" and a.answer_ru else a.answer
                         source = "kb_answer"
+                if value is None and f.kind in ("buttons", "radio", "select", "combobox", "checkbox", "text"):
+                    derived = _derived_yes(label, kb, f.options)
+                    if derived:
+                        value, source = derived, "kb_answer"
+                if value is None and f.kind == "checkboxes" and re.search(r"programming|language|coding|tech",
+                                                                         label, re.I):
+                    langs = kb.profile.skills.get("languages") or []
+                    if langs and any(o.lower() in ("c++", "python", "rust", "java", "go") for o in f.options):
+                        value, source = "; ".join(langs), "profile"
 
         if value is not None and f.kind == "checkboxes":
             value = _pick_many(f.options, value)
