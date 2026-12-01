@@ -167,7 +167,9 @@ def test_resolve_greenhouse_like_form():
     res_kz = resolve(scan_form(FORM), KB, PolicyCfg(), job_country="KZ")
     assert {a.key: a.value for a in res_kz.answers}["#q_spons"] == "No"
     res_unknown = resolve(scan_form(FORM), KB, PolicyCfg(), job_country=None)
-    assert {f.key for f in res_unknown.unanswered} == {"#q_auth", "#q_spons", "#resume"}  # no CV given
+    assert {f.key for f in res_unknown.unanswered} == {"#q_spons", "#resume"}  # no CV given
+    # the question names the country itself (the Netherlands): settled without the job's country
+    assert {a.key: a.value for a in res_unknown.answers}["#q_auth"] == "No"
 
 
 def test_salary_question_is_unanswered_by_default():
@@ -568,3 +570,20 @@ def test_application_without_a_pdf_goes_back_to_tailoring_not_to_the_form(env, a
     conn.execute("UPDATE applications SET data_json = json_remove(data_json, '$.artifacts.pdf')")
     assert ap.schedule(conn, clock, app_cfg, q, notifier) == []
     assert state(conn) == "draft"                       # the next tailor run renders the PDF
+
+
+def test_answers_derived_without_new_claims():
+    from jobpipe.services.forms import FormField as F
+
+    fields = [F(key="#us", label="Will you require sponsorship to work in the US or Canada?", kind="buttons",
+                required=True, options=["Yes", "No"]),
+              F(key="#lin", label="Do you have experience with Linux and low-level debugging?", kind="buttons",
+                required=True, options=["Yes", "No"]),
+              F(key="#k8s", label="Have you worked with Erlang in production?", kind="buttons",
+                required=True, options=["Yes", "No"]),
+              F(key="#pn", label="Preferred Full Name", kind="text", required=True)]
+    res = resolve(fields, KB, PolicyCfg(), job_country=None)
+    got = {a.key: a.value for a in res.answers}
+    assert got["#us"] == "Yes" and got["#pn"] == KB.profile.name
+    assert got.get("#lin") == "Yes" or "linux" not in str(KB.profile.skills).lower()
+    assert "#k8s" not in got                       # not in the KB: asked, never answered "No" by guess
