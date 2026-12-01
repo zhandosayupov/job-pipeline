@@ -22,14 +22,17 @@ class _M(BaseModel):
 
 
 class Role(_M):
-    """A job held: employer, title, dates. Bullets point at facts."""
+    """A job held (or, with kind: project, a project): employer, title, dates. Bullets point at facts."""
 
     id: str
-    employer: str
-    title: str
-    start: str                    # YYYY-MM
-    end: str | None = None        # YYYY-MM, None = present
+    employer: str                 # for a project: its name
+    title: str = ""
+    start: str                    # YYYY-MM or YYYY
+    end: str | None = None        # YYYY-MM or YYYY, None = present
     location: str | None = None
+    kind: Literal["job", "project"] = "job"
+    stack: list[str] = Field(default_factory=list)   # shown in a project's heading
+    link: str | None = None
 
 
 class Fact(_M):
@@ -42,6 +45,7 @@ class Fact(_M):
     tech: list[str] = Field(default_factory=list)    # technologies this fact proves
     tags: list[str] = Field(default_factory=list)    # hft, search, backend, ... (variant selection)
     source: str | None = None                        # file it came from, for review
+    date: str | None = None                          # shown right-aligned for awards ("December 2024")
 
     def wordings(self) -> list[str]:
         return [self.statement, *self.phrasings]
@@ -54,6 +58,17 @@ class Answer(_M):
     answer_ru: str | None = None
 
 
+class EducationEntry(_M):
+    """One school, rendered as two lines like a CV: institution and dates, degree and place."""
+
+    institution: str
+    degree: str = ""
+    start: str | None = None      # YYYY-MM or YYYY
+    end: str | None = None        # None = present
+    location: str | None = None
+    notes: list[str] = Field(default_factory=list)   # owner's own lines (coursework), rendered as given
+
+
 class Profile(_M):
     name: str
     headline: str = ""
@@ -63,7 +78,22 @@ class Profile(_M):
     links: dict[str, str] = Field(default_factory=dict)       # github, linkedin, site
     citizenship: str | None = None
     languages: list[str] = Field(default_factory=list)
-    education: list[str] = Field(default_factory=list)        # rendered as given
+    education: list[str | EducationEntry] = Field(default_factory=list)  # strings rendered as given
+    relocation: str | None = None     # "Amsterdam, London, Dubai": shown as "Open to relocation: ..."
+
+    def education_lines(self) -> list[str]:
+        """Education as plain text (truth gate, prompts), whichever form it was written in."""
+        out = []
+        for e in self.education:
+            if isinstance(e, str):
+                out.append(e)
+            else:
+                out.append(", ".join(x for x in (e.degree, e.institution, e.location,
+                                                 "-".join(x for x in (e.start, e.end or "present") if x)) if x))
+                if "bachelor of science" in e.degree.lower():
+                    out.append("BSc")              # the usual abbreviation of the same degree
+                out += e.notes
+        return out
     skills: dict[str, list[str]] = Field(default_factory=dict)  # group -> items, all must be backed by facts
 
 

@@ -30,43 +30,131 @@ class CvContent:
     skills_order: list[str]
 
 
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December"]
+_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_TIMES = re.compile(r"(\d)x(?=[\s.,;:)]|$)")          # "2x", "4.5x" -> 2×, 4.5×
+_ACRONYMS = {"ci", "ml", "ai", "api", "sql", "ui", "qa", "os", "hft", "cd"}
+
+
 def _month(ym: str | None) -> str:
+    """YYYY-MM -> "April 2023", YYYY -> "2023", None -> "present"."""
     if not ym:
         return "present"
+    if len(ym) == 4:
+        return ym
     y, m = ym[:7].split("-")
-    return f"{['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][int(m) - 1]} {y}"
+    return f"{_MONTHS[int(m) - 1]} {y}"
+
+
+def _span(start: str | None, end: str | None) -> str:
+    return f"{_month(start)} - {_month(end)}" if start else ""
+
+
+def _tex(s: str) -> str:
+    """Escape, then turn **bold** (allowed in fact wordings) into \textbf."""
+    out = _BOLD.sub(lambda m: r"\textbf{" + m.group(1) + "}", tex_escape(s))
+    return _TIMES.sub(r"\1$\\times$", out)
+
+
+def _items(lines: list[str]) -> str:
+    return "\\begin{itemize}\n" + "\n".join(rf"\item {_tex(b)}" for b in lines) + "\n\\end{itemize}"
+
+
+def _short_link(url: str) -> str:
+    return re.sub(r"^https?://(www\.)?", "", url).rstrip("/")
+
+
+def _group_name(g: str) -> str:
+    words = [w.upper() if w.lower() in _ACRONYMS else w for w in g.replace("_", " ").split()]
+    out = " ".join(words)
+    return out[:1].upper() + out[1:]
+
+
+def _phone(p: str) -> str:
+    """+7XXXXXXXXXX -> +7 XXX XXX XX XX (Kazakhstan/Russia); other numbers as written."""
+    d = re.sub(r"[^\d+]", "", p)
+    if re.fullmatch(r"\+7\d{10}", d):
+        return f"{d[:2]} {d[2:5]} {d[5:8]} {d[8:10]} {d[10:]}"
+    return p
 
 
 def build_tex(kb: KnowledgeBase, content: CvContent, template: Path | None = None) -> str:
     tpl = Template((template or REPO_ROOT / "templates" / "cv.tex").read_text(encoding="utf-8"))
     p = kb.profile
-    contact_bits = [x for x in (p.location, p.email, p.phone, *p.links.values()) if x]
+    line1 = [x for x in (p.location, _phone(p.phone) if p.phone else None, p.email) if x]
+    line2 = [_short_link(u) for u in p.links.values()]
+    if p.relocation:
+        line2.append(f"Open to relocation: {p.relocation}")
+    contact = "\n".join(r"\sep ".join(tex_escape(c) for c in ln) + r"\par" for ln in (line1, line2) if ln)
+
     by_role: dict[str | None, list[str]] = {}
+    general: dict[str, list[tuple[str, str]]] = {}
     for fid, wording in content.bullets:
         f = kb.fact(fid)
-        by_role.setdefault(f.role if f else None, []).append(wording)
-    exp = []
-    for r in kb.roles:
-        items = by_role.get(r.id)
-        if not items:
+        if f is not None and f.role is None:
+            general.setdefault(f.kind, []).append((fid, wording))
+        else:
+            by_role.setdefault(f.role if f else None, []).append(wording)
+
+    def role_block(r) -> str:
+        items = by_role.get(r.id, [])
+        if r.kind == "project":
+            head = rf"\textbf{{{tex_escape(r.employer)}}}"
+            if r.stack:
+                head += ", " + tex_escape(", ".join(r.stack))
+            if r.link:
+                head += rf"\ \ ({tex_escape(_short_link(r.link))})"
+        else:
+            head = rf"\textbf{{{tex_escape(r.employer)}}}" + (f", {tex_escape(r.title)}" if r.title else "")
+            if r.location:
+                head += rf" \textit{{({tex_escape(r.location)})}}"
+        return rf"\cventry{{{head}}}{{{_span(r.start, r.end)}}}" + "\n" + _items(items) + r"\vspace{4pt}"
+
+    newest_first = sorted(kb.roles, key=lambda r: (r.end or "9999", r.start), reverse=True)
+    jobs = [role_block(r) for r in newest_first if r.kind == "job" and by_role.get(r.id)]
+    projects = [role_block(r) for r in newest_first if r.kind == "project" and by_role.get(r.id)]
+    loose = [w for _, w in general.get("project", [])]
+    if loose:
+        projects.append(_items(loose))
+
+    awards = []
+    for fid, w in general.get("award", []):
+        f = kb.fact(fid)
+        awards.append(rf"\cventry{{{_tex(w)}}}{{{tex_escape(f.date or '')}}}")
+
+    edu = []
+    for e in p.education:
+        if isinstance(e, str):
+            edu.append(tex_escape(e) + r"\par")
             continue
-        head = (rf"\textbf{{{tex_escape(r.title)}}}, {tex_escape(r.employer)}\hfill "
-                rf"{_month(r.start)} -- {_month(r.end)}\par")
-        exp.append(head + "\n\\begin{itemize}\n" + "\n".join(rf"\item {tex_escape(b)}" for b in items)
-                   + "\n\\end{itemize}")
-    general = by_role.get(None, [])
-    edu = [tex_escape(e) + r"\par" for e in p.education] + [tex_escape(g) + r"\par" for g in general]
-    skills = []
+        edu.append(rf"\cventry{{\textbf{{{tex_escape(e.institution)}}}}}{{{_span(e.start, e.end)}}}")
+        if e.degree or e.location:
+            edu.append(rf"\cventry{{\textit{{{tex_escape(e.degree)}}}}}{{\textit{{{tex_escape(e.location or '')}}}}}")
+        if e.notes:
+            edu.append(_items(e.notes))
+        edu.append(r"\vspace{3pt}")
+    if not any(not isinstance(e, str) for e in p.education):   # old-style KB: education facts as lines
+        edu += [_tex(w) + r"\par" for _, w in general.get("education", [])]
+
     order = {s.lower(): i for i, s in enumerate(content.skills_order)}
+    skills = []
     for group, items in p.skills.items():
         items = sorted(items, key=lambda s: order.get(s.lower(), 999))
-        skills.append(rf"\textbf{{{tex_escape(group)}:}} " + ", ".join(tex_escape(s) for s in items) + r"\par")
-    if p.languages:
+        skills.append(rf"\textbf{{{tex_escape(_group_name(group))}:}} " + ", ".join(tex_escape(s) for s in items)
+                      + r"\par")
+    if p.languages and not any(g.lower() == "languages" for g in p.skills):
         skills.append(r"\textbf{Languages:} " + ", ".join(tex_escape(x) for x in p.languages) + r"\par")
-    summary = (r"\vspace{4pt}" + tex_escape(content.summary) + r"\par") if content.summary else ""
+
+    sections = []
+    for title, body in (("Experience", jobs), ("Projects", projects), ("Achievements", awards),
+                        ("Education", edu), ("Skills", skills)):
+        if body:
+            sections.append(rf"\cvsection{{{title}}}" + "\n" + "\n".join(body))
+    summary = (tex_escape(content.summary) + r"\par") if content.summary and content.summary != p.headline else ""
     return tpl.safe_substitute(
-        name=tex_escape(p.name), contact=r" \textbullet{} ".join(tex_escape(c) for c in contact_bits),
-        summary=summary, experience="\n".join(exp), education="\n".join(edu), skills="\n".join(skills),
+        name=tex_escape(p.name), headline=(tex_escape(p.headline) + r"\par") if p.headline else "",
+        contact=contact, summary=summary, sections="\n".join(sections),
     )
 
 
@@ -75,7 +163,12 @@ def tectonic_available() -> bool:
 
 
 def pdf_pages(pdf: Path) -> int:
-    """Page count from the PDF page tree (good enough for tectonic output)."""
+    """Page count: tectonic's log ("Output written on x.xdv (1 page"), else the PDF page tree."""
+    log = pdf.with_suffix(".log")
+    if log.exists():
+        m = re.search(r"Output written on .*?\((\d+) pages?", log.read_text(encoding="utf-8", errors="replace"))
+        if m:
+            return int(m.group(1))
     data = pdf.read_bytes()
     counts = [int(x) for x in re.findall(rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)", data)]
     return max(counts) if counts else len(re.findall(rb"/Type\s*/Page\b", data))

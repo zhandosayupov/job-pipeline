@@ -51,8 +51,8 @@ Ideas and decisions parked on purpose. Each item becomes an ADR or a sprint task
 - ~~KB extraction helper~~: done in S7 (`jobpipe kb extract`).
 - **Owner's LaTeX templates**: adapt `cv_*_hft.tex` / `cv_*_generic.tex` to the placeholders of
   `templates/cv.tex` and pick the template by `resume_variant`.
-- **tectonic on the VM**: the binary plus its bundle cache is several hundred MB; compile on the laptop
-  worker (S4) or install it in `provision.sh` behind a flag.
+- ~~tectonic on the VM~~: installed by `provision.sh` (static binary; 30 GB disk has room for the
+  bundle cache). The CV template follows the owner's layout (Projects, Achievements, two-line education).
 - **Open technology list in the truth gate**: also treat capitalised product-like words outside `TECH`
   as claims, or compare against the job's tech list (S3 review).
 - **Re-label with the full text** before tailoring (labels use a 700-character excerpt).

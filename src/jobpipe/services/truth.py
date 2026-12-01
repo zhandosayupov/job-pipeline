@@ -93,8 +93,11 @@ def _experience_years(kb: KnowledgeBase, today: str | None = None) -> float:
     now = today or date.today().strftime("%Y-%m")
     months: set[tuple[int, int]] = set()
     for r in kb.roles:
-        y, m = map(int, r.start[:7].split("-"))
-        ey, em = map(int, (r.end or now)[:7].split("-"))
+        if r.kind != "job":                       # a side project is not work experience
+            continue
+        y, m = int(r.start[:4]), int(r.start[5:7] or 1)
+        end = r.end or now
+        ey, em = int(end[:4]), int(end[5:7] or 12)
         while (y, m) <= (ey, em):
             months.add((y, m))
             y, m = (y + 1, 1) if m == 12 else (y, m + 1)
@@ -125,7 +128,7 @@ class TruthGate:
         for fid, w in self.fact_texts:
             for m in _NUMBER.finditer(w):
                 self.numbers.setdefault(_num_key(m.group(1), m.group(2)), fid)
-        edu = " ".join(kb.profile.education)
+        edu = " ".join(kb.profile.education_lines())
         for m in _NUMBER.finditer(edu):
             self.numbers.setdefault(_num_key(m.group(1), m.group(2)), "profile.education")
         self.years = {r.start[:4] for r in kb.roles} | {(r.end or "")[:4] for r in kb.roles}

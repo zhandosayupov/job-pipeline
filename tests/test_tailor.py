@@ -86,11 +86,42 @@ def test_tex_escape_and_build(kb):
         ["Go", "C++"],
     )
     tex = render.build_tex(kb, content)
-    assert r"\textbf{Software Engineer (C++)}, SearchCo" in tex
+    assert r"\textbf{SearchCo}, Software Engineer (C++)" in tex          # employer first, like a CV
     assert r"by 35\% by redesigning" in tex
-    assert "ICPC regional finalist" in tex  # role-less facts go under Education
+    assert "ICPC regional finalist" in tex.split(r"\cvsection{Achievements}")[1]  # awards: own section
     assert "Go, C++" in tex.split("Languages:")[1]  # skills reordered by the plan
     assert "$" not in tex.replace(r"\$", "")  # every placeholder filled
+
+
+def test_cv_layout_projects_awards_education_entries(kb):
+    from jobpipe.services.kb import EducationEntry, Fact, Role
+
+    kb = kb.model_copy(deep=True)
+    kb.roles.append(Role(id="ob", kind="project", employer="OrderBook", start="2026", stack=["C++20", "CMake"],
+                         link="https://github.com/alex-example/ob"))
+    kb.facts.append(Fact(id="ob-1", role="ob", statement="Built a **limit order book**.", kind="project"))
+    kb.facts.append(Fact(id="aw", statement="Contest Finalist", kind="award", date="December 2023"))
+    kb.profile.education = [EducationEntry(institution="Example University", degree="BSc CS", start="2020-08",
+                                           end="2025-06", location="Almaty", notes=["Coursework: Algorithms"])]
+    kb.profile.relocation = "London, Dubai"
+    tex = render.build_tex(kb, render.CvContent("", [("ob-1", "Built a **limit order book**."),
+                                                     ("aw", "Contest Finalist")], []))
+    projects = tex.split(r"\cvsection{Projects}")[1].split(r"\cvsection")[0]
+    assert r"\textbf{OrderBook}, C++20, CMake" in projects and "github.com/alex-example/ob" in projects
+    assert r"\textbf{limit order book}" in projects and "2026 - present" in projects
+    assert r"\cventry{Contest Finalist}{December 2023}" in tex
+    assert "August 2020 - June 2025" in tex and r"\item Coursework: Algorithms" in tex
+    assert "Open to relocation: London, Dubai" in tex
+    assert render._group_name("testing_and_ci") == "Testing and CI"
+    assert render._group_name("ml and data") == "ML and data"
+    assert render._phone("+70001112233") == "+7 000 111 22 33" and render._phone("+44 20 1234") == "+44 20 1234"
+    assert render._tex("2x better, 4.5x faster") == r"2$\times$ better, 4.5$\times$ faster"
+    assert "BSc CS" in " ".join(kb.profile.education_lines())
+    from jobpipe.services.truth import TruthGate, _experience_years
+
+    before = _experience_years(kb.model_copy(update={"roles": [r for r in kb.roles if r.kind == "job"]}), "2026-12")
+    assert _experience_years(kb, "2026-12") == before            # projects are not experience
+    TruthGate(kb)                                                 # year-only dates load
 
 
 def test_pdf_pages_and_no_tectonic(tmp_path, kb, monkeypatch):
