@@ -29,7 +29,7 @@ JOB = _table(
         "prefiltered": {"labeled", "dropped"},
         "labeled": {"shortlisted", "skipped"},
         "shortlisted": {"skipped"},
-        "skipped": {"closed"},
+        "skipped": {"closed", "shortlisted"},   # shortlisted: the owner pressed «Вернуть» (undo)
     },
     also_from_nonterminal={"closed"},
 )

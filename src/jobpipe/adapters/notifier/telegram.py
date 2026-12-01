@@ -59,6 +59,40 @@ class TelegramNotifier:
         log.error("telegram send failed", extra={"data": {"error": err}})
         return False
 
+    def _api(self, method: str, body: dict) -> dict | None:
+        """One Bot API call; the result object, or None on any failure (the token stays out of logs)."""
+        url = self._url.rsplit("/", 1)[0] + "/" + method
+        try:
+            resp = self.client.post(url, json=body)
+            data = resp.json()
+        except (httpx.HTTPError, ValueError) as e:
+            log.error("telegram call failed", extra={"data": {"method": method, "error": type(e).__name__}})
+            return None
+        if not data.get("ok"):
+            log.warning("telegram call refused", extra={"data": {"method": method,
+                                                                 "error": str(data.get("description"))[:200]}})
+            return None
+        return data.get("result") or {}
+
+    @staticmethod
+    def _markup(buttons: Buttons | None) -> dict:
+        return {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons or []]}
+
+    def post(self, text: str, *, silent: bool = True, buttons: Buttons | None = None) -> int | None:
+        """Send and return the message id (for a message edited later, like the pinned dashboard)."""
+        r = self._api("sendMessage", {"chat_id": self.chat_id, "text": text[:MAX_LEN], "disable_notification": silent,
+                                      "disable_web_page_preview": True, "reply_markup": self._markup(buttons)})
+        return (r or {}).get("message_id")
+
+    def edit(self, message_id: int, text: str, buttons: Buttons | None = None) -> bool:
+        r = self._api("editMessageText", {"chat_id": self.chat_id, "message_id": message_id, "text": text[:MAX_LEN],
+                                          "disable_web_page_preview": True, "reply_markup": self._markup(buttons)})
+        return r is not None
+
+    def pin(self, message_id: int) -> bool:
+        return self._api("pinChatMessage", {"chat_id": self.chat_id, "message_id": message_id,
+                                            "disable_notification": True}) is not None
+
     def send_file(self, path: str, caption: str = "") -> bool:
         """Send a document (CV PDF/TeX, screenshot). One attempt plus one retry on 5xx/timeouts."""
         url = self._url.rsplit("/", 1)[0] + "/sendDocument"
@@ -101,6 +135,24 @@ class RecordingNotifier:
         self.messages: list[str] = []
         self.buttons: list[Buttons | None] = []
         self.files: list[tuple[str, str]] = []
+        self.posted: dict[int, tuple[str, Buttons | None]] = {}
+        self.pinned: list[int] = []
+        self.fail_edit = False
+
+    def post(self, text: str, *, silent: bool = True, buttons: Buttons | None = None) -> int | None:
+        mid = 1000 + len(self.posted)
+        self.posted[mid] = (text, buttons)
+        return mid
+
+    def edit(self, message_id: int, text: str, buttons: Buttons | None = None) -> bool:
+        if self.fail_edit or message_id not in self.posted:
+            return False
+        self.posted[message_id] = (text, buttons)
+        return True
+
+    def pin(self, message_id: int) -> bool:
+        self.pinned.append(message_id)
+        return True
 
     def send(self, text: str, *, silent: bool = False, buttons: Buttons | None = None) -> bool:
         self.messages.append(text)

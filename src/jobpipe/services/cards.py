@@ -96,12 +96,21 @@ def handle_job_action(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, ac
         if row["protected"] and action == "go":
             return "Это protected-компания: только черновик вручную."
         key = f"apply:{norm_company(row['company']) or 'unknown'}:{row['id']}"
+        app_id = f"app:{row['id']}"
+        old = conn.execute("SELECT count(*) FROM applications WHERE job_id = ? AND state = 'withdrawn'",
+                           (row["id"],)).fetchone()[0]
+        if old:                                   # taken back with «Вернуть» before: a new attempt
+            key, app_id = f"{key}:r{old}", f"{app_id}:r{old}"
         if conn.execute("SELECT 1 FROM applications WHERE idempotency_key = ?", (key,)).fetchone():
             return f"{title}: заявка уже создана."
-        create_entity(conn, clock, "application", f"app:{row['id']}", actor="owner",
+        manual = bool(row["protected"]) or action == "draft"
+        # «В работу» is the owner's one decision: CV and letter need no second approval (they still
+        # pass the truth gate, and the submit still goes through decide_apply()).
+        create_entity(conn, clock, "application", app_id, actor="owner",
                       columns={"job_id": row["id"], "idempotency_key": key},
-                      data={"manual": bool(row["protected"]) or action == "draft"})
-        return f"✅ {title}: заявка создана (черновик). Тейлоринг CV и письма — S3."
+                      data={"manual": manual, **({} if manual else {"approved_cv": True})})
+        return (f"🛠 {title}: черновик готовлю, подашь сам." if manual
+                else f"✅ {title}: в работе — CV, письмо и подача без тебя.")
     if action == "skip":
         if row["state"] != "shortlisted":
             return f"{title}: уже {row['state']}."
@@ -114,7 +123,121 @@ def handle_job_action(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, ac
     return "Неизвестное действие."
 
 
-def auto_approve(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> tuple[int, int]:
+# --- /todo: one decision at a time, in one message ------------------------------------------
+
+UNDO_ACTIONS = {"go", "draft", "skip", "prot", "later"}
+
+
+def _score_sql() -> str:
+    return "CAST(COALESCE(json_extract(j.data_json, '$.label.score'), 0) AS INTEGER)"
+
+
+def todo_rows(conn: sqlite3.Connection, cfg: AppConfig) -> list[sqlite3.Row]:
+    """Shortlisted jobs that wait for the owner: protected ones, and those scoring between
+    label.todo_min_score and the auto-approve threshold (higher ones go by themselves).
+    No application yet; best first, protected first on a tie."""
+    from .apply import platform_of
+
+    auto = cfg.policy.auto_approve_min_score
+    rows = conn.execute(
+        f"SELECT j.rowid, j.* FROM jobs j WHERE j.state = 'shortlisted' AND (j.protected = 1 OR {_score_sql()} >= ?) "
+        "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id AND a.state != 'withdrawn') "
+        f"ORDER BY COALESCE(json_extract(j.data_json, '$.later_at'), '') ASC, {_score_sql()} DESC, "
+        "j.protected DESC, j.rowid", (cfg.settings.label.todo_min_score,)).fetchall()
+    out = []
+    for r in rows:
+        score = (json.loads(r["data_json"] or "{}").get("label") or {}).get("score") or 0
+        goes_alone = (auto is not None and not r["protected"] and score >= auto
+                      and platform_of(r["url"], r["source"]) in cfg.policy.apply_platforms)
+        if not goes_alone:
+            out.append(r)
+    return out
+
+
+def todo_card(conn: sqlite3.Connection, cfg: AppConfig, note: str = "",
+              undo: tuple[str, int] | None = None) -> tuple[str, Buttons]:
+    """The next decision as (text, buttons). `note` is the result of the previous tap, `undo` its
+    (action, rowid) for the «Вернуть» button. Every button keeps the owner in this one message."""
+    rows = todo_rows(conn, cfg)
+    undo_row = [[("↩️ Вернуть", f"u:{undo[0]}:{undo[1]}")]] if undo else []
+    head = (note + "\n\n") if note else ""
+    if not rows:
+        return head + "✅ Решать нечего: все вакансии разобраны.", undo_row
+    row = rows[0]
+    label = json.loads(row["data_json"] or "{}").get("label") or {}
+    text = f"{head}🗂 Ждут решения: {len(rows)}\n\n" + card_text(row, label)
+    btns = [[(("🛠 Черновик" if row["protected"] else "✅ В работу"),
+              f"t:{'draft' if row['protected'] else 'go'}:{row['rowid']}"),
+             ("⏭ Пропустить", f"t:skip:{row['rowid']}")]]
+    if not row["protected"]:
+        btns.append([("🛡 Protect", f"t:prot:{row['rowid']}"), ("➡️ Позже", f"t:later:{row['rowid']}")])
+    else:
+        btns.append([("➡️ Позже", f"t:later:{row['rowid']}")])
+    return text, btns + undo_row
+
+
+def todo_later(conn: sqlite3.Connection, clock: Clock, rowid: int) -> None:
+    """«Позже»: move the job to the end of the queue for today (it stays shortlisted)."""
+    row = conn.execute("SELECT id, data_json FROM jobs WHERE rowid = ?", (rowid,)).fetchone()
+    if row is None:
+        return
+    from ..clock import iso
+
+    data = json.loads(row["data_json"] or "{}")
+    data["later_at"] = iso(clock.now())             # sorts after every job not put off
+    conn.execute("UPDATE jobs SET data_json = ? WHERE rowid = ?", (json.dumps(data, ensure_ascii=False), rowid))
+    record_event(conn, clock, entity="job", entity_id=row["id"], kind="later", actor="owner")
+
+
+def undo_job_action(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, action: str, rowid: int) -> str:
+    """«Вернуть»: take back the last tap while nothing has gone out yet."""
+    row = conn.execute("SELECT rowid, * FROM jobs WHERE rowid = ?", (rowid,)).fetchone()
+    if row is None:
+        return "Вакансия не найдена."
+    title = f"{row['company']} — {row['title']}"
+    if action == "skip":
+        if row["state"] != "skipped":
+            return f"{title}: уже {row['state']}."
+        transition(conn, clock, "job", row["id"], "shortlisted", expected="skipped", actor="owner")
+        return f"↩️ {title}: снова ждёт решения."
+    if action in ("go", "draft"):
+        app = conn.execute("SELECT id, state FROM applications WHERE job_id = ? AND state != 'withdrawn' "
+                           "ORDER BY created_at DESC LIMIT 1", (row["id"],)).fetchone()
+        if app is None:
+            return f"{title}: заявки нет."
+        if app["state"] not in ("draft", "tailoring", "ready"):
+            return f"{title}: заявка уже у воркера ({app['state']}), вернуть нельзя."
+        transition(conn, clock, "application", app["id"], "withdrawn", expected=app["state"], actor="owner")
+        return f"↩️ {title}: заявка отозвана, вакансия снова ждёт решения."
+    if action == "prot":
+        prot.unprotect(Path(cfg.paths.config_dir) / "protected.yaml", conn, clock, row["company"])
+        return f"↩️ {row['company']}: убрана из protected."
+    if action == "later":
+        data = json.loads(row["data_json"] or "{}")
+        if data.pop("later_at", None):
+            conn.execute("UPDATE jobs SET data_json = ? WHERE rowid = ?",
+                         (json.dumps(data, ensure_ascii=False), rowid))
+        return f"↩️ {title}: снова первая в очереди."
+    return "Нечего возвращать."
+
+
+def label_summary(conn: sqlite3.Connection, cfg: AppConfig, shortlisted_ids: list[str]) -> tuple[str, Buttons] | None:
+    """One message after a labeling run instead of a card per job."""
+    if not shortlisted_ids:
+        return None
+    waiting = todo_rows(conn, cfg)
+    new_ids = set(shortlisted_ids)
+    new_waiting = sum(1 for r in waiting if r["id"] in new_ids)
+    auto = len(new_ids) - new_waiting
+    text = (f"🔎 Новых в шортлисте: {len(new_ids)}\n"
+            f"• берёт в работу сам (≥{cfg.policy.auto_approve_min_score}): {auto}\n"
+            f"• ждут твоего решения: {new_waiting} (всего в очереди {len(waiting)})"
+            if cfg.policy.auto_approve_min_score is not None else
+            f"🔎 Новых в шортлисте: {len(new_ids)} · в очереди решений {len(waiting)}")
+    return text, ([[(f"🗂 Разобрать ({len(waiting)})", "t:next:0")]] if waiting else [])
+
+
+def auto_approve(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, create: bool = True) -> tuple[int, int]:
     """policy.auto_approve_min_score: take high-scoring shortlisted jobs into work and approve their
     CVs as the owner's tap would. Never a protected company; only platforms jobpipe applies on.
     Returns (applications created, ready applications approved)."""
@@ -129,7 +252,7 @@ def auto_approve(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> tupl
         f"SELECT j.rowid, j.* FROM jobs j WHERE j.state = 'shortlisted' AND j.protected = 0 AND {score} >= ? "
         "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id) "
         f"ORDER BY {score} DESC", (threshold,)).fetchall()
-    for row in rows:
+    for row in rows if create else []:
         if created >= cfg.policy.auto_approve_per_run:
             break
         if platform_of(row["url"], row["source"]) not in cfg.policy.apply_platforms:

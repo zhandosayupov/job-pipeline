@@ -278,8 +278,11 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBas
                 buttons=[[("🔁 Переделать", f"a:redo:{app['rowid']}"), ("🗑 Отменить", f"a:cancel:{app['rowid']}")]])
         else:
             transition(conn, clock, "application", app["id"], "ready", expected="tailoring", actor="tailor")
-            send_application_card(conn, notifier, app["id"])
+            auto_approve(conn, clock, cfg, create=False)       # threshold approvals, before deciding
+            data = json.loads(conn.execute("SELECT data_json FROM applications WHERE id = ?",
+                                           (app["id"],)).fetchone()[0] or "{}")
+            if data.get("manual") or not data.get("approved_cv"):
+                send_application_card(conn, notifier, app["id"])   # the owner submits it, or must approve
+            # else: approved by «В работу» or the threshold; the dashboard counts it, no card
         results.append(r)
-    if results:
-        auto_approve(conn, clock, cfg)          # approve the ones just tailored (truth gate passed)
     return results
