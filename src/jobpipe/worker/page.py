@@ -169,6 +169,25 @@ class PlaywrightPage:
         self._approach(loc)
         loc.click(delay=self.rng.randint(40, 140))   # press and release, not an instant click
 
+    def challenge_visible(self) -> bool:
+        """A captcha a person has to solve is on the screen: a visible challenge frame (reCAPTCHA,
+        hCaptcha, Turnstile) of real size. Invisible widgets and the reCAPTCHA badge do not count."""
+        frames = self._page.locator("iframe[src*='recaptcha'], iframe[src*='hcaptcha'], "
+                                    "iframe[src*='challenges.cloudflare.com']")
+        for i in range(frames.count()):
+            f = frames.nth(i)
+            try:
+                if not f.is_visible():
+                    continue
+                src = (f.get_attribute("src") or "").lower()
+                box = f.bounding_box() or {}
+            except Exception:
+                continue
+            if "size=invisible" in src or box.get("width", 0) < 100 or box.get("height", 0) < 60:
+                continue                             # the badge / an invisible widget
+            return True
+        return False
+
     def exists(self, selector: str) -> bool:
         return self._page.locator(selector).count() > 0
 
