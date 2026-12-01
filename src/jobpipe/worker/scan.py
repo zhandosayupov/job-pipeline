@@ -7,11 +7,25 @@ Radio buttons with one name are one field whose options are their labels.
 
 from __future__ import annotations
 
+import re
 from html.parser import HTMLParser
 
 from ..services.forms import FormField
 
 _SKIP_TYPES = {"hidden", "submit", "button", "reset", "image", "search"}
+
+
+_CSS_IDENT = re.compile(r"^-?[A-Za-z_][A-Za-z0-9_-]*$")
+
+
+def _q(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _id_key(id_: str) -> str:
+    """`#id` when the id is a CSS identifier; else `[id="..."]` (Ashby ids start with a digit, and
+    `#3b20...` is not a valid selector)."""
+    return f"#{id_}" if _CSS_IDENT.match(id_) else f'[id="{_q(id_)}"]'
 
 
 class _Scanner(HTMLParser):
@@ -97,13 +111,13 @@ def scan_form(html: str) -> list[FormField]:
             name = el["name"] or el["id"] or label
             group = radios.get(name)
             if group is None:
-                group = FormField(key=f'[name="{name}"]', label=name, kind="radio", required=required)
+                group = FormField(key=f'[name="{_q(name)}"]', label=name, kind="radio", required=required)
                 radios[name] = group
                 fields.append(group)
             group.options.append(label)
             group.required = group.required or required
             continue
-        key = f"#{el['id']}" if el["id"] else f'[name="{el["name"]}"]' if el["name"] else None
+        key = _id_key(el["id"]) if el["id"] else f'[name="{_q(el["name"])}"]' if el["name"] else None
         if key is None or not label:
             continue
         kind = {
