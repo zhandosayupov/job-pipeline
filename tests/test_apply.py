@@ -532,3 +532,22 @@ def test_worker_profiles_have_the_translate_bubble_off(tmp_path):
     quiet_profile(tmp_path)                                  # an existing profile keeps its other settings
     data = json.loads(prefs.read_text(encoding="utf-8"))
     assert data["translate"]["enabled"] is False and data["profile"]["name"] == "x"
+
+
+def test_invisible_widgets_are_not_captchas():
+    from jobpipe.worker.appliers import Applier
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["lever"]
+    lever = '<form></form><div id="h-captcha" class="h-captcha" data-sitekey="k" data-size="invisible"></div>'
+    assert not Applier(cfg, FakePage(lever)).captcha()           # Lever's invisible hCaptcha
+
+    class Real(FakePage):                                        # the real browser decides by what is visible
+        def __init__(self, html, shown):
+            super().__init__(html)
+            self.shown = shown
+
+        def challenge_visible(self):
+            return self.shown
+
+    widget = '<div class="h-captcha" data-sitekey="k"></div>'
+    assert not Applier(cfg, Real(widget, False)).captcha() and Applier(cfg, Real(lever, True)).captcha()

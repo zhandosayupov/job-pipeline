@@ -21,8 +21,10 @@ from .scan import scan_form
 # Only checks a person has to solve. Invisible reCAPTCHA v3/Enterprise (Ashby, Greenhouse load it on every
 # form) and Cloudflare's background script are not challenges: matching the word "captcha" stopped every
 # Ashby form for nothing.
-DEFAULT_CAPTCHA = ['class="g-recaptcha"', "class=\"h-captcha\"", "hcaptcha.com/captcha", "cf-turnstile",
-                   "cf-challenge-running", "<title>Just a moment...</title>", "Подтвердите, что вы не робот"]
+# Lever (Palantir) loads an invisible hCaptcha the same way. So: whole-page challenges by marker, and
+# widgets only when a person can see them (in the real browser: a visible challenge frame).
+DEFAULT_CAPTCHA = ["cf-challenge-running", "<title>Just a moment...</title>", "Подтвердите, что вы не робот"]
+_WIDGET = re.compile(r'<div[^>]*class="[^"]*\b(g-recaptcha|h-captcha|cf-turnstile)\b[^"]*"[^>]*>', re.I)
 
 
 class ApplierCfg(BaseModel):
@@ -132,8 +134,13 @@ class Applier:
             self.page.wait(self.cfg.settle_s)
 
     def captcha(self) -> bool:
-        html = self.page.html().lower()
-        return any(m.lower() in html for m in self.cfg.captcha_markers)
+        html = self.page.html()
+        if any(m.lower() in html.lower() for m in self.cfg.captcha_markers):
+            return True
+        visible = getattr(self.page, "challenge_visible", None)
+        if visible is not None:                    # the real browser: what is on the screen counts
+            return visible()
+        return any('data-size="invisible"' not in m.group(0).lower() for m in _WIDGET.finditer(html))
 
     def scan(self) -> list[FormField]:
         fields = scan_form(self.page.html())
