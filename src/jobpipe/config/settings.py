@@ -203,6 +203,8 @@ class PolicyCfg(_Model):
     # A visa question for a job whose country is unknown: "ask" (a card) or "needs_sponsorship"
     # (answer as for a country outside work_authorized_countries). Questions naming a country decide alone.
     visa_when_country_unknown: Literal["ask", "needs_sponsorship"] = "ask"
+    # Another application to the same company and a similar role: "ask" (a card) or "allow".
+    similar_roles: Literal["ask", "allow"] = "ask"
     # Messages (not applications) may be raised to L2 only after this many clean approvals.
     l2_min_clean_approvals: int = 20
     # S4: an application goes to the browser only after the owner approved its CV and letter (S3 card).

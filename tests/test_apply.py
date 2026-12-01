@@ -615,3 +615,12 @@ def test_visa_answer_saved_in_the_kb_is_used_and_does_not_block():
                        truth_ok=True, unanswered_questions=0, similar_role_warning=False, applied_today=0,
                        topics_asked=frozenset({"visa"}), topics_preapproved=frozenset({"visa"}), job_country=None)
     assert _sensitive_blockers(PolicyCfg(), facts) == []
+
+
+def test_similar_roles_can_be_allowed():
+    from jobpipe.services.policy import ApplyFacts, Route, decide_apply
+
+    f = ApplyFacts(platform="greenhouse", protected=False, dry_run=False, paused=False, already_applied=False,
+                   truth_ok=True, unanswered_questions=0, similar_role_warning=True, applied_today=0)
+    assert decide_apply(PolicyCfg(), f).route is Route.ASK
+    assert decide_apply(PolicyCfg(similar_roles="allow"), f).route is Route.SUBMIT

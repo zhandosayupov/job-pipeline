@@ -92,7 +92,7 @@ def decide_apply(policy: PolicyCfg, f: ApplyFacts) -> Decision:
     blockers = _sensitive_blockers(policy, f)
     if blockers:
         reasons.append("sensitive question(s): " + "; ".join(blockers))
-    if f.similar_role_warning:
+    if f.similar_role_warning and policy.similar_roles == "ask":
         reasons.append("already applied to a similar role at this company")
     level = policy.autonomy.get("apply", "L1")
     if level != "L2":
