@@ -191,6 +191,9 @@ class PolicyCfg(_Model):
     # The submit itself still goes through decide_apply() (dry run, caps, truth gate). None = off.
     auto_approve_min_score: int | None = None
     auto_approve_per_run: int = 10        # new applications per tailor run (LLM quota)
+    # A visa question for a job whose country is unknown: "ask" (a card) or "needs_sponsorship"
+    # (answer as for a country outside work_authorized_countries). Questions naming a country decide alone.
+    visa_when_country_unknown: Literal["ask", "needs_sponsorship"] = "ask"
     # Messages (not applications) may be raised to L2 only after this many clean approvals.
     l2_min_clean_approvals: int = 20
     # S4: an application goes to the browser only after the owner approved its CV and letter (S3 card).
