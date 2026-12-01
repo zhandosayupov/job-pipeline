@@ -250,6 +250,43 @@ class BotService:
         except Exception:
             log.exception("dashboard refresh failed")
 
+    # --- form questions (ADR 0030) -------------------------------------------------------
+
+    def question(self, action: str, qid: int, idx: int | None = None) -> str:
+        from ..services import questions
+
+        with self._conn() as conn:
+            if action == "a":
+                row = conn.execute("SELECT options_json FROM questions WHERE id = ?", (qid,)).fetchone()
+                options = json.loads(row["options_json"] or "[]") if row else []
+                if idx is None or not 0 <= idx < len(options):
+                    return "Вариант не найден."
+                out = questions.answer(conn, self.clock, self.cfg, qid, options[idx])
+            elif action == "t":
+                return questions.ask_text(conn, self.clock, qid)
+            else:
+                out = questions.skip(conn, self.clock, qid)
+        self.refresh_dashboard()
+        return out
+
+    def question_text_pending(self) -> bool:
+        from ..services import questions
+
+        with self._conn() as conn:
+            return questions.awaiting_text(conn) is not None
+
+    def question_text(self, text: str) -> str:
+        from ..services import control, questions
+
+        with self._conn() as conn:
+            qid = questions.awaiting_text(conn)
+            if qid is None:
+                return "Нет вопроса, который ждёт ответа."
+            if text.strip().lower() in ("отмена", "/cancel", "cancel"):
+                control.set_flag(conn, self.clock, questions.TEXT_FLAG, "", actor="owner")
+                return "Ок, вопрос остаётся открытым."
+            return questions.answer(conn, self.clock, self.cfg, qid, text)
+
     def app_action(self, action: str, rowid: int) -> str:
         from ..services.cards import handle_app_action
 
@@ -438,6 +475,19 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
         text, buttons = await asyncio.to_thread(service.undo, action, int(rowid))
         await _show_in_place(cb, text, buttons)
 
+    @dp.callback_query(F.data.startswith("q:"))
+    async def _question_button(cb: CallbackQuery) -> None:
+        parts = cb.data.split(":")
+        action, qid = parts[1], int(parts[2])
+        idx = int(parts[3]) if len(parts) > 3 else None
+        result = await asyncio.to_thread(service.question, action, qid, idx)
+        await cb.answer(result[:190])
+        if action == "t":
+            if cb.message is not None:
+                await cb.message.answer(result)
+            return
+        await _append_result(cb, result)
+
     @dp.callback_query(F.data.startswith("d:"))
     async def _dashboard_button(cb: CallbackQuery) -> None:
         await asyncio.to_thread(service.refresh_dashboard)
@@ -504,8 +554,10 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
 
     @dp.message(F.text)
     async def _plain(message: Message) -> None:
-        """Plain text: the value for a pending «✍️ Заполнить», else a hint."""
-        if await asyncio.to_thread(service.fill_pending):
+        """Plain text: the answer to a form question, the value for a pending «✍️ Заполнить», else a hint."""
+        if await asyncio.to_thread(service.question_text_pending):
+            await message.answer(await asyncio.to_thread(service.question_text, message.text or ""))
+        elif await asyncio.to_thread(service.fill_pending):
             text, buttons = await asyncio.to_thread(service.fill, message.text or "")
             await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None,
                                  disable_web_page_preview=True)

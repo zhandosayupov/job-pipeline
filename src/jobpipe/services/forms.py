@@ -72,7 +72,8 @@ TOPICS: list[tuple[str, re.Pattern]] = [
 _PROFILE: list[tuple[str, re.Pattern]] = [
     ("first_name", re.compile(r"first name|given name|^name \(first\)|^имя$", re.I)),
     ("last_name", re.compile(r"last name|surname|family name|^фамилия", re.I)),
-    ("full_name", re.compile(r"^(?:full )?name\b|^фио|^имя и фамилия", re.I)),
+    ("full_name", re.compile(r"^(?:full |legal )?name\b|^фио|^имя и фамилия", re.I)),
+    ("country", re.compile(r"^country(?: of residence)?$|^country you (?:live|reside) in|^страна", re.I)),
     ("email", re.compile(r"e-?mail|почта", re.I)),
     ("phone", re.compile(r"phone|mobile|телефон", re.I)),
     ("linkedin", re.compile(r"linkedin", re.I)),
@@ -101,6 +102,7 @@ def _profile_value(kind: str, kb: KnowledgeBase) -> str | None:
         "first_name": first, "last_name": last or None, "full_name": p.name, "email": p.email, "phone": p.phone,
         "linkedin": p.links.get("linkedin"), "github": p.links.get("github"),
         "website": p.links.get("site") or p.links.get("website"), "location": p.location,
+        "country": (p.location or "").rsplit(",", 1)[-1].strip() or None,
     }.get(kind)
 
 

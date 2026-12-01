@@ -1,0 +1,167 @@
+"""Form questions the knowledge base could not answer (ADR 0030).
+
+A required question with no answer in kb/answers.yaml becomes one row here and one Telegram card,
+however many applications ask it. The owner answers once: with a button for a list question, or with
+a text message. The answer is the owner's own words, so it is used verbatim, without the truth gate.
+It is appended to kb/answers.yaml under a pattern made from the question, with the company name
+replaced by `.+` so "Have you interviewed at Anthropic before?" also covers the next company. Every
+application that waited on it is sent back to be filled again.
+
+Not asked here: salary (policy.yaml sends it to the owner per application) and optional fields.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import sqlite3
+from pathlib import Path
+
+import yaml
+
+from ..clock import Clock, iso
+from ..config.settings import AppConfig
+from ..ports.notifier import Buttons
+from . import control
+from .events import transition
+
+TEXT_FLAG = "questions.awaiting_text"
+NOT_ASKED_TOPICS = {"compensation"}
+MAX_BUTTONS = 8
+
+
+def pattern_for(label: str, company: str | None = None) -> str:
+    """A regex for this question: whitespace-tolerant, the company name generalised."""
+    text = " ".join(label.replace("*", " ").split()).strip().lower()
+    rx = re.escape(text).replace(r"\ ", r"\s+")
+    if company:
+        name = re.escape(" ".join(company.split()).lower()).replace(r"\ ", r"\s+")
+        if name and name in rx:
+            rx = rx.replace(name, ".+")
+    return "^" + rx + "$"
+
+
+def record(conn: sqlite3.Connection, clock: Clock, app_id: str, company: str | None,
+           unanswered: list[dict]) -> list[int]:
+    """Store the required unanswered questions of one application. Returns ids of new questions."""
+    new = []
+    for f in unanswered:
+        if not f.get("required"):
+            continue
+        from .forms import topic_of
+
+        if topic_of(f["label"]) in NOT_ASKED_TOPICS:
+            continue
+        pat = pattern_for(f["label"], company)
+        row = conn.execute("SELECT id, app_ids_json, state FROM questions WHERE pattern = ?", (pat,)).fetchone()
+        if row is None:
+            cur = conn.execute(
+                "INSERT INTO questions(pattern, label, kind, options_json, app_ids_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (pat, " ".join(f["label"].split()), f.get("kind") or "text",
+                 json.dumps(f.get("options") or [], ensure_ascii=False), json.dumps([app_id]), iso(clock.now())))
+            new.append(cur.lastrowid)
+            continue
+        apps = json.loads(row["app_ids_json"] or "[]")
+        if app_id not in apps:
+            apps.append(app_id)
+            conn.execute("UPDATE questions SET app_ids_json = ? WHERE id = ?", (json.dumps(apps), row["id"]))
+    return new
+
+
+def card(conn: sqlite3.Connection, qid: int, company: str | None = None) -> tuple[str, Buttons]:
+    q = conn.execute("SELECT * FROM questions WHERE id = ?", (qid,)).fetchone()
+    options = json.loads(q["options_json"] or "[]")
+    waiting = len(json.loads(q["app_ids_json"] or "[]"))
+    text = (f"❓ Вопрос из формы{f' ({company})' if company else ''}, ответишь один раз — дальше подставлю сам:\n\n"
+            f"{q['label']}\n\nЖдут ответа заявок: {waiting}")
+    buttons: Buttons = []
+    if options and len(options) <= MAX_BUTTONS:
+        buttons += [[(o[:60], f"q:a:{qid}:{i}")] for i, o in enumerate(options)]
+    buttons.append([("✍️ Ответить текстом", f"q:t:{qid}"), ("🚫 Не отвечать", f"q:x:{qid}")])
+    return text, buttons
+
+
+def _kb_answers_path(cfg: AppConfig) -> Path:
+    return Path(cfg.paths.home) / "kb" / "answers.yaml"
+
+
+def _save_answer(cfg: AppConfig, pattern: str, label: str, answer: str) -> None:
+    """Append to kb/answers.yaml, keeping the owner's comments; restore the file if it no longer loads."""
+    from . import kb as kbmod
+
+    path = _kb_answers_path(cfg)
+    backup = path.with_suffix(".yaml.bak")
+    if path.exists():
+        shutil.copy2(path, backup)
+        text = path.read_text(encoding="utf-8")
+    else:
+        text = "answers:\n"
+    if not re.search(r"^answers:", text, re.M):
+        text += "\nanswers:\n"
+    item = yaml.safe_dump([{"topic": "form", "question_patterns": [pattern], "answer": answer,
+                            "note": None}], allow_unicode=True, width=1000, sort_keys=False)
+    item = item.replace("  note: null\n", f"  # asked as: {label[:150]}\n")
+    block = "".join("  " + ln + "\n" for ln in item.splitlines())
+    path.write_text(text.rstrip("\n") + "\n" + block, encoding="utf-8")
+    try:
+        kbmod.load(path.parent)
+    except Exception:
+        if backup.exists():
+            shutil.copy2(backup, path)
+        raise
+
+
+def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, value: str) -> str:
+    q = conn.execute("SELECT * FROM questions WHERE id = ?", (qid,)).fetchone()
+    if q is None:
+        return "Вопрос не найден."
+    if q["state"] == "answered":
+        return f"Уже отвечено: {q['answer']}"
+    value = value.strip()
+    if not value:
+        return "Пустой ответ не сохраняю."
+    _save_answer(cfg, q["pattern"], q["label"], value)
+    conn.execute("UPDATE questions SET state = 'answered', answer = ?, answered_at = ? WHERE id = ?",
+                 (value, iso(clock.now()), qid))
+    control.set_flag(conn, clock, TEXT_FLAG, "", actor="owner")
+    refilled = refill(conn, clock, json.loads(q["app_ids_json"] or "[]"))
+    return f"✅ Запомнил: «{value[:80]}». Заявок отправлено на перезаполнение: {refilled}."
+
+
+def skip(conn: sqlite3.Connection, clock: Clock, qid: int) -> str:
+    conn.execute("UPDATE questions SET state = 'skipped' WHERE id = ?", (qid,))
+    control.set_flag(conn, clock, TEXT_FLAG, "", actor="owner")
+    return "Ок, на этот вопрос не отвечаю: такие заявки останутся у тебя на решение."
+
+
+def ask_text(conn: sqlite3.Connection, clock: Clock, qid: int) -> str:
+    q = conn.execute("SELECT label FROM questions WHERE id = ?", (qid,)).fetchone()
+    if q is None:
+        return "Вопрос не найден."
+    control.set_flag(conn, clock, TEXT_FLAG, str(qid), actor="owner")
+    return f"Напиши ответ следующим сообщением (или «отмена»):\n\n{q['label']}"
+
+
+def awaiting_text(conn: sqlite3.Connection) -> int | None:
+    v = control.get_flag(conn, TEXT_FLAG)
+    return int(v) if v and v.isdigit() else None
+
+
+def refill(conn: sqlite3.Connection, clock: Clock, app_ids: list[str]) -> int:
+    """Applications parked with a dry-run report or for the owner go back to `ready`: the next apply
+    run fills them again, now with the answer."""
+    n = 0
+    for app_id in app_ids:
+        row = conn.execute("SELECT state, data_json FROM applications WHERE id = ?", (app_id,)).fetchone()
+        if row is None or row["state"] not in ("awaiting_approval",):
+            continue
+        data = json.loads(row["data_json"] or "{}")
+        for k in ("dry_run_done", "form", "decision"):
+            data.pop(k, None)
+        conn.execute("UPDATE applications SET data_json = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False),
+                                                                           app_id))
+        transition(conn, clock, "application", app_id, "ready", expected="awaiting_approval", actor="owner",
+                   data={"refill": "question answered"})
+        n += 1
+    return n
