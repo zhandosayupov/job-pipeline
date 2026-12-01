@@ -836,3 +836,12 @@ def test_question_reminder_at_most_every_two_hours(app_cfg, clock):
     assert questions.nudge_due(conn, clock) and not questions.nudge_due(conn, clock)
     clock.advance(2 * 3600 + 1)
     assert questions.nudge_due(conn, clock)
+
+
+def test_paywalled_apply_links_are_never_followed():
+    from jobpipe.worker.appliers import apply_link, is_paywall
+
+    url = "https://weworkremotely.com/job-seekers/onboarding/step_3?payment_plan=wwr_pro&step3_phase=billing"
+    assert is_paywall(url) and not is_paywall("https://jobs.lever.co/acme/1/apply")
+    page = f'<a href="{url}">Apply for this position</a>'
+    assert apply_link(page, "https://weworkremotely.com/remote-jobs/x", r"apply") is None

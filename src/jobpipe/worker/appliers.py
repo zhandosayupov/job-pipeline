@@ -110,6 +110,15 @@ def looks_like_application(fields: list[FormField]) -> bool:
     return has_email and has_name
 
 
+# Pages that ask for money (a board selling «Pro» access to apply): never followed, never filled.
+PAYWALL = re.compile(r"billing|payment|checkout|subscri(?:be|ption)|pricing|payment_plan|/onboarding|premium|"
+                     r"upgrade|/pro\b|_pro\b|оплат|подписк|тариф", re.I)
+
+
+def is_paywall(url: str) -> bool:
+    return bool(PAYWALL.search(url or ""))
+
+
 def apply_link(html: str, base_url: str, text_pattern: str) -> str | None:
     """The page's "Apply" link (absolute http(s) URL), preferring one that leaves the page's site."""
     p = _Links()
@@ -123,7 +132,7 @@ def apply_link(html: str, base_url: str, text_pattern: str) -> str | None:
         if not rx.search(text) or href.startswith(("#", "javascript:", "mailto:")):
             continue
         url = urljoin(base_url, href)
-        if urlsplit(url).scheme in ("http", "https"):
+        if urlsplit(url).scheme in ("http", "https") and not is_paywall(url):
             found.append(url)
     if not found:
         return None
@@ -161,6 +170,8 @@ class Applier:
                 href = href.split("?")[0].rstrip("/") + suffix
             self.page.goto(href)
             self.page.wait(self.cfg.settle_s)
+            if is_paywall(self.page.url()):          # redirected to a payment page: stop, pay nothing
+                raise ApplyError(f"the site wants payment to apply ({self.page.url()[:80]}): not applying")
 
     def captcha(self) -> bool:
         html = self.page.html()
