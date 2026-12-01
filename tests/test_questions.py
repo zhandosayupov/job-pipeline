@@ -44,8 +44,9 @@ def test_asked_once_not_for_optional_or_salary(app_cfg, clock):
         {**Q, "label": "Have you ever interviewed at OpenAI before?"}]) == []          # same question
     row = conn.execute("SELECT app_ids_json FROM questions").fetchone()
     assert json.loads(row[0]) == ["app:1", "app:2"]
-    text, buttons = questions.card(conn, new[0], "Anthropic")
-    assert "interviewed at Anthropic" in text and buttons[0] == [("Yes", f"q:a:{new[0]}:0")]
+    text, buttons = questions.next_card(conn, clock, app_cfg)
+    assert "Вопрос 1 из 1" in text and "interviewed at Anthropic" in text
+    assert buttons[0] == [("Yes", f"q:a:{new[0]}:0")]
 
 
 def test_answer_saved_to_kb_and_applications_refilled(app_cfg, clock):
@@ -77,8 +78,25 @@ def test_bot_text_answer_and_skip(app_cfg, clock):
     [qid] = questions.record(conn, clock, "app:1", "Acme", [
         {"label": "What address will you work from?", "kind": "text", "required": True}])
     svc = BotService(app_cfg, clock)
-    assert "следующим сообщением" in svc.question("t", qid)
+    assert "следующим сообщением" in svc.question("t", qid)[0]
     assert svc.question_text_pending()
-    assert "Запомнил" in svc.question_text("Almaty, Kazakhstan") and not svc.question_text_pending()
+    text, _ = svc.question_text("Almaty, Kazakhstan")
+    assert "Запомнил" in text and not svc.question_text_pending()
     [q2] = questions.record(conn, clock, "app:1", "Acme", [{"label": "AI policy?", "kind": "text", "required": True}])
-    assert "не отвечаю" in svc.question("x", q2)
+    text, _ = svc.question("x", q2)
+    assert "не отвечаю" in text and "Вопросов нет" in text
+
+
+def test_queue_is_one_message_later_moves_back_and_known_answers_close(app_cfg, clock):
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    a, _b, known = (questions.record(conn, clock, "app:1", "Acme", [{"label": lbl, "kind": "text", "required": True}])[0]
+                   for lbl in ("What percentage of time do you enjoy coding?", "SMS consent?",
+                               "How many years of industry experience do you have?"))
+    svc = BotService(app_cfg, clock)
+    text, _ = svc.question("next")
+    assert "Вопрос 1 из 2" in text and "percentage" in text           # years: from the roles, not asked
+    assert conn.execute("SELECT state FROM questions WHERE id = ?", (known,)).fetchone()[0] == "answered"
+    clock.advance(1)
+    text, _ = svc.question("n", a)                                      # «Позже»: to the end of the queue
+    assert "SMS consent" in text

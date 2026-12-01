@@ -70,6 +70,13 @@ TOPICS: list[tuple[str, re.Pattern]] = [
     ("relocation", re.compile(r"relocat|переезд", re.I)),
 ]
 _PROFILE: list[tuple[str, re.Pattern]] = [
+    ("years_experience", re.compile(r"years of (?:industry |professional |relevant |work |commercial )?experience|"
+                                    r"how many years|опыт\w* работы.*лет|сколько лет", re.I)),
+    ("work_location", re.compile(r"address from which you plan|where do you plan (?:on|to) work|"
+                                 r"plan(?:ning)? to work from|"
+                                 r"where (?:are|will) you (?:be )?(?:based|located|working from)|payroll", re.I)),
+    ("projects_link", re.compile(r"open[- ]source|side projects?|(?:ai|personal) projects?|link (?:to )?(?:your )?"
+                                 r"(?:projects|work|code)", re.I)),
     ("first_name", re.compile(r"first name|given name|^name \(first\)|^имя$", re.I)),
     ("last_name", re.compile(r"last name|surname|family name|^фамилия", re.I)),
     ("full_name", re.compile(r"^(?:full |legal )?name\b|^фио|^имя и фамилия", re.I)),
@@ -103,7 +110,24 @@ def _profile_value(kind: str, kb: KnowledgeBase) -> str | None:
         "linkedin": p.links.get("linkedin"), "github": p.links.get("github"),
         "website": p.links.get("site") or p.links.get("website"), "location": p.location,
         "country": (p.location or "").rsplit(",", 1)[-1].strip() or None,
+        "years_experience": _years(kb),
+        "work_location": p.location,
+        "projects_link": _projects_link(kb),
     }.get(kind)
+
+
+def _years(kb: KnowledgeBase) -> str | None:
+    """Whole years of work, from the roles' own dates (the truth gate counts them the same way)."""
+    from .truth import _experience_years
+
+    years = _experience_years(kb)
+    return str(int(years)) if years >= 1 else None
+
+
+def _projects_link(kb: KnowledgeBase) -> str | None:
+    gh = kb.profile.links.get("github")
+    projects = [f"{r.employer}: {r.link}" for r in kb.roles if r.kind == "project" and r.link]
+    return "; ".join([x for x in [gh, *projects] if x]) or None
 
 
 def _pick_option(options: list[str], wanted: str) -> str | None:
