@@ -92,10 +92,15 @@ class Worker:
     def scan(self, task: dict) -> dict:
         """Read a board's search pages in the logged-in browser and hand them to the VM, which parses
         them. A captcha or login page stops the scan (nothing is bypassed); the VM reports it."""
-        page = self.page_factory(task["platform"])
         pages: list[dict] = []
         try:
-            for url in task.get("urls", [])[:20]:
+            page = self.page_factory(task["platform"])
+        except Exception as e:  # the profile is in use, the browser is missing...: report, never lose it
+            log.exception("browser did not start")
+            page = None
+            pages.append({"url": "", "error": f"browser did not start: {type(e).__name__}: {str(e)[:150]}"})
+        try:
+            for url in (task.get("urls", [])[:20] if page else []):
                 try:
                     page.goto(url)
                     page.wait(2)
@@ -110,7 +115,8 @@ class Worker:
                 pages.append({"url": url, "html": m.group(0) if m else html[:2_000_000]})
                 self.sleep(3)           # one page at a time, at a person's pace
         finally:
-            page.close()
+            if page is not None:
+                page.close()
         payload = {"task_id": task["task_id"], "kind": "scan", "app_id": f"scan:{task['source']}",
                    "result": {"source": task["source"], "pages": pages}}
         r = self.core.client.post("/worker/result",

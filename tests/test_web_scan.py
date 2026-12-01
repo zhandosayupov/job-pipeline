@@ -134,6 +134,17 @@ def test_api_leases_scan_to_the_browser_worker_and_ingests_the_result(setup, app
     assert api.lease_once("laptop") is None
 
 
+def test_browser_that_cannot_start_is_reported_not_lost():
+    core = FakeCore()
+
+    def boom(platform):
+        raise RuntimeError("profile in use")
+
+    w = Worker(WorkerCfg(core_url="http://x", token="t"), {}, core, boom, sleep=lambda s: None)
+    w.handle({"task_id": 8, "type": WEB_SCAN, "source": "hh", "platform": "hh", "urls": ["u1"]})
+    assert "browser did not start" in core.client.sent["result"]["pages"][0]["error"]
+
+
 def test_scan_tasks_are_not_taken_by_the_vm_runner():
     from jobpipe.workers.handlers import HANDLERS
 
