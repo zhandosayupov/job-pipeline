@@ -113,6 +113,11 @@ def test_cv_layout_projects_awards_education_entries(kb):
     assert "August 2020 - June 2025" in tex and r"\item Coursework: Algorithms" in tex
     assert "Open to relocation: London, Dubai" in tex
     assert "BSc CS" in " ".join(kb.profile.education_lines())
+    from jobpipe.services.truth import TruthGate, _experience_years
+
+    before = _experience_years(kb.model_copy(update={"roles": [r for r in kb.roles if r.kind == "job"]}), "2026-12")
+    assert _experience_years(kb, "2026-12") == before            # projects are not experience
+    TruthGate(kb)                                                 # year-only dates load
 
 
 def test_pdf_pages_and_no_tectonic(tmp_path, kb, monkeypatch):
