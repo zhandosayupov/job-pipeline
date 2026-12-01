@@ -239,6 +239,10 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     if not r.ok:
         transition(conn, clock, "application", app_id, "apply_failed", expected="filling", actor="worker",
                    data={"error": (r.error or "")[:300], "captcha": r.captcha})
+        if (r.error or "").startswith("no form fields") and data.get("platform") == "generic":
+            _send(notifier, f"📝 Подай вручную: {title}\nНа странице нет формы заявки и ссылки «Apply» "
+                  f"(пост в канале, тред, письмо). CV и письмо готовы.\n{job['url']}", r.screenshot)
+            return None
         _send(notifier, ("🧩 Капча/проверка: " if r.captcha else "⚠️ Не удалось заполнить форму: ") + title
               + f"\n{r.error or ''}\n{job['url']}", r.screenshot)
         return None
@@ -247,7 +251,7 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     from . import questions
 
     new = questions.record(conn, clock, app_id, job["company"], data.get("form", {}).get("unanswered", []))
-    if new and len(questions.open_ids(conn)) == len(new):
+    if new and (len(questions.open_ids(conn)) == len(new) or questions.nudge_due(conn, clock)):
         # The queue was empty: one message with the first question. Otherwise the open queue message
         # already walks through them, and the dashboard shows how many wait.
         q_text, q_buttons = questions.next_card(conn, clock, cfg)

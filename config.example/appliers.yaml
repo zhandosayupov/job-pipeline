@@ -23,6 +23,8 @@ platforms:
     url_suffix: ""
     # The response is a popup opened from the vacancy page (data-qa attributes are hh's own test hooks).
     reveal_clicks: ["[data-qa=vacancy-response-link-top]"]
+    click_on_submit: true       # the click often IS the response: never during a fill
+    fields_optional: true       # most hh responses have no form at all
     submit: "[data-qa=vacancy-response-submit-popup]"
     confirm_selectors: ["[data-qa=vacancy-response-link-view-topic]", "[data-qa=vacancy-response-success-standard-notification]"]
     confirm_patterns: ["Резюме доставлено", "Отклик отправлен", "Вы откликнулись"]

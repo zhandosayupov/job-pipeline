@@ -75,6 +75,20 @@ def record(conn: sqlite3.Connection, clock: Clock, app_id: str, company: str | N
     return new
 
 
+NUDGE_FLAG, NUDGE_HOURS = "questions.nudged_at", 2
+
+
+def nudge_due(conn: sqlite3.Connection, clock: Clock) -> bool:
+    """New questions while others still wait: remind with the queue at most every 2 hours."""
+    from datetime import timedelta
+
+    last = control.get_flag(conn, NUDGE_FLAG) or ""
+    if last and last > iso(clock.now() - timedelta(hours=NUDGE_HOURS)):
+        return False
+    control.set_flag(conn, clock, NUDGE_FLAG, iso(clock.now()), actor="questions")
+    return True
+
+
 def open_ids(conn: sqlite3.Connection) -> list[int]:
     return [r[0] for r in conn.execute("SELECT id FROM questions WHERE state = 'open' ORDER BY created_at, id")]
 

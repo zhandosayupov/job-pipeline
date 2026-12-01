@@ -790,3 +790,49 @@ def test_generic_applier_skips_a_newsletter_box_and_follows_apply():
     appliers = load_appliers(REPO / "config.example" / "appliers.yaml").platforms
     Applier(appliers["generic"], page).open("https://weworkremotely.com/remote-jobs/acme")
     assert page.actions[-1] == ("goto", "https://jobs.lever.co/acme/9/apply")
+
+
+def test_hh_response_click_happens_only_at_submit():
+    from jobpipe.worker.appliers import Applier
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["hh"]
+    vacancy = '<h1>C++ dev</h1><a data-qa="vacancy-response-link-top">Откликнуться</a>'
+
+    class HH(FakePage):
+        def exists(self, selector):
+            return selector.strip("[]").replace("data-qa=", 'data-qa="') .rstrip() in self.page_html or \
+                ("vacancy-response-link-top" in selector and "vacancy-response-link-top" in self.page_html) or \
+                ("submit-popup" in selector and "submit-popup" in self.page_html)
+
+        def click(self, selector):
+            self.actions.append(("click", selector))
+            if "link-top" in selector:
+                self.page_html = '<div data-qa="vacancy-response-submit-popup">Откликнуться</div>'
+            elif "submit-popup" in selector:
+                self.page_html = "<p>Резюме доставлено</p>"
+
+    page = HH(vacancy)
+    a = Applier(cfg, page)
+    a.open("https://hh.kz/vacancy/1")
+    assert a.scan() == [] and not any(x[0] == "click" for x in page.actions)    # a fill never responds
+    assert a.submit() is True and [x[1] for x in page.actions if x[0] == "click"] == [
+        "[data-qa=vacancy-response-link-top]", "[data-qa=vacancy-response-submit-popup]"]
+
+
+def test_cookie_buttons_declined_never_accepted():
+    from jobpipe.worker.page import COOKIE_DECLINE
+
+    for ok in ("Reject all", "Decline", "Only necessary cookies", "Use necessary cookies only", "Отклонить все",
+               "Только необходимые"):
+        assert COOKIE_DECLINE.search(ok), ok
+    for no in ("Accept all", "Accept cookies", "Allow all", "Принять"):
+        assert not COOKIE_DECLINE.search(no), no
+
+
+def test_question_reminder_at_most_every_two_hours(app_cfg, clock):
+    from jobpipe.services import questions
+
+    conn = open_db(app_cfg.paths.db_path, clock)
+    assert questions.nudge_due(conn, clock) and not questions.nudge_due(conn, clock)
+    clock.advance(2 * 3600 + 1)
+    assert questions.nudge_due(conn, clock)

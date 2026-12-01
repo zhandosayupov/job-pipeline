@@ -21,6 +21,10 @@ import random
 from pathlib import Path
 from typing import Protocol
 
+COOKIE_DECLINE = __import__("re").compile(
+    r"^(?:reject(?: all)?(?: cookies)?|decline(?: all)?|deny(?: all)?|only (?:necessary|essential|required)"
+    r"(?: cookies)?|(?:use|accept) (?:only )?(?:necessary|essential|required) cookies(?: only)?|necessary only|"
+    r"отклонить(?: все)?|только (?:необходимые|обязательные))$", 2)    # 2 = re.IGNORECASE
 OFFSCREEN = (-32000, -32000)
 ONSCREEN = {"left": 80, "top": 60, "width": 1280, "height": 900}
 TYPE_MAX = 400        # longer texts (a cover letter) are pasted at once, as a person would paste them
@@ -132,6 +136,22 @@ class PlaywrightPage:
     def goto(self, url: str) -> None:
         self._page.goto(url, wait_until="domcontentloaded")
         self._pause(1.0, 3.0)                       # read the page before touching it
+        self.decline_cookies()
+
+    def decline_cookies(self) -> bool:
+        """A cookie banner over the form makes clicks time out. Choose the most private option it offers
+        (reject / necessary only) or close it; consent is never given on the owner's behalf."""
+        rx = COOKIE_DECLINE
+        for frame in [self._page, *[f for f in self._page.frames if f != self._page.main_frame]]:
+            try:
+                btn = frame.get_by_role("button", name=rx).first
+                if btn.count() and btn.is_visible():
+                    btn.click(timeout=3000)
+                    self._pause(0.3, 0.8)
+                    return True
+            except Exception:
+                continue
+        return False
 
     def html(self) -> str:
         return self._page.content()
