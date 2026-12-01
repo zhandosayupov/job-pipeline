@@ -61,7 +61,7 @@ TOPICS: list[tuple[str, re.Pattern]] = [
                                 r"зарплат|заработн|оклад|ожидани\w+ по (?:доходу|зарплате)", re.I)),
     ("visa", re.compile(r"visa|sponsor|work permit|authori[sz]ed to work|eligib\w+ to work|right to work|"
                         r"legally (?:able|permitted) to work|виз\w*|разрешени\w+ на работу", re.I)),
-    ("citizenship", re.compile(r"citizenship|nationality|гражданств", re.I)),
+    ("citizenship", re.compile(r"citizenship|nationality|passport|гражданств", re.I)),
     ("notice_period", re.compile(r"notice period|when can you start|start date|earliest start|availability|"
                                  r"когда (?:сможете|готовы) (?:выйти|приступить)", re.I)),
     ("start_date", re.compile(r"\bstart\b.*\bdate\b", re.I)),
@@ -175,7 +175,12 @@ _COUNTRIES = {
     "SG": re.compile(r"\bSingapore\b"), "AE": re.compile(r"\b(?:UAE|Dubai|United Arab Emirates)\b"),
     "KZ": re.compile(r"\bKazakhstan\b"),
 }
-_ONSITE = re.compile(r"on-?site|in[- ]person|in (?:the|our) office|in-office", re.I)
+_ONSITE = re.compile(r"on-?site|in[- ]person|in-office|in (?:the|our)(?: [\w.-]+){0,3} office|"
+                     r"\boffice\b.{0,40}\b(?:days?|week)\b|\b(?:days?|week)\b.{0,40}\boffice\b", re.I)
+_YN_START = re.compile(r"^(?:are|do|did|have|will|would|is|can)\b", re.I)
+_US_PERSON = re.compile(r"\bU\.?S\.? (?:person|citizen|national)|green card|permanent resident", re.I)
+_BASED_IN = re.compile(r"(?:currently )?(?:based|located|living|residing|reside|live) in (?:the )?"
+                       r"([A-Z][\w .,'-]{1,40}?)\s*\??$", re.I)
 _EXPERIENCE_YN = re.compile(r"^(?:have you|do you have|are you)\b.*\b"
                             r"(?:experience|expereince|worked|used|familiar|built)", re.I)
 
@@ -186,6 +191,14 @@ def _derived_yes(label: str, kb: KnowledgeBase, options: list[str]) -> str | Non
     or a skill). The absence of a technology is never turned into "No": that stays the owner's."""
     if options and not any(_YES.match(o.strip()) for o in options):
         return None
+    if _US_PERSON.search(label) and kb.profile.citizenship:
+        us = kb.profile.citizenship.strip().lower() in ("us", "usa", "united states", "american")
+        return "Yes" if us else "No"
+    m = _BASED_IN.search(label)
+    if m and _YN_START.search(label) and kb.profile.location:
+        place = m.group(1).strip(" ,.").lower()
+        here = kb.profile.location.lower()
+        return "Yes" if place and (place in here or any(w in place for w in here.replace(",", " ").split())) else "No"
     if _ONSITE.search(label):
         a = kb.answer_for("remote work")
         return "Yes" if a and re.search(r"on-?site", a.answer, re.I) else None
@@ -200,7 +213,7 @@ def _derived_yes(label: str, kb: KnowledgeBase, options: list[str]) -> str | Non
 
 def _work_auth_answer(label: str, policy: PolicyCfg, job_country: str | None, kb: KnowledgeBase) -> str | None:
     """Visa questions answered by rule; None when the job's country is unknown (never guess)."""
-    if re.search(r"citizenship|nationality|гражданств", label, re.I):
+    if re.search(r"citizenship|nationality|passport|гражданств", label, re.I) and not _YN_START.search(label):
         return kb.profile.citizenship
     need = needs_sponsorship(policy, job_country)
     if need is None:

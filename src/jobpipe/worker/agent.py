@@ -85,9 +85,16 @@ class Core:
         files = [("json", (None, json.dumps(payload), "application/json"))]
         if screenshot and screenshot.exists():
             files.append(("screenshot", ("shot.png", screenshot.read_bytes(), "image/png")))
-        r = self.client.post("/worker/result", files=files)
-        r.raise_for_status()
-        return r.json()
+        last: Exception | None = None
+        for attempt in range(12):            # ~3 minutes: a busy VM must not turn a sent form into «unknown»
+            try:
+                r = self.client.post("/worker/result", files=files)
+                r.raise_for_status()
+                return r.json()
+            except httpx.HTTPError as e:
+                last = e
+                time.sleep(min(5 * (attempt + 1), 20))
+        raise last  # type: ignore[misc]
 
 
 class Worker:

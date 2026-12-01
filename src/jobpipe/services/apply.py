@@ -90,6 +90,10 @@ def form_url(job) -> str:
     return url
 
 
+def policy_level(cfg: AppConfig) -> str:
+    return cfg.policy.autonomy.get("apply", "L1")
+
+
 def _app_data(conn, app_id) -> dict:
     return json.loads(conn.execute("SELECT data_json FROM applications WHERE id = ?", (app_id,)).fetchone()[0] or "{}")
 
@@ -256,6 +260,8 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     elif d.route is Route.ASK:
         transition(conn, clock, "application", app_id, "awaiting_approval", expected="filling", actor="apply",
                    data={"reasons": d.reasons})
+        if not cfg.policy.approval_cards and policy_level(cfg) == "L2" and not job["protected"]:
+            return d.route          # waits quietly: /questions answers refill it and it goes out alone
         _send(notifier, _approval_text(title, job["url"], data, d.reasons), r.screenshot,
               buttons=[[("🚀 Отправить", f"s:ok:{rowid}"), ("✋ Не отправлять", f"s:no:{rowid}")]])
     elif d.route is Route.DRY_RUN:
@@ -358,8 +364,32 @@ def owner_decision(conn: sqlite3.Connection, clock: Clock, queue: Queue, action:
     return "Неизвестное действие."
 
 
-def submit_lost(conn: sqlite3.Connection, clock: Clock, notifier: Notifier | None, app_id: str) -> None:
-    """A submit task came back from an expired lease: the outcome is unknown, never retried."""
+def retry_unknown(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig | None, app_id: str, why: str) -> bool:
+    """policy.interrupted_submits = retry: an unknown submit is filled and submitted once more."""
+    if cfg is None or cfg.policy.interrupted_submits != "retry":
+        return False
+    data = _app_data(conn, app_id)
+    if data.get("unknown_retries", 0) >= 1:
+        return False
+    data["unknown_retries"] = data.get("unknown_retries", 0) + 1
+    for k in ("form", "decision", "changed_refills"):
+        data.pop(k, None)
+    _save(conn, app_id, data)
+    control.SideEffects(conn, clock).resolve(side_effect_key(conn, app_id), "reset", actor="apply")
+    transition(conn, clock, "application", app_id, "apply_failed", expected="submit_unknown", actor="apply",
+               data={"retry": why})
+    job = _job(conn, app_id)
+    transition(conn, clock, "application", app_id, "filling", expected="apply_failed", actor="apply")
+    Queue(conn, clock, cfg.settings.queue).enqueue(
+        FILL, {"app_id": app_id, "platform": data.get("platform") or platform_of(job["url"], job["source"]),
+               "url": form_url(job)}, idempotency_key=f"fill:{app_id}:unknown-retry", max_attempts=2)
+    return True
+
+
+def submit_lost(conn: sqlite3.Connection, clock: Clock, notifier: Notifier | None, app_id: str,
+                cfg: AppConfig | None = None) -> None:
+    """A submit task came back from an expired lease: the outcome is unknown; retried once when the
+    owner chose so (policy.interrupted_submits), otherwise left to the owner."""
     key = side_effect_key(conn, app_id)
     se = control.SideEffects(conn, clock)
     if se.status(key) == "planned":            # never overwrite a known outcome (done/failed) (S4 review)
@@ -367,6 +397,8 @@ def submit_lost(conn: sqlite3.Connection, clock: Clock, notifier: Notifier | Non
     if conn.execute("SELECT state FROM applications WHERE id = ?", (app_id,)).fetchone()[0] == "submitting":
         transition(conn, clock, "application", app_id, "submit_unknown", expected="submitting", actor="apply",
                    data={"error": "worker lease expired during submit"})
+    if retry_unknown(conn, clock, cfg, app_id, "worker lease expired during submit"):
+        return
     job = _job(conn, app_id)
     if notifier is not None:
         notifier.send(f"❓ Воркер пропал во время отправки: {job['company']} — {job['title']}\n{job['url']}\n"
@@ -425,6 +457,8 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
     se.mark(key, "unknown")
     transition(conn, clock, "application", app_id, "submit_unknown", expected="submitting", actor="worker",
                data={"error": (r.error or "")[:300]})
+    if retry_unknown(conn, clock, cfg, app_id, "no confirmation after the click"):
+        return "retry"
     _send(notifier, f"❓ Нажал «отправить», но подтверждения не видно: {title}\n{job['url']}\n"
           f"Проверь на сайте и реши: jobpipe effects resolve {key} done|failed", r.screenshot)
     return "unknown"

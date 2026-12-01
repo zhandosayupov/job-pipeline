@@ -108,7 +108,7 @@ class WorkerAPI:
                                                          (t.id,)).fetchone()[0]:
                     # Its lease expired with no result: the click may have happened. Never hand it out
                     # again (no blind retry of a submit); the owner decides (S4 review).
-                    ap.submit_lost(conn, self.clock, self.notifier, t.payload["app_id"])
+                    ap.submit_lost(conn, self.clock, self.notifier, t.payload["app_id"], cfg=self.cfg)
                     q.complete(t.id)
                     continue
                 if t.type != "tg.draft":

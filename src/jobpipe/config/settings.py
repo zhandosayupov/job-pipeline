@@ -205,6 +205,12 @@ class PolicyCfg(_Model):
     visa_when_country_unknown: Literal["ask", "needs_sponsorship"] = "ask"
     # Another application to the same company and a similar role: "ask" (a card) or "allow".
     similar_roles: Literal["ask", "allow"] = "ask"
+    # A submit whose outcome is unknown (the worker vanished, no confirmation seen): "ask" the owner, or
+    # "retry" it once (fill and submit again; at worst a duplicate application).
+    interrupted_submits: Literal["ask", "retry"] = "ask"
+    # With apply at L2, an application that cannot go out alone (a required question without an answer)
+    # waits quietly for /questions instead of an «Отправить / Не отправлять» card.
+    approval_cards: bool = True
     # Messages (not applications) may be raised to L2 only after this many clean approvals.
     l2_min_clean_approvals: int = 20
     # S4: an application goes to the browser only after the owner approved its CV and letter (S3 card).
