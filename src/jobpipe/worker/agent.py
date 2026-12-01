@@ -71,6 +71,15 @@ class Core:
         dest.write_bytes(r.content)
         return dest
 
+    def code(self) -> str | None:
+        """The e-mailed code the owner sent in Telegram, if any (handed out once)."""
+        try:
+            r = self.client.get("/worker/code")
+            r.raise_for_status()
+            return r.json().get("code")
+        except httpx.HTTPError:
+            return None
+
     def result(self, task: dict, kind: str, result: dict, screenshot: Path | None) -> dict:
         payload = {"task_id": task["task_id"], "kind": kind, "app_id": task["app_id"], "result": result}
         files = [("json", (None, json.dumps(payload), "application/json"))]
@@ -241,6 +250,13 @@ class Worker:
                 waited += 10
                 if applier.confirmed():
                     return True
+                code = getattr(self.core, "code", lambda: None)()
+                if code:
+                    applier.enter_code(code)      # typed by the owner in Telegram, relayed here
+                    for _ in range(6):
+                        self.sleep(3)
+                        if applier.confirmed():
+                            return True
             return False
         finally:
             if hide:

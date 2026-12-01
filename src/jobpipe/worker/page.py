@@ -311,6 +311,18 @@ class PlaywrightPage:
                 missing.append(f.label)
         return missing
 
+    def code_boxes(self, code: str) -> None:
+        """Type an e-mailed code: Greenhouse shows one input per character after the «Security code» label."""
+        boxes = self._page.locator("input[maxlength='1']:visible")
+        if boxes.count() >= len(code):
+            for i, ch in enumerate(code):
+                boxes.nth(i).fill(ch)
+                self._page.wait_for_timeout(int(80 + 120 * self.rng.random()))
+            return
+        field = self._page.locator("input[name*='code' i]:visible, input[id*='code' i]:visible, "
+                                   "input[autocomplete='one-time-code']:visible").first
+        field.fill(code)
+
     def challenge_visible(self) -> bool:
         """A captcha a person has to solve is on the screen: a visible challenge frame (reCAPTCHA,
         hCaptcha, Turnstile) of real size. Invisible widgets and the reCAPTCHA badge do not count."""

@@ -237,6 +237,16 @@ class Applier:
         (Greenhouse). A bot check: the owner types it, the worker never reads the mailbox for it."""
         return bool(_CODE_PROMPT.search(self.page.html()))
 
+    def enter_code(self, code: str) -> None:
+        """Type the owner's code into the code boxes (one box per character, or one field) and submit."""
+        boxes = getattr(self.page, "code_boxes", None)
+        if boxes is None:
+            raise ApplyError("this page cannot take a code")
+        boxes(code)
+        self.page.wait(1)
+        if self.page.exists(self.cfg.submit):
+            self.page.click(self.cfg.submit)
+
     def confirmed(self, before_url: str | None = None) -> bool:
         html = self.page.html()
         seen_before = getattr(self, "_seen_before", set())
