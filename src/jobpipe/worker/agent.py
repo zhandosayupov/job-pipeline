@@ -217,8 +217,31 @@ class Worker:
                 # raised after the click (a post-click check): it may have gone out (S4 review)
                 return self.core.result(task, "submit", {"clicked": True, "confirmed": False, "error": str(e)}, shot)
             return self.core.result(task, "submit", {"clicked": False, "error": str(e)}, shot)
+        if not confirmed and applier.asks_for_code():
+            confirmed = self._wait_code(applier, task)      # the owner types the e-mailed code
         _safe_shot(page, shot)
-        return self.core.result(task, "submit", {"clicked": True, "confirmed": confirmed}, shot)
+        res = {"clicked": True, "confirmed": confirmed}
+        if not confirmed and applier.asks_for_code():
+            res["error"] = "e-mail verification code not entered: the application is NOT sent"
+        return self.core.result(task, "submit", res, shot)
+
+    def _wait_code(self, applier: Applier, task: dict) -> bool:
+        """Show the window, ask the owner to type the code from their e-mail, wait for the confirmation."""
+        self.core.heartbeat({"captcha": task["url"], "state": "waiting for the owner to type the e-mailed code"})
+        show, hide = getattr(applier.page, "show", None), getattr(applier.page, "hide", None)
+        if show:
+            show()
+        try:
+            waited = 0.0
+            while waited < self.cfg.captcha_wait_s:
+                self.sleep(10)
+                waited += 10
+                if applier.confirmed():
+                    return True
+            return False
+        finally:
+            if hide:
+                hide()
 
     def _wait_captcha(self, applier: Applier, task: dict) -> bool:
         """Ask the owner (via heartbeat info, surfaced by the VM) and wait; never solve it ourselves."""

@@ -55,6 +55,10 @@ def load_appliers(path: Path) -> AppliersCfg:
     return AppliersCfg(platforms={k: ApplierCfg(name=k, **v) for k, v in (data.get("platforms") or {}).items()})
 
 
+_CODE_PROMPT = re.compile(r"verification code (?:was|has been) sent|enter the \d+-character code|"
+                          r"security code|код подтверждения", re.I)
+
+
 class ApplyError(Exception):
     pass
 
@@ -197,6 +201,11 @@ class Applier:
         self.page.click(self.cfg.submit)
         self.page.wait(self.cfg.settle_s * 2)
         return self.confirmed()
+
+    def asks_for_code(self) -> bool:
+        """After the click the site wants a code from the owner's e-mail "to confirm you're a human"
+        (Greenhouse). A bot check: the owner types it, the worker never reads the mailbox for it."""
+        return bool(_CODE_PROMPT.search(self.page.html()))
 
     def confirmed(self) -> bool:
         html = self.page.html()
