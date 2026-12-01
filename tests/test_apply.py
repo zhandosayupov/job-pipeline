@@ -520,3 +520,15 @@ def test_human_pause_stays_in_range_and_leans_short():
     rng = random.Random(1)
     xs = [human_pause(rng, 0.4, 1.6) for _ in range(500)]
     assert min(xs) >= 0.4 and max(xs) <= 1.6 and sum(x < 1.0 for x in xs) > 300
+
+
+def test_worker_profiles_have_the_translate_bubble_off(tmp_path):
+    from jobpipe.worker.page import quiet_profile
+
+    prefs = tmp_path / "Default" / "Preferences"
+    quiet_profile(tmp_path)
+    assert json.loads(prefs.read_text(encoding="utf-8"))["translate"]["enabled"] is False
+    prefs.write_text(json.dumps({"translate": {"enabled": True}, "profile": {"name": "x"}}), encoding="utf-8")
+    quiet_profile(tmp_path)                                  # an existing profile keeps its other settings
+    data = json.loads(prefs.read_text(encoding="utf-8"))
+    assert data["translate"]["enabled"] is False and data["profile"]["name"] == "x"
