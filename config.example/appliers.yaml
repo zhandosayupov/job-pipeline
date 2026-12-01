@@ -26,3 +26,13 @@ platforms:
     submit: "[data-qa=vacancy-response-submit-popup]"
     confirm_selectors: ["[data-qa=vacancy-response-link-view-topic]", "[data-qa=vacancy-response-success-standard-notification]"]
     confirm_patterns: ["Резюме доставлено", "Отклик отправлен", "Вы откликнулись"]
+
+  # Every other site (job boards, careers pages, LinkedIn alerts): open the job page, follow its
+  # "Apply" link to the employer's form (up to 2 hops), fill what is there. Log in once to the sites
+  # you use in this profile: .venv\Scripts\jobpipe worker --login generic --login-url <site>
+  generic:
+    follow_apply_links: true
+    host_suffixes: {"jobs.lever.co": "/apply", "ashbyhq.com": "/application"}
+    submit: "button[type=submit], input[type=submit], button:has-text('Submit application'), button:has-text('Submit')"
+    confirm_patterns: ["Thank you for applying", "Thanks for applying", "application (has been )?(received|submitted)",
+                       "we have received your application", "Спасибо за отклик", "Отклик отправлен"]

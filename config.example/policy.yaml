@@ -16,6 +16,7 @@ daily_caps:          # applications per platform per day; the rest waits for tom
   greenhouse: 10
   lever: 10
   ashby: 10
+  generic: 10        # any other site, through its "Apply" link
 
 # Shortlisted jobs with a label score at least this, on a platform above, at a company that is not
 # protected: taken into work and their CV approved without your tap (current and future jobs).

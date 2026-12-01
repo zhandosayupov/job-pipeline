@@ -165,7 +165,7 @@ class PolicyCfg(_Model):
     })
     # Applications per platform per day; reaching it defers the rest to tomorrow.
     daily_caps: dict[str, int] = Field(default_factory=lambda: {"hh": 20, "greenhouse": 10, "lever": 10,
-                                                                 "ashby": 10})
+                                                                 "ashby": 10, "generic": 10})
     # Messages touching these never go out without Approve, whatever the configured level.
     sensitive_topics: list[str] = Field(default_factory=lambda: [
         "compensation", "start_date", "notice_period", "visa", "citizenship", "reason_for_leaving",
@@ -196,7 +196,7 @@ class PolicyCfg(_Model):
     # S4: an application goes to the browser only after the owner approved its CV and letter (S3 card).
     require_cv_approval: bool = True
     # Platforms jobpipe may apply on; others get a "apply manually" note with the link.
-    apply_platforms: list[str] = Field(default_factory=lambda: ["greenhouse", "lever", "ashby", "hh"])
+    apply_platforms: list[str] = Field(default_factory=lambda: ["greenhouse", "lever", "ashby", "hh", "generic"])
 
 
 # --- llm.yaml ------------------------------------------------------------------------

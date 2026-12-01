@@ -113,9 +113,9 @@ def test_auto_approve_threshold(app_cfg, clock):
     conn.execute("UPDATE jobs SET source = 'wwr', kind = 'aggregator' WHERE id = 'manual'")
     assert cards.auto_approve(conn, clock, app_cfg) == (0, 0)                 # off by default
     app_cfg.policy.auto_approve_min_score = 75
-    assert cards.auto_approve(conn, clock, app_cfg) == (2, 0)
+    assert cards.auto_approve(conn, clock, app_cfg) == (3, 0)
     made = {r[0] for r in conn.execute("SELECT job_id FROM applications")}
-    assert made == {"hi", "edge"}                     # not below 75, not protected, not a manual platform
+    assert made == {"hi", "edge", "manual"}           # not below 75, not protected; any site (generic applier)
     assert json.loads(conn.execute("SELECT data_json FROM applications WHERE job_id='hi'").fetchone()[0])[
         "auto_approved"]
     assert all(json.loads(r[0])["approved_cv"] for r in conn.execute("SELECT data_json FROM applications"))
