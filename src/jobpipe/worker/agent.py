@@ -3,7 +3,7 @@ real browser, one at a time. It decides nothing: answers come from the VM, submi
 `apply.submit` task, and the pause flag is checked again right before the click.
 
 Started by Windows Task Scheduler at logon (ops/worker/install-worker.ps1): hidden, restarted on
-failure, BELOW_NORMAL priority, on AC power. The browser is headless (no window, no cursor) and runs
+failure, BELOW_NORMAL priority, also on battery. The browser is headless (no window, no cursor) and runs
 one task at a time, so it works alongside the owner; `min_idle_s` > 0 makes it wait for idle instead.
 """
 from __future__ import annotations
@@ -37,7 +37,7 @@ class WorkerCfg:
     profiles_dir: Path = field(default_factory=lambda: Path.home() / ".jobpipe-worker" / "profiles")
     headless: bool = True
     min_idle_s: float = 0               # > 0: wait until the owner is away this long (headless: not needed)
-    require_ac: bool = True
+    require_ac: bool = False            # True (--ac-only): never on battery
     captcha_wait_s: float = 420         # must stay well below the 600 s lease (queue.lease_seconds)
 
 
