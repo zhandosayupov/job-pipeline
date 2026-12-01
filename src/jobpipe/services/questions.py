@@ -47,8 +47,8 @@ def record(conn: sqlite3.Connection, clock: Clock, app_id: str, company: str | N
     """Store the required unanswered questions of one application. Returns ids of new questions."""
     new = []
     for f in unanswered:
-        if not f.get("required"):
-            continue
+        if not f.get("required") or f.get("kind") == "file":
+            continue                     # files are the CV/letter, never a question for the owner
         from .forms import topic_of
 
         if topic_of(f["label"]) in NOT_ASKED_TOPICS:

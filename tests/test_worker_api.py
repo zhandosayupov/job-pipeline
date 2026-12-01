@@ -30,8 +30,9 @@ def setup(app_cfg, clock, tmp_path):
                                                          "country": "KZ"})
     cv = tmp_path / "cv.tex"
     cv.write_text("TEX", encoding="utf-8")
+    (tmp_path / "cv.pdf").write_bytes(b"%PDF-1.4 fake")
     create_entity(conn, clock, "application", "app:gh:a:1", columns={"job_id": "gh:a:1", "idempotency_key": "k1"},
-                  data={"approved_cv": True, "artifacts": {"tex": str(cv)}})
+                  data={"approved_cv": True, "artifacts": {"tex": str(cv), "pdf": str(tmp_path / "cv.pdf")}})
     transition(conn, clock, "application", "app:gh:a:1", "tailoring")
     transition(conn, clock, "application", "app:gh:a:1", "ready")
     notifier = RecordingNotifier()
