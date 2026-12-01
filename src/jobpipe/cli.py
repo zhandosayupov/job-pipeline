@@ -551,7 +551,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-seconds", type=float, default=None)
     run.add_argument("--types", help="comma-separated task types to take")
     run.add_argument("--sources", help="collect: comma-separated source names (also runs disabled ones)")
-    run.add_argument("--limit", type=int, help="label: at most this many jobs")
+    run.add_argument("--limit", type=int, help="label/tailor/apply: at most this many items")
     run.add_argument("--dry-run", action="store_true",
                      help="retention/collect: work on a copy, change nothing; digest: print instead of sending")
     run.set_defaults(fn=cmd_run)

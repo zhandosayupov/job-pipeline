@@ -41,6 +41,12 @@ TASK_TYPES = [ap.FILL, ap.SUBMIT, WEB_SCAN]
 WORKER_TYPES = {ap.FILL, ap.SUBMIT, WEB_SCAN, "tg.draft"}
 
 
+
+def _safe_name(value: str) -> str:
+    """One path component from a worker-supplied id: no separators, no '.' or '..'."""
+    name = re.sub(r"[^\w.-]+", "_", value).lstrip(".")
+    return name or "_"
+
 class WorkerAPI:
     def __init__(self, cfg: AppConfig, clock: Clock | None = None, notifier=None, kb_loader=None):
         self.cfg = cfg
@@ -254,7 +260,7 @@ class WorkerAPI:
         return {"outcome": outcome}
 
     def screenshot_dir(self, app_id: str) -> Path:
-        d = Path(self.cfg.paths.data_dir) / "artifacts" / re.sub(r"[^\w.-]+", "_", app_id)
+        d = Path(self.cfg.paths.data_dir) / "artifacts" / _safe_name(app_id)
         d.mkdir(parents=True, exist_ok=True)
         return d
 
@@ -302,7 +308,7 @@ class WorkerAPI:
                     payload = json.loads(await part.text())
                 elif part.name == "screenshot" and payload is not None:
                     d = self.screenshot_dir(payload["app_id"])
-                    shot = d / f"{payload['kind']}-{int(time.time())}.png"
+                    shot = d / f"{_safe_name(str(payload.get('kind')))}-{int(time.time())}.png"
                     shot.write_bytes(await part.read())
             if payload is None:
                 raise web.HTTPBadRequest(text="json part required first")
