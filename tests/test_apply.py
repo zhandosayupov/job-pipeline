@@ -627,3 +627,17 @@ def test_similar_roles_can_be_allowed():
                    truth_ok=True, unanswered_questions=0, similar_role_warning=True, applied_today=0)
     assert decide_apply(PolicyCfg(), f).route is Route.ASK
     assert decide_apply(PolicyCfg(similar_roles="allow"), f).route is Route.SUBMIT
+
+
+def test_emailed_code_after_the_click_waits_for_the_owner(env, app_cfg, clock):
+    """Greenhouse asks for a code from the owner's e-mail after Submit: the window is shown and the
+    worker waits; if the owner does not type it, the application is reported as NOT sent."""
+    conn, q, _api, notifier, _ = env
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, FakePage(FORM))
+    code_page = "<p>A verification code was sent to you. Enter the 8-character code</p>"
+    page = FakePage(FORM, confirm_html=code_page)
+    out = run_next(env, page)
+    assert any(a[0] == "click" for a in page.actions)
+    assert out["outcome"] != "applied" and "Нужен код из письма" in " ".join(notifier.messages)

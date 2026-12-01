@@ -64,10 +64,15 @@ class WorkerAPI:
         captcha_url = info.get("captcha")
         if captcha_url and captcha_url not in self._captcha_alerted and self.notifier is not None:
             self._captcha_alerted.add(captcha_url)
-            self.notifier.send(f"🧩 Воркер упёрся в капчу/проверку: {captcha_url}\n"
-                               "Окно Edge само появится на экране ноута: реши проверку там — задача продолжится сама "
-                               "(ждёт до 10 минут). "
-                               "Обходить капчу jobpipe не будет.")
+            if "e-mailed code" in str(info.get("state", "")):
+                self.notifier.send(f"✉️ Нужен код из письма, чтобы отправить заявку: {captcha_url}\n"
+                                   "Сайт прислал на твою почту код подтверждения. Окно Edge уже на экране ноута — "
+                                   "введи код там, отправка засчитается сама (ждёт до 5 минут). Сам код jobpipe "
+                                   "из почты не берёт: это проверка «вы человек».")
+            else:
+                self.notifier.send(f"🧩 Воркер упёрся в капчу/проверку: {captcha_url}\n"
+                                   "Окно Edge само появится на экране ноута: реши проверку там — задача продолжится "
+                                   "сама (ждёт до 5 минут). Обходить капчу jobpipe не будет.")
         with self._conn() as conn:
             conn.execute("INSERT INTO workers(id, last_seen, info_json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE "
                          "SET last_seen = excluded.last_seen, info_json = excluded.info_json",
