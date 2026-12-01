@@ -696,3 +696,43 @@ def test_code_sent_in_telegram_is_relayed_typed_and_submitted(env, app_cfg, cloc
 
     w = Worker(WorkerCfg(core_url="http://x", token="t"), {}, Core(), lambda p: page, sleep=lambda s: None)
     assert w._wait_code(Applier(cfg, page), {"url": "https://x/job"}) and typed == ["56529053"]
+
+
+def test_more_answers_from_the_profile():
+    from jobpipe.services.forms import FormField as F
+
+    yn = ["Yes", "No"]
+    fields = [F(key="#us", label="Are you a US person?", kind="buttons", required=True, options=yn),
+              F(key="#pp", label="Passport Country", kind="text", required=True),
+              F(key="#sf", label="Are you willing to work four days per week in our San Francisco office?",
+                kind="buttons", required=True, options=yn),
+              F(key="#bay", label="Are you currently based in the Bay Area?", kind="buttons", required=True,
+                options=yn)]
+    got = {a.key: a.value for a in resolve(fields, KB, PolicyCfg(), job_country=None).answers}
+    assert got["#us"] == "No" and got["#pp"] == KB.profile.citizenship and got["#bay"] == "No"
+    assert got.get("#sf") in ("Yes", None)          # Yes when the KB's remote answer accepts on-site
+
+
+def test_interrupted_submit_is_retried_once_when_the_owner_chose_so(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    app_cfg.policy.interrupted_submits = "retry"
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, FakePage(FORM))
+    assert state(conn) == "submitting"
+    ap.submit_lost(conn, clock, notifier, "app:gh:acme:1", cfg=app_cfg)
+    assert state(conn) == "filling" and control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") is None
+    conn.execute("UPDATE applications SET state = 'submitting' WHERE id = 'app:gh:acme:1'")
+    ap.submit_lost(conn, clock, notifier, "app:gh:acme:1", cfg=app_cfg)     # only once
+    assert state(conn) == "submit_unknown"
+
+
+def test_no_approval_card_on_autopilot_when_disabled(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    app_cfg.policy.approval_cards = False
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    before = len(notifier.messages)
+    assert run_next(env, FakePage(FORM.replace("</form>", SALARY_FIELD + "</form>")))["outcome"] == "ask"
+    assert state(conn) == "awaiting_approval"
+    assert not any("Отправить" in str(b) for b in notifier.buttons[before:])

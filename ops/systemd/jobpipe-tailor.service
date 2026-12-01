@@ -3,6 +3,10 @@ Description=jobpipe: tailor CV and cover letter for application drafts, send app
 After=network-online.target
 
 [Service]
+# Background work: never starve the bot and the worker API on the 1 GB VM.
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=10
 Type=oneshot
 User=jobpipe
 Group=jobpipe
