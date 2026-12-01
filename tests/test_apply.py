@@ -12,6 +12,7 @@ import pytest
 from jobpipe.adapters.notifier.telegram import RecordingNotifier
 from jobpipe.adapters.storage.db import open_db
 from jobpipe.api.worker import WorkerAPI
+from jobpipe.clock import iso
 from jobpipe.config.settings import PolicyCfg
 from jobpipe.services import apply as ap
 from jobpipe.services import control
@@ -299,7 +300,15 @@ def test_captcha_waits_then_fails_without_bypass(env, app_cfg, clock):
     conn, q, _api, notifier, _ = env
     ap.schedule(conn, clock, app_cfg, q, notifier)
     page = FakePage(FORM, captcha=True)
-    assert run_next(env, page)["outcome"] == "failed"
+    for _ in range(ap.CAPTCHA_RETRIES):              # not solved in time: on to other sites, retried later
+        run_next(env, page)
+        assert state(conn) == "ready"
+        data = json.loads(conn.execute("SELECT data_json FROM applications").fetchone()[0])
+        assert data["deferred_until"] > iso(clock.now())
+        assert ap.schedule(conn, clock, app_cfg, q, notifier) == []          # waits its 30 minutes
+        clock.advance(31 * 60)
+        assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
+    assert run_next(env, page)["outcome"] == "failed"   # after 3 tries: given up, the owner is told
     assert state(conn) == "apply_failed"
     assert any("капчу" in m for m in notifier.messages) and any("Капча" in m for m in notifier.messages)
     assert not any(a[0] in ("fill", "click") for a in page.actions)

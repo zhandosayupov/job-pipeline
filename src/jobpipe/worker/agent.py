@@ -40,7 +40,7 @@ class WorkerCfg:
     mode: str = "offscreen"              # see worker/page.py: offscreen | visible | headless
     min_idle_s: float = 0               # > 0: wait until the owner is away this long (off-screen: not needed)
     require_ac: bool = False            # True (--ac-only): never on battery
-    captcha_wait_s: float = 420         # must stay well below the 600 s lease (queue.lease_seconds)
+    captcha_wait_s: float = 300         # then on to other sites; the VM retries this one in 30 min
 
 
 class Core:
