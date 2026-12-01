@@ -233,6 +233,11 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
         return None
     d = decide_apply(cfg.policy, facts_for(conn, clock, cfg, app_id))
     data = _app_data(conn, app_id)
+    from . import questions
+
+    for qid in questions.record(conn, clock, app_id, job["company"], data.get("form", {}).get("unanswered", [])):
+        q_text, q_buttons = questions.card(conn, qid, job["company"])
+        notifier.send(q_text, buttons=q_buttons)          # asked once, however many forms ask it
     data["decision"] = {"route": d.route.value, "reasons": d.reasons}
     _save(conn, app_id, data)
     rowid = conn.execute("SELECT rowid FROM applications WHERE id = ?", (app_id,)).fetchone()[0]

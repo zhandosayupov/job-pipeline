@@ -136,10 +136,14 @@ class KnowledgeBase(_M):
         return list(self.facts)
 
     def answer_for(self, question: str, lang: str = "en") -> Answer | None:
+        """The answer whose matching pattern is the most specific (longest): an owner's answer to
+        this exact question beats a broad pattern like 'relocat'."""
+        best, best_len = None, -1
         for a in self.answers:
-            if any(re.search(p, question, re.I) for p in a.question_patterns):
-                return a
-        return None
+            for p in a.question_patterns:
+                if len(p) > best_len and re.search(p, " ".join(question.split()), re.I):
+                    best, best_len = a, len(p)
+        return best
 
     def pii_values(self) -> dict[str, list[str]]:
         """Values to pseudonymize before personal LLM calls (ADR 0008)."""
