@@ -117,3 +117,12 @@ def test_paused_lease_returns_nothing_and_captcha_is_alerted_once(app_cfg, clock
 def test_web_app_accepts_big_screenshots(app_cfg, clock):
     app = build_web_app(BotService(app_cfg, clock), None)
     assert isinstance(app, web.Application) and app._client_max_size >= 10 * 1024 * 1024
+
+
+def test_safe_name_keeps_paths_inside_artifacts():
+    from jobpipe.api.worker import _safe_name
+
+    assert _safe_name("..") == "_"
+    assert _safe_name("../../etc/passwd") == "_.._etc_passwd"
+    assert "/" not in _safe_name("a/b") and "\\" not in _safe_name("a\b")
+    assert _safe_name("app-123") == "app-123"

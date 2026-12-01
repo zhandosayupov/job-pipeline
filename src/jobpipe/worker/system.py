@@ -1,5 +1,5 @@
-"""Being a good guest on the owner's laptop (ADR 0006): low priority, apply only on AC power and when
-the owner has been away from the keyboard for a while. Windows APIs via ctypes; no-ops elsewhere."""
+"""Being a good guest on the owner's laptop (ADR 0006): low priority, and optional gates (`--ac-only`,
+`--min-idle N`) to work only on AC power or while the owner is away. Windows APIs via ctypes; no-ops elsewhere."""
 from __future__ import annotations
 
 import contextlib

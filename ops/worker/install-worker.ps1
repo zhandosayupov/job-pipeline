@@ -1,8 +1,10 @@
 # Registers the jobpipe laptop processes to start at logon and every 5 minutes (one instance each,
 # hidden, low priority). Run in PowerShell from the repository folder on the laptop:
 #   powershell -ExecutionPolicy Bypass -File ops\worker\install-worker.ps1 [-Tunnel jobpipe] [-Userbot]
-# Before: uv sync --group worker ; .venv\Scripts\python -m playwright install chromium
-#         create %USERPROFILE%\.jobpipe-worker\worker.env with JOBPIPE_CORE_URL and WORKER_TOKEN
+# Before: uv sync --group worker
+#         create %USERPROFILE%\.jobpipe-worker\worker.env with JOBPIPE_CORE_URL, WORKER_TOKEN and
+#         JOBPIPE_BROWSER_CHANNEL=msedge (the installed Edge; without it run
+#         .venv\Scripts\python -m playwright install chromium)
 #         (the same token as WORKER_TOKEN in /etc/jobpipe/secrets.env on the VM)
 #         log in once per platform: .venv\Scripts\jobpipe worker --login hh --login-url https://hh.kz/account/login
 #
