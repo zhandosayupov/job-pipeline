@@ -22,6 +22,7 @@ import json
 import re
 import time
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from aiohttp import web
@@ -37,9 +38,25 @@ from ..services.queue import Queue
 
 CODE_PENDING, CODE_VALUE = "code.pending", "code.value"   # an e-mailed code the owner sends in Telegram
 CODE_OFFERED, CODE_CHECKED = "code.offered", "code.checked_at"   # found in the mailbox, shown to the owner
+CODE_SINCE = "code.since"                                 # the submit click: only mail newer than this counts
+CODE_SKEW_S = 30                                          # laptop clock vs. the mail server's
+# Subjects the security-code mail arrives with (Greenhouse sends "Security code"); the body regex and
+# the timestamp decide, so a wider net here only costs an extra IMAP search.
+CODE_SUBJECTS = ["Security code", "verification code", "код подтверждения"]
 TASK_TYPES = [ap.FILL, ap.SUBMIT, WEB_SCAN]
 WORKER_TYPES = {ap.FILL, ap.SUBMIT, WEB_SCAN, "tg.draft"}
 
+
+
+def _moment(value) -> datetime | None:
+    """An ISO timestamp as an aware datetime, whatever its shape ("...Z", "...+00:00", with or without
+    fractions): the laptop, the VM and the mail's Date header each write it their own way, and as
+    strings those do not order correctly. None when it is not a timestamp."""
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
 def _safe_name(value: str) -> str:
@@ -53,7 +70,7 @@ class WorkerAPI:
         self.clock = clock or SystemClock()
         self.notifier = notifier
         self.kb_loader = kb_loader
-        self._captcha_alerted: set[str] = set()
+        self._captcha_alerted: set[tuple[str, str]] = set()
 
     def _conn(self):
         return closing(connect(self.cfg.paths.db_path))
@@ -70,19 +87,28 @@ class WorkerAPI:
 
     def heartbeat(self, worker: str, info: dict) -> dict:
         captcha_url = info.get("captcha")
-        if captcha_url and captcha_url not in self._captcha_alerted and self.notifier is not None:
-            self._captcha_alerted.add(captcha_url)
-            if "e-mailed code" in str(info.get("state", "")):
+        for_code = "e-mailed code" in str(info.get("state", ""))
+        # Once per URL and kind: a captcha met while filling must not silence the code prompt of the
+        # same job's submit.
+        alert_key = (captcha_url, "code" if for_code else "captcha")
+        if captcha_url and alert_key not in self._captcha_alerted and self.notifier is not None:
+            self._captcha_alerted.add(alert_key)
+            if for_code:
+                # Only a code mailed after the submit click belongs to this application. The click time
+                # comes from the laptop's clock, the mail's from the mail server: allow 30 s of skew.
+                since = (_moment(info.get("code_since")) or self.clock.now()) - timedelta(seconds=CODE_SKEW_S)
                 with self._conn() as conn:
                     control.set_flag(conn, self.clock, CODE_PENDING, captcha_url, actor="worker")
                     control.set_flag(conn, self.clock, CODE_VALUE, "", actor="worker")
+                    control.set_flag(conn, self.clock, CODE_SINCE, iso(since), actor="worker")
                 self.notifier.send(f"✉️ Нужен код из письма, чтобы отправить заявку: {captcha_url}\n"
-                                   "Ищу письмо с кодом в почте — пришлю код с кнопкой «✅ Ввести». Можно и прислать "
-                                   "код сюда сообщением или ввести в окне Edge на ноуте. Ждёт до 5 минут.")
+                                   "Ищу письмо с кодом в почте и введу его сам. Если код не придёт или не "
+                                   "подойдёт — пришли его сюда сообщением. Ждёт до 5 минут.")
             else:
                 self.notifier.send(f"🧩 Воркер упёрся в капчу/проверку: {captcha_url}\n"
-                                   "Окно Edge само появится на экране ноута: реши проверку там — задача продолжится "
-                                   "сама (ждёт до 5 минут). Обходить капчу jobpipe не будет.")
+                                   "Сначала пробует локальный решатель (ADR 0031). Не получилось — окно Edge "
+                                   "само появится на экране ноута: реши проверку там, задача продолжится сама "
+                                   "(ждёт до 5 минут).")
         with self._conn() as conn:
             conn.execute("INSERT INTO workers(id, last_seen, info_json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE "
                          "SET last_seen = excluded.last_seen, info_json = excluded.info_json",
@@ -90,53 +116,59 @@ class WorkerAPI:
             return {"paused": control.is_paused(conn)}
 
     def take_code(self) -> str | None:
-        """The code for the pending prompt, once the owner sent it or pressed «Ввести»."""
+        """The code for the pending prompt: found in the mailbox, or sent by the owner earlier.
+        A code that was already handed out is never offered twice (it did not work, or it did)."""
         with self._conn() as conn:
             value = control.get_flag(conn, CODE_VALUE) or ""
             if not value:
                 self._offer_code(conn)
+                value = control.get_flag(conn, CODE_VALUE) or ""
+            if not value:
                 return None
             control.set_flag(conn, self.clock, CODE_VALUE, "", actor="worker")
             control.set_flag(conn, self.clock, CODE_PENDING, "", actor="worker")
             return value
 
     def _offer_code(self, conn) -> None:
-        """While a code prompt is pending: find the security-code mail (every 15 s at most) and show the
-        code to the owner with «✅ Ввести / ❌ Не вводить». Nothing is typed without the owner's tap."""
-        from datetime import timedelta
-
-        if not control.get_flag(conn, CODE_PENDING) or control.get_flag(conn, CODE_OFFERED):
+        """While a code prompt is pending: find the security-code mail (every 15 s at most) and hand it
+        to the worker, which types it. The owner is told what was entered and can still send another."""
+        if not control.get_flag(conn, CODE_PENDING) or control.get_flag(conn, CODE_VALUE):
             return
+        if control.get_flag(conn, CODE_OFFERED):
+            return                  # that code went out once; a different one must come from the owner
         now = self.clock.now()
         checked = control.get_flag(conn, CODE_CHECKED) or ""
         if checked and checked > iso(now - timedelta(seconds=15)):
             return
         control.set_flag(conn, self.clock, CODE_CHECKED, iso(now), actor="worker")
-        found = self.code_from_mail(since=now - timedelta(minutes=15))
+        since = _moment(control.get_flag(conn, CODE_SINCE)) or now - timedelta(minutes=15)
+        found = self.code_from_mail(since=since)
         if not found or self.notifier is None:
             return
         code, subject, _ts = found
+        control.set_flag(conn, self.clock, CODE_VALUE, code, actor="worker")
         control.set_flag(conn, self.clock, CODE_OFFERED, code, actor="worker")
-        self.notifier.send(f"✉️ {subject}\nКод: {code}\n\nВвести его в форму и отправить заявку?",
-                           buttons=[[("✅ Ввести", "c:ok:0"), ("❌ Не вводить", "c:no:0")]])
+        self.notifier.send(f"✉️ {subject}\nКод {code} найден в почте и вводится в форму; результат придёт "
+                           "отдельным сообщением. Если код не подошёл — пришли верный сюда сообщением.")
 
-    def code_from_mail(self, since) -> tuple[str, str, str] | None:
+    def code_from_mail(self, since: datetime) -> tuple[str, str, str] | None:
+        """The code of the newest security-code mail that arrived at or after `since`."""
         from ..adapters.inbox.mail import security_code
-        from ..cli import _mailbox_factory
+        from ..services.inbox import mailbox_factory
 
         kb = self.kb_loader() if self.kb_loader else None
-        factory = _mailbox_factory(self.cfg, kb)
+        factory = mailbox_factory(self.cfg, kb)
         if factory is None:
             return None
         try:
             with factory() as mb:
-                raws = mb.recent_by_subject("Security code", since=since.date())
+                raws = mb.recent_by_subject(CODE_SUBJECTS, since=since.date())
         except Exception:
             return None
-        cutoff = iso(since)
-        for raw in raws:
+        for raw in raws:                    # newest first
             found = security_code(raw)
-            if found and found[2] >= cutoff:
+            mailed = _moment(found[2]) if found else None
+            if found and mailed is not None and mailed >= since:
                 return found
         return None
 

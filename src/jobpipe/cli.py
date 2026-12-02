@@ -17,6 +17,8 @@ from .config.settings import REPO_ROOT, AppConfig, load_config
 from .logging_setup import setup_logging
 from .ports.notifier import Notifier
 from .services import control
+from .services.inbox import mailbox_factory as _mailbox_factory
+from .services.llm_router import router_factory as _router_factory
 from .services.queue import Queue
 
 log = logging.getLogger("jobpipe")
@@ -30,22 +32,6 @@ def _notifier(cfg: AppConfig) -> Notifier:
     return LogNotifier()
 
 
-def _router_factory(cfg: AppConfig, conn, kb=None):
-    """Router factory; with a KB, its personal values are pseudonymized in every personal request."""
-    def make():
-        from .adapters.llm.openai_compat import OpenAICompatTransport
-        from .services.llm_router import Router
-        from .services.prompts import PromptStore
-
-        llm = cfg.llm
-        if kb is not None:
-            llm = llm.model_copy(update={"pii_values": {**llm.pii_values, **kb.pii_values()}})
-        return Router(conn, SystemClock(), llm, cfg.secrets, OpenAICompatTransport(),
-                      PromptStore(cfg.paths.prompts_dir))
-
-    return make
-
-
 def _kb(cfg: AppConfig):
     """The knowledge base, or None (with a log line) when it is missing or invalid."""
     from .services import kb as kbmod
@@ -55,17 +41,6 @@ def _kb(cfg: AppConfig):
     except Exception as e:
         log.warning("knowledge base not loaded", extra={"data": {"error": f"{type(e).__name__}: {str(e)[:200]}"}})
         return None
-
-
-def _mailbox_factory(cfg: AppConfig, kb):
-    """GmailImap factory, or None when the mailbox is not configured (no app password)."""
-    from .adapters.inbox.gmail_imap import GmailImap
-
-    password = cfg.secrets.get("GMAIL_APP_PASSWORD")
-    user = cfg.settings.inbox.gmail_user or (kb.profile.email if kb else None)
-    if not password or not user:
-        return None
-    return lambda: GmailImap(user, password.replace(" ", ""), cfg.settings.inbox.imap_host)
 
 
 # --- commands ------------------------------------------------------------------------
@@ -298,7 +273,11 @@ def cmd_worker(cfg: AppConfig, args) -> int:
         print(f"set JOBPIPE_CORE_URL and WORKER_TOKEN in {wdir / 'worker.env'}", file=sys.stderr)
         return 1
     wcfg = WorkerCfg(core_url=core_url, token=token, worker_id=args.id, profiles_dir=wdir / "profiles",
-                     mode=args.browser, min_idle_s=args.min_idle, require_ac=args.ac_only)
+                     mode=args.browser, min_idle_s=args.min_idle, require_ac=args.ac_only,
+                     solver=(env.get("JOBPIPE_SOLVER") or args.solver).strip().lower())
+    if wcfg.solver not in ("challenger", "none"):
+        print("JOBPIPE_SOLVER in worker.env must be challenger or none", file=sys.stderr)
+        return 1
     appliers = load_appliers(wdir / "appliers.yaml" if (wdir / "appliers.yaml").exists()
                              else REPO_ROOT / "config.example" / "appliers.yaml").platforms
     worker = Worker(wcfg, appliers, Core(wcfg),
@@ -565,6 +544,8 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--min-idle", type=float, default=0,
                     help="wait this many seconds without keyboard/mouse input (0: work alongside the owner)")
     wk.add_argument("--ac-only", action="store_true", help="work only on AC power (default: also on battery)")
+    wk.add_argument("--solver", choices=["challenger", "none"], default="challenger",
+                    help="captcha: try the free local solver first (default) or never")
     wk.add_argument("--login", metavar="PLATFORM", help="open a visible browser to log in once (e.g. hh)")
     wk.add_argument("--login-url", help="page to open for --login, e.g. https://hh.kz/account/login")
     wk.set_defaults(fn=cmd_worker)

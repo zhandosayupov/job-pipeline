@@ -6,6 +6,7 @@
 #         JOBPIPE_BROWSER_CHANNEL=msedge (the installed Edge; without it run
 #         .venv\Scripts\python -m playwright install chromium)
 #         (the same token as WORKER_TOKEN in /etc/jobpipe/secrets.env on the VM)
+#         optional: JOBPIPE_SOLVER=none to never try the captcha solver (ADR 0031)
 #         log in once per platform: .venv\Scripts\jobpipe worker --login hh --login-url https://hh.kz/account/login
 #
 # Processes, with names you can tell apart in Task Manager:

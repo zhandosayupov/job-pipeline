@@ -172,3 +172,12 @@ def test_login_failure_is_reported_without_the_password():
     with pytest.raises(ImapError) as e, GmailImap("u", "secret-app-pw", factory=lambda host: fake):
         pass
     assert "secret-app-pw" not in str(e.value) and "login failed" in str(e.value)
+
+
+def test_recent_by_subject_searches_each_phrase_newest_first():
+    fake = FakeIMAP({1: b"old", 2: b"new", 3: b"newest"})
+    with GmailImap("u", "p", factory=lambda host: fake) as mb:
+        assert mb.recent_by_subject(["b", "a", "a"], date(2026, 11, 26)) == [b"newest", b"new"]   # not uid 1
+    searches = [c for c in fake.calls if c[0] == "search"]
+    assert [c[-1] for c in searches] == ['SINCE 26-Nov-2026 SUBJECT "b"', 'SINCE 26-Nov-2026 SUBJECT "a"']
+    assert all(c[0] != "store" for c in fake.calls)         # read-only

@@ -77,6 +77,7 @@ class PlaywrightPage:
 
         self.mode = mode or ("headless" if headless else "offscreen")
         self.rng = rng or random.Random()
+        self.profile_dir = profile_dir
         self._pw = sync_playwright().start()
         profile_dir.mkdir(parents=True, exist_ok=True)
         quiet_profile(profile_dir)
@@ -85,11 +86,29 @@ class PlaywrightPage:
         channel = os.environ.get("JOBPIPE_BROWSER_CHANNEL") or None
         args = [f"--window-position={OFFSCREEN[0]},{OFFSCREEN[1]}"] if self.mode == "offscreen" else []
         args.append("--disable-features=Translate,TranslateUI,msEdgeTranslate")   # no translate bubble
+        # localhost-only DevTools endpoint: the captcha solver's async agent attaches over CDP (ADR 0031)
+        args.append("--remote-debugging-port=0")
         self._ctx = self._pw.chromium.launch_persistent_context(
             str(profile_dir), headless=self.mode == "headless", channel=channel, args=args,
             viewport={"width": 1280, "height": 860}, no_viewport=False)
         self._ctx.set_default_timeout(timeout_ms)
         self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+
+    # --- solver hooks (ADR 0031) -------------------------------------------------------------
+
+    def playwright_page(self):
+        """The live sync Playwright page, for the captcha solver adapter (None on fake test pages)."""
+        return getattr(self, "_page", None)
+
+    def cdp_url(self) -> str | None:
+        """http://127.0.0.1:<port> of this browser's DevTools endpoint, or None: Edge writes the chosen
+        port to DevToolsActivePort in the profile dir (--remote-debugging-port=0, localhost only)."""
+        marker = self.profile_dir / "DevToolsActivePort"
+        try:
+            port = marker.read_text(encoding="utf-8").splitlines()[0].strip()
+            return f"http://127.0.0.1:{port}" if port else None
+        except (OSError, IndexError):
+            return None
 
     # --- window ------------------------------------------------------------------------------
 

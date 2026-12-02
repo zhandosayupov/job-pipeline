@@ -42,6 +42,16 @@ from .policy import Decision, Route, decide_message
 from .queue import Queue
 from .text import norm_company
 
+
+def mailbox_factory(cfg: AppConfig, kb):
+    """GmailImap factory, or None when the mailbox is not configured (no app password)."""
+    from ..adapters.inbox.gmail_imap import GmailImap
+
+    password = cfg.secrets.get("GMAIL_APP_PASSWORD")
+    user = cfg.settings.inbox.gmail_user or (kb.profile.email if kb else None)
+    if not password or not user:
+        return None
+    return lambda: GmailImap(user, password.replace(" ", ""), cfg.settings.inbox.imap_host)
 log = logging.getLogger(__name__)
 DRAFT, REPLY, TG_DRAFT, PROCESS = "inbox.draft", "inbox.reply", "tg.draft", "inbox.process"
 LIVE_APPS = ("applied", "submit_unknown", "replied", "screening", "interview", "offer", "ghosted")
