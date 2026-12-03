@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import re
 import time
 from contextlib import closing
@@ -30,11 +31,14 @@ from aiohttp import web
 from ..adapters.storage.db import connect
 from ..clock import Clock, SystemClock, iso
 from ..config.settings import AppConfig
+from ..domain.errors import StaleState
 from ..services import apply as ap
 from ..services import control
 from ..services.collect import WEB_SCAN
 from ..services.forms import FormField
 from ..services.queue import Queue
+
+log = logging.getLogger("jobpipe.api.worker")
 
 CODE_PENDING, CODE_VALUE = "code.pending", "code.value"   # an e-mailed code the owner sends in Telegram
 CODE_OFFERED, CODE_CHECKED = "code.offered", "code.checked_at"   # found in the mailbox, shown to the owner
@@ -281,7 +285,15 @@ class WorkerAPI:
             if kind == "fill":
                 r = ap.FillResult.model_validate({**payload["result"], "screenshot": str(screenshot) if screenshot
                                                   else None})
-                route = ap.on_fill_result(conn, self.clock, self.cfg, q, self.notifier, app_id, r)
+                try:
+                    route = ap.on_fill_result(conn, self.clock, self.cfg, q, self.notifier, app_id, r)
+                except StaleState as e:
+                    # A late or duplicate result (the task was re-leased after its lease expired, or a
+                    # newer attempt already handled this application). The application is in a coherent
+                    # state; the only wrong move is a 500, which makes the worker retry forever.
+                    log.info("stale fill result for %s ignored: %s", app_id, e)
+                    q.complete(task_id)
+                    return {"outcome": "stale"}
                 outcome = route.value if route else "failed"
             else:
                 r = ap.SubmitResult.model_validate({**payload["result"], "screenshot": str(screenshot) if screenshot

@@ -81,3 +81,79 @@ def test_a_crashing_solver_is_left_to_the_owner():
 
 def test_solver_needs_a_real_browser_page():
     assert ChallengerSolver(Page(after=1)).solve() is False
+
+
+class El:
+    def __init__(self, value=""):
+        self.value = value
+
+    def input_value(self):
+        return self.value
+
+
+class Box:
+    checked = "false"
+
+    def __init__(self, pw):
+        self.pw = pw
+
+    def count(self):
+        return self.pw.frames
+
+    def is_visible(self):
+        return True
+
+    def click(self, timeout=0):
+        self.pw.clicks += 1
+        if self.checked == "true":            # a checked box unchecks on click, as the widget does
+            self.checked = "false"
+            self.pw.token = ""
+
+
+class PW:
+    """A page with a visible reCAPTCHA anchor frame; `token` is the granted response."""
+
+    def __init__(self, token="", frames=1):
+        self.token, self.frames, self.clicks = token, frames, 0
+        self.box = Box(self)
+
+    def locator(self, sel):
+        els = [El(self.token)] if sel == "#g-recaptcha-response" else []
+        return type("L", (), {"all": lambda self: els})()
+
+    def frame_locator(self, sel):
+        return self
+
+    def get_attribute(self, name):
+        return self.box.checked
+
+
+class Realish:
+    def __init__(self, pw):
+        self._pw = pw
+
+    def playwright_page(self):
+        return self._pw
+
+
+def test_a_solved_widget_is_not_clicked_again():
+    """Dec 2026 logs: 'clicked #recaptcha-anchor' every 11 s for an hour. The frame stays visible
+    after the check passes, so the loop took it for an unsolved challenge and unchecked it."""
+    from jobpipe.adapters.captcha import widget_solved
+
+    pw = PW(token="03AFcWeA")
+    assert widget_solved(pw) and widget_solved(PW()) is False
+    assert ChallengerSolver(Realish(pw), wait_s=0).solve() is True and pw.clicks == 0
+    pw.box.checked = "true"
+    assert widget_solved(pw)
+
+
+def test_markers_in_the_html_do_not_outvote_the_screen():
+    """The page still carries the widget markup after solving: on the real browser only what is on
+    the screen decides, so the worker moves on to the submit."""
+    cfg = CFG.model_copy(update={"captcha_markers": ["g-recaptcha"]})
+    solved = Page(after=0)
+    assert Applier(cfg, solved).captcha() is False
+    open_ = Page(after=10**9)
+    open_.html = lambda: "<div class='g-recaptcha' data-sitekey='x'></div>"
+    assert Applier(cfg, open_).captcha() is True

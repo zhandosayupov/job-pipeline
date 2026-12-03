@@ -24,6 +24,30 @@ log = logging.getLogger("jobpipe.captcha")
 _CHECKBOXES = [("iframe[src*='hcaptcha.com/captcha/v1']", "#checkbox"),
                ("iframe[src*='recaptcha/api2/anchor']", "#recaptcha-anchor")]
 
+# The token lands in a (hidden) textarea on the main page once the check passes.
+_TOKENS = ["#g-recaptcha-response", "[name='h-captcha-response']", "[name='cf-turnstile-response']"]
+
+
+def widget_solved(pw) -> bool:
+    """Whether a widget on the page already granted its token: a checked checkbox, or a non-empty
+    response textarea. The frames stay visible after solving, so 'a frame exists' is not evidence
+    of an unsolved challenge — and re-clicking a checked box unchecks it."""
+    for sel in _TOKENS:
+        try:
+            for el in pw.locator(sel).all():
+                if (el.input_value() or "").strip():
+                    return True
+        except Exception:
+            pass
+    for _frame_sel, box_sel in _CHECKBOXES:
+        try:
+            box = pw.frame_locator(_frame_sel).locator(box_sel)
+            if (box.get_attribute("aria-checked") or "") == "true":
+                return True
+        except Exception:
+            pass
+    return False
+
 
 class ChallengerSolver:
     """The port's only adapter. `solve()` is best-effort and never raises: any failure means
@@ -40,11 +64,17 @@ class ChallengerSolver:
             pw = getter()
         if pw is None:                       # a fake page in tests / a headless scan: nothing to click
             return False
+        if widget_solved(pw):                # already passed: clicking again would uncheck it
+            return True
         clicked = self._click_checkbox(pw)
         if not clicked:
             return self._agent_solve(pw)
         time.sleep(self.wait_s)              # the widget token needs a moment, an image task may open
-        return True
+        if widget_solved(pw):                # the checkbox check passed
+            return True
+        # An image grid may have opened: the agent layer takes it. One more click would only reset
+        # the checkbox, so the checkbox layer is done either way.
+        return self._agent_solve(pw)
 
     def _click_checkbox(self, pw) -> bool:
         for frame_sel, box_sel in _CHECKBOXES:

@@ -21,6 +21,8 @@ import random
 from pathlib import Path
 from typing import Protocol
 
+from ..adapters.captcha import widget_solved
+
 COOKIE_DECLINE = __import__("re").compile(
     r"^(?:reject(?: all)?(?: cookies)?|decline(?: all)?|deny(?: all)?|only (?:necessary|essential|required)"
     r"(?: cookies)?|(?:use|accept) (?:only )?(?:necessary|essential|required) cookies(?: only)?|necessary only|"
@@ -364,7 +366,10 @@ class PlaywrightPage:
 
     def challenge_visible(self) -> bool:
         """A captcha a person has to solve is on the screen: a visible challenge frame (reCAPTCHA,
-        hCaptcha, Turnstile) of real size. Invisible widgets and the reCAPTCHA badge do not count."""
+        hCaptcha, Turnstile) of real size. Invisible widgets and the reCAPTCHA badge do not count.
+        An already-solved widget does not count either: the reCAPTCHA checkbox and hCaptcha frames
+        stay visible after the token is granted, and counting them made the worker click the anchor
+        (which unchecks it) until the whole window ran out."""
         frames = self._page.locator("iframe[src*='recaptcha'], iframe[src*='hcaptcha'], "
                                     "iframe[src*='challenges.cloudflare.com']")
         for i in range(frames.count()):
@@ -378,6 +383,8 @@ class PlaywrightPage:
                 continue
             if "size=invisible" in src or box.get("width", 0) < 100 or box.get("height", 0) < 60:
                 continue                             # the badge / an invisible widget
+            if widget_solved(self._page):
+                continue                             # token granted: the check passed, this is done
             return True
         return False
 
