@@ -27,7 +27,9 @@ and submits forms in an off-screen Edge window and reads job-board search pages 
 * Everything carries an attention tag (`ok` / `needs_human` / `not_ok`), so you see what needs you.
 * Old detail is deleted or compacted to a resolution every night: the VM has 1 GB RAM.
 * `/pause` stops everything within 10 seconds. `DRY_RUN` is on per platform until you turn it off.
-* Captcha, 2FA and security checks go to you. No solvers, proxies or fingerprint tricks.
+* A visible captcha is first tried by a free local solver (checkbox click, then an open-source
+  vision agent — nothing is bought or outsourced); if it cannot clear it, the browser window comes
+  to you. 2FA and other security checks stay yours. No solving services, proxies or fingerprint tricks.
 * Secrets and personal data never enter this repo (see below).
 
 ## Your data stays out of the repo

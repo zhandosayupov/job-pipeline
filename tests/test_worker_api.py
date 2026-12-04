@@ -126,3 +126,31 @@ def test_safe_name_keeps_paths_inside_artifacts():
     assert _safe_name("../../etc/passwd") == "_.._etc_passwd"
     assert "/" not in _safe_name("a/b") and "\\" not in _safe_name("a\b")
     assert _safe_name("app-123") == "app-123"
+
+
+def test_stale_fill_result_completes_the_task_without_an_error(app_cfg, clock, tmp_path):
+    """A result that arrives after the application left 'filling' (a re-leased task, a newer attempt)
+    is ignored quietly: 200 + 'stale', the task is done. A 500 here made the worker retry forever
+    (Dec 2026 logs: 201 StaleState 500s, apps double-filled)."""
+    conn, api, _ = setup(app_cfg, clock, tmp_path)
+    q = Queue(conn, clock, app_cfg.settings.queue)
+    t = q.lease("worker:w", ["apply.fill"])
+    transition(conn, clock, "application", "app:gh:a:1", "awaiting_approval", actor="apply")
+    conn.commit()
+    outcome = api.result({"kind": "fill", "app_id": "app:gh:a:1", "task_id": t.id,
+                          "result": {"ok": True}}, screenshot=None)
+    assert outcome == {"outcome": "stale"}
+    assert q.get(t.id).status == "done"
+
+
+def test_schedule_dead_letters_superseded_fill_tasks(app_cfg, clock, tmp_path):
+    """Re-scheduling an application kills its still-pending older fill task, so the queue never
+    fills the same application twice (the second result used to trip on_fill_result)."""
+    conn, _, notifier = setup(app_cfg, clock, tmp_path)
+    first = conn.execute("SELECT id FROM tasks WHERE type = 'apply.fill'").fetchone()[0]
+    transition(conn, clock, "application", "app:gh:a:1", "apply_failed", actor="apply")
+    transition(conn, clock, "application", "app:gh:a:1", "filling", actor="apply")
+    transition(conn, clock, "application", "app:gh:a:1", "ready", actor="apply")
+    ap.schedule(conn, clock, app_cfg, Queue(conn, clock, app_cfg.settings.queue), notifier)
+    rows = conn.execute("SELECT id, status FROM tasks WHERE type = 'apply.fill' ORDER BY id").fetchall()
+    assert {r["id"]: r["status"] for r in rows} == {first: "dead", first + 1: "pending"}

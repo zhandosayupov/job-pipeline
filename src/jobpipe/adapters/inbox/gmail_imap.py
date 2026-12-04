@@ -119,13 +119,19 @@ class GmailImap:
             new_last = max(all_uids, default=0)
         return out, {"uidvalidity": validity, "last_uid": new_last}
 
-    def recent_by_subject(self, phrase: str, since: date, limit: int = 5) -> list[bytes]:
-        """Newest INBOX messages since `since` whose subject contains `phrase` (read-only, not marked read)."""
+    def recent_by_subject(self, phrases: str | list[str], since: date, limit: int = 10) -> list[bytes]:
+        """Newest INBOX messages since `since` whose subject contains any of the phrases (read-only,
+        not marked read). One IMAP search per phrase: Gmail localizes subjects and a quoted Cyrillic
+        phrase works in search, so no OR gymnastics."""
         name = self.folders().get("inbox") or "INBOX"
         self._ok(*self.conn.select(_quote(name), readonly=True), "SELECT inbox")
-        data = self._ok(*self.conn.uid("search", None, f'SINCE {since.strftime("%d-%b-%Y")} SUBJECT "{phrase}"'),
-                        "SEARCH")
-        uids = sorted((int(u) for u in (data[0] or b"").split()), reverse=True)[:limit]
+        since_s = since.strftime("%d-%b-%Y")
+        phrases = [phrases] if isinstance(phrases, str) else list(dict.fromkeys(phrases))
+        uids: list[int] = []
+        for phrase in phrases:
+            data = self._ok(*self.conn.uid("search", None, f'SINCE {since_s} SUBJECT "{phrase}"'), "SEARCH")
+            uids += (int(u) for u in (data[0] or b"").split())
+        uids = sorted(set(uids), reverse=True)[:limit]
         out = []
         for uid in uids:
             resp = self._ok(*self.conn.uid("fetch", str(uid), "(BODY.PEEK[])"), "FETCH")

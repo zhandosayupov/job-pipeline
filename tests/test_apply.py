@@ -513,7 +513,8 @@ def test_captcha_brings_the_offscreen_window_on_screen_and_back(env, app_cfg, cl
             events.append(info.get("state"))
             return {}
 
-    w = Worker(WorkerCfg(core_url="http://x", token="t"), {}, Core(), lambda p: page, sleep=lambda s: None)
+    w = Worker(WorkerCfg(core_url="http://x", token="t", solver="none"), {}, Core(), lambda p: page,
+               sleep=lambda s: None)
     assert w._wait_captcha(Applier(cfg, page), {"url": "https://x"})
     assert events == ["waiting for the owner to solve a captcha", "show", "hide"]
 
@@ -738,11 +739,10 @@ def test_no_approval_card_on_autopilot_when_disabled(env, app_cfg, clock):
     assert not any("Отправить" in str(b) for b in notifier.buttons[before:])
 
 
-def test_security_code_found_in_mail_and_entered_only_after_the_owners_tap(env, app_cfg, clock):
+def test_security_code_mail_is_parsed(env, app_cfg, clock):
     from email.message import EmailMessage
 
     from jobpipe.adapters.inbox.mail import security_code
-    from jobpipe.bot.app import BotService
 
     msg = EmailMessage()
     msg["From"] = "Greenhouse <no-reply@us.greenhouse-mail.io>"
@@ -752,17 +752,6 @@ def test_security_code_found_in_mail_and_entered_only_after_the_owners_tap(env, 
                     "This code expires in 10 minutes.")
     code, subject, _ = security_code(msg.as_bytes())
     assert code == "X7k29QpA" and "Acme" in subject
-
-    _conn, _q, api, notifier, _ = env
-    found = ("X7k29QpA", "Security code for your application to Acme", "2026-12-01T13:32:00Z")
-    api.code_from_mail = lambda since: found
-    api.heartbeat("laptop", {"captcha": "https://x/job", "state": "waiting for the owner to type the e-mailed code"})
-    assert api.take_code() is None                          # found and shown, not handed out
-    assert "Код: X7k29QpA" in notifier.messages[-1] and notifier.buttons[-1][0][0][1] == "c:ok:0"
-    assert api.take_code() is None                          # still waiting for the owner
-    svc = BotService(app_cfg, clock)
-    assert "Ввожу код" in svc.code_decision("ok")
-    assert api.take_code() == "X7k29QpA" and api.take_code() is None
 
 
 def test_generic_applier_skips_a_newsletter_box_and_follows_apply():
@@ -845,3 +834,78 @@ def test_paywalled_apply_links_are_never_followed():
     assert is_paywall(url) and not is_paywall("https://jobs.lever.co/acme/1/apply")
     page = f'<a href="{url}">Apply for this position</a>'
     assert apply_link(page, "https://weworkremotely.com/remote-jobs/x", r"apply") is None
+
+
+def test_emailed_code_is_taken_from_the_mailbox_and_entered_without_a_tap(env, app_cfg, clock, monkeypatch):
+    """The code mail newer than the submit click goes straight to the worker (ADR 0031); an older
+    one, or job mail without a code, is never entered."""
+    from datetime import timedelta
+
+    from jobpipe.adapters.inbox.mail import build_reply
+
+    _conn, _q, api, notifier, _ = env
+    api.heartbeat("laptop", {"captcha": "https://x/job", "state": "captcha: trying the local solver"})
+    # The laptop reports the click in its own format ("...+00:00", microseconds), the mail's Date is
+    # "...Z": as strings those do not order, so this is what tells a new code from a stale one.
+    clicked = clock.now()
+    api.heartbeat("laptop", {"captcha": "https://x/job", "state": "waiting for the e-mailed code (x)",
+                             "code_since": clicked.isoformat()})
+    assert "Нужен код из письма" in notifier.messages[-1]    # not silenced by the captcha alert above
+
+    def mail(subject, body, at):
+        return build_reply(from_name="Greenhouse", from_addr="noreply@greenhouse.io", to_addr="me@example.com",
+                           subject=subject, body=body, in_reply_to=None, references=[], now=at)
+
+    class Box:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def recent_by_subject(self, phrases, since, limit=10):
+            assert phrases == ["Security code", "verification code", "код подтверждения"]
+            return list(reversed(mailbox))                    # newest first, as the IMAP adapter does
+
+    stale = mail("Security code for your application to Acme", "Your security code is 11112222.",
+                 clicked - timedelta(minutes=2))
+    mailbox = [stale]
+    monkeypatch.setattr("jobpipe.services.inbox.mailbox_factory", lambda cfg, kb: lambda: Box())
+    assert api.take_code() is None                          # sent before the click: not this application's
+    assert not any("найден в почте" in m for m in notifier.messages)
+    clock.advance(16)
+    mailbox.append(mail("Welcome to Acme", "We saved your profile for you.", clock.now()))
+    assert api.take_code() is None                          # job mail without a code
+    clock.advance(16)
+    mailbox.append(mail("Security code for your application to Acme",
+                        "Copy and paste this code into the security code field: 5652 9053 "
+                        "It expires in 10 minutes.", clock.now()))
+    assert api.take_code() == "56529053" and api.take_code() is None   # handed out once
+    assert "Код 56529053 найден в почте" in " ".join(notifier.messages)
+
+
+def test_security_code_mail_is_parsed_and_stale_codes_are_left_alone(env, app_cfg, clock):
+    from email.message import EmailMessage
+
+    from jobpipe.adapters.inbox.mail import security_code
+    from jobpipe.api.worker import _moment
+
+    def mailed(body):
+        msg = EmailMessage()
+        msg["From"] = "Greenhouse <no-reply@us.greenhouse-mail.io>"
+        msg["Subject"] = "Security code for your application to Acme"
+        msg["Date"] = "Tue, 01 Dec 2026 13:32:00 +0000"
+        msg.set_content(body)
+        return (security_code(msg.as_bytes()) or (None, None, None))[0]
+
+    assert mailed("Copy and paste this code into the security code field: X7k29QpA") == "X7k29QpA"
+    assert mailed("Your security code is 5652 9053. It expires in 10 minutes.") == "56529053"
+    assert mailed("Your security code is 5652-9053.") == "56529053"
+    assert mailed("Код подтверждения: 48 21 07") == "482107"
+    assert mailed("The code is valid for 24 hours.") is None
+    assert mailed("We saved your profile for you.") is None
+    # The same moment written three ways orders like the moments do. As strings it did not: "Z" sorts
+    # after "+" and ".", so every mail looked newer than the click and the cutoff let stale codes through.
+    vm, mail_ts, later = ("2026-12-01T13:32:00.000000Z", "2026-12-01T13:32:00Z", "2026-12-01T13:32:00.000001+00:00")
+    assert _moment(vm) == _moment(mail_ts) < _moment(later)
+    assert mail_ts >= later and _moment("not a time") is None   # as strings it did not: "Z" > "."

@@ -136,17 +136,23 @@ def parse_email(raw: bytes, *, thread_key: str | None = None, body_chars: int = 
 
 
 _CODE_WORD = re.compile(r"\b(?:code|код)\b", re.I)
-_CODE_TOKEN = re.compile(r"\b[A-Za-z0-9]{6,10}\b")
+# One token ("X7k29QpA"), or a code written in groups ("5652 9053", "5652-9053"): every group must
+# hold a digit, so words around the code ("is 5652 9053") are not read as one code.
+_CODE_TOKEN = re.compile(r"\b[A-Za-z0-9]{6,10}\b|"
+                         r"\b(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{2,5}(?:[ -](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{2,5}){1,2}\b")
 
 
 def security_code(raw: bytes) -> tuple[str, str, str] | None:
-    """(code, subject, ISO date) of an e-mailed application security code, or None: the first 6-10
-    character token with a digit within 300 characters after the word "code" in the body."""
+    """(code, subject, ISO date) of an e-mailed application security code, or None: the first code
+    within 300 characters after the word "code" in the body. A code is 6-10 letters/digits, written
+    as one token or in groups of 2-5 characters; every group holds a digit ("valid for 24 hours" is
+    not a code). Separators are dropped: "5652 9053" -> "56529053"."""
     m = parse_email(raw, body_chars=4000)
     for w in _CODE_WORD.finditer(m.text):
         for tok in _CODE_TOKEN.findall(m.text[w.end(): w.end() + 300]):
-            if any(ch.isdigit() for ch in tok):
-                return tok, m.subject, m.ts
+            groups = re.split(r"[ -]", tok)
+            if all(any(ch.isdigit() for ch in g) for g in groups):
+                return "".join(groups), m.subject, m.ts
     return None
 
 

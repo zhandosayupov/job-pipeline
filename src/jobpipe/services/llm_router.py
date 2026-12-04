@@ -15,13 +15,27 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ValidationError
 
 from ..adapters.storage.db import tx
-from ..clock import Clock, iso, parse_iso
-from ..config.settings import LLMConfig, LLMModel, LLMProvider, Secrets
+from ..clock import Clock, SystemClock, iso, parse_iso
+from ..config.settings import AppConfig, LLMConfig, LLMModel, LLMProvider, Secrets
 from ..ports.llm import LLMHTTPError, LLMRequest, LLMResponse, LLMTimeout, LLMTransport
 from .pii import Pseudonymizer
 from .prompts import PromptStore
 
 log = logging.getLogger(__name__)
+
+
+def router_factory(cfg: AppConfig, conn, kb=None):
+    """Factory for a Router; with a KB, its personal values are pseudonymized in every personal request."""
+    def make():
+        from ..adapters.llm.openai_compat import OpenAICompatTransport
+
+        llm = cfg.llm
+        if kb is not None:
+            llm = llm.model_copy(update={"pii_values": {**llm.pii_values, **kb.pii_values()}})
+        return Router(conn, SystemClock(), llm, cfg.secrets, OpenAICompatTransport(),
+                      PromptStore(cfg.paths.prompts_dir))
+
+    return make
 
 
 class LLMUnavailable(Exception):

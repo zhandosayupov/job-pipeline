@@ -18,6 +18,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -41,6 +42,7 @@ class WorkerCfg:
     min_idle_s: float = 0               # > 0: wait until the owner is away this long (off-screen: not needed)
     require_ac: bool = False            # True (--ac-only): never on battery
     captcha_wait_s: float = 300         # then on to other sites; the VM retries this one in 30 min
+    solver: str = "challenger"          # none | challenger: the free local solver of ADR 0031
 
 
 class Core:
@@ -100,13 +102,15 @@ class Core:
 class Worker:
     def __init__(self, cfg: WorkerCfg, appliers: dict[str, ApplierCfg], core: Core,
                  page_factory: Callable[[str], Page], sleep: Callable[[float], None] = time.sleep,
-                 rng: random.Random | None = None):
+                 rng: random.Random | None = None,
+                 solver_factory: Callable[[Page], object] | None = None):
         self.cfg = cfg
         self.appliers = appliers
         self.core = core
         self.page_factory = page_factory
         self.sleep = sleep
         self.rng = rng or random.Random()
+        self.solver_factory = solver_factory
 
     # --- one task ------------------------------------------------------------------------
 
@@ -180,7 +184,7 @@ class Worker:
     def _prepare(self, task, applier: Applier, page: Page, tmp: Path):
         applier.open(task["url"])
         if applier.captcha() and not self._wait_captcha(applier, task):
-            raise ApplyError("captcha or bot check: left for the owner, not bypassed")
+            raise ApplyError("captcha or bot check: the solver did not clear it (ADR 0031)")
         fields = applier.scan()
         resolved = self.core.resolve(task["app_id"], fields)
         files: dict[str, str] = {}
@@ -224,6 +228,7 @@ class Worker:
         if self.core.heartbeat({"state": "about to submit"}).get("paused"):
             return self.core.result(task, "submit", {"clicked": False, "error": "paused before the click"}, shot)
         self._clicking = True
+        self._code_since = datetime.now(UTC).isoformat()   # code mails must be newer than the click
         try:
             # Other exceptions during or after the click go through handle() as clicked=True (unknown).
             confirmed = applier.submit()
@@ -245,32 +250,45 @@ class Worker:
         return self.core.result(task, "submit", res, shot)
 
     def _wait_code(self, applier: Applier, task: dict) -> bool:
-        """Show the window, ask the owner to type the code from their e-mail, wait for the confirmation."""
-        self.core.heartbeat({"captcha": task["url"], "state": "waiting for the owner to type the e-mailed code"})
-        show, hide = getattr(applier.page, "show", None), getattr(applier.page, "hide", None)
-        if show:
-            show()
-        try:
-            waited = 0.0
-            while waited < self.cfg.captcha_wait_s:
-                self.sleep(10)
-                waited += 10
-                if applier.confirmed():
-                    return True
-                code = getattr(self.core, "code", lambda: None)()
-                if code:
-                    applier.enter_code(code)      # typed by the owner in Telegram, relayed here
-                    for _ in range(6):
-                        self.sleep(3)
-                        if applier.confirmed():
-                            return True
-            return False
-        finally:
-            if hide:
-                hide()
+        """The site wants the e-mailed code. The VM looks it up in the mailbox (only mail newer than
+        the submit click, `code_since`) and hands it over; the owner can still type one in Telegram."""
+        self.core.heartbeat({"captcha": task["url"],
+                             "state": "waiting for the e-mailed code (the VM fetches it)",
+                             "code_since": getattr(self, "_code_since", None)})
+        waited = 0.0
+        while waited < self.cfg.captcha_wait_s:
+            self.sleep(10)
+            waited += 10
+            if applier.confirmed():
+                return True
+            code = getattr(self.core, "code", lambda: None)()
+            if code:
+                applier.enter_code(code)          # found in the mailbox or typed by the owner
+                for _ in range(6):
+                    self.sleep(3)
+                    if applier.confirmed():
+                        return True
+        return False
 
     def _wait_captcha(self, applier: Applier, task: dict) -> bool:
-        """Ask the owner (via heartbeat info, surfaced by the VM) and wait; never solve it ourselves."""
+        """Automatic first (ADR 0031): the local solver gets the whole window; only if it cannot
+        clear the challenge does the Edge window come on screen for the owner."""
+        solver = self._solver(applier.page)
+        if solver is not None:
+            self.core.heartbeat({"captcha": task["url"], "state": "captcha: trying the local solver"})
+            waited = 0.0
+            while waited < self.cfg.captcha_wait_s:
+                if not applier.captcha():
+                    return True
+                try:
+                    solver.solve()
+                except Exception:
+                    log.exception("captcha solver failed; leaving it to the owner")
+                    break
+                self.sleep(5)
+                waited += 5
+            if not applier.captcha():
+                return True
         self.core.heartbeat({"captcha": task["url"], "state": "waiting for the owner to solve a captcha"})
         show, hide = getattr(applier.page, "show", None), getattr(applier.page, "hide", None)
         if show:
@@ -280,6 +298,16 @@ class Worker:
         finally:
             if hide:
                 hide()
+
+    def _solver(self, page: Page) -> object | None:
+        """The port's solver, or None (--solver none / a fake page). Injectable for tests."""
+        if self.cfg.solver == "none":
+            return None
+        if self.solver_factory is not None:
+            return self.solver_factory(page)
+        from ..adapters.captcha import ChallengerSolver
+
+        return ChallengerSolver(page)
 
     def _captcha_loop(self, applier: Applier) -> bool:
         waited = 0.0

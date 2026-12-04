@@ -174,12 +174,12 @@ class Applier:
                 raise ApplyError(f"the site wants payment to apply ({self.page.url()[:80]}): not applying")
 
     def captcha(self) -> bool:
-        html = self.page.html()
+        visible = getattr(self.page, "challenge_visible", None)
+        if visible is not None:                    # the real browser: what is on the screen counts,
+            return visible()                       # and an already-solved widget is not a challenge
+        html = self.page.html()                    # (headless scan / fake page: markers only)
         if any(m.lower() in html.lower() for m in self.cfg.captcha_markers):
             return True
-        visible = getattr(self.page, "challenge_visible", None)
-        if visible is not None:                    # the real browser: what is on the screen counts
-            return visible()
         return any('data-size="invisible"' not in m.group(0).lower() for m in _WIDGET.finditer(html))
 
     def scan(self) -> list[FormField]:

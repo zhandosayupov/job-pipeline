@@ -81,11 +81,12 @@ src/jobpipe/
     notifier/  telegram (Bot API over httpx, used by oneshot jobs)
     sources/   one module per source family (S1)
     inbox/     gmail_imap (IMAP, read-only + drafts), mail (parse, reply drafts) (S5)
+    captcha/   ChallengerSolver: checkbox click, then hcaptcha-challenger over CDP (ADR 0031)
     http.py    polite HTTP client: pacing, robots.txt, stop on 403/429
   services/    events + transition(), queue, LLM router, control (pause/kill), policy, label, tailor,
                forms, questions, apply, inbox, cards (/todo), dashboard, retention, selfcheck, ...
   workers/     queue runner and task handlers (VM)
-  api/         worker API served by the bot process (S4)
+  api/         worker API served by the bot process (S4); fetches the e-mailed code for the worker
   worker/      laptop side: agent, page (Playwright + Edge), appliers (greenhouse, lever, ashby, hh,
                generic), scan (search pages, ADR 0026), tunnel, userbot
   bot/         aiogram app, owner-only middleware, status rendering
@@ -304,9 +305,11 @@ the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
 * Code never sends a message: approved replies become Gmail or Telegram drafts the owner sends;
   sensitive questions get the owner's verbatim answer or a placeholder, never generated text
   ([ADR 0023](adr/0023-inbox.md)).
-* Captcha, 2FA or a security check pauses the task and brings the worker's window on screen for
-  the owner to solve; an e-mailed security code (Greenhouse) is found in the mailbox and entered only
-  after the owner taps «✅ Ввести»; no solvers, proxy rotation or fingerprint changes ([ADR 0012](adr/0012-captcha-human.md)).
+* A visible captcha is first tried by the free local solver, then the worker's window comes on screen
+  for the owner; 2FA and other security checks are the owner's ([ADR 0031](adr/0031-captcha-auto-solver.md)).
+  An e-mailed security code (Greenhouse) is found in the mailbox (only mail newer than the submit
+  click) and entered at once; the owner is told what was entered. No solving services, proxies or
+  fingerprint changes ([ADR 0012](adr/0012-captcha-human.md)).
 * Logs are JSON lines to journald; emails and phone numbers of third parties and every secret value
   are masked by a logging filter ([ADR 0015](adr/0015-logging.md)).
 
@@ -326,6 +329,7 @@ the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
 | [0010](adr/0010-gmail-imap.md) | Gmail over IMAP with an app password; drafts via APPEND |
 | [0011](adr/0011-linkedin-discovery-only.md) | LinkedIn for discovery only; apply on the company ATS |
 | [0012](adr/0012-captcha-human.md) | captcha and security checks are solved by the owner |
+| [0031](adr/0031-captcha-auto-solver.md) | captcha: free local solver first, the owner as fallback; auto e-mail code |
 | [0013](adr/0013-single-telegram-bot.md) | one Telegram bot for control, approvals, worker status, Mini App |
 | [0014](adr/0014-kill-switch.md) | kill switch: DB flag + SIGTERM/SIGKILL of recorded runs |
 | [0015](adr/0015-logging.md) | JSON logs to journald with a redaction filter |

@@ -151,6 +151,15 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
         data["attempt"] = data.get("attempt", 0) + 1
         _save(conn, app["id"], data)
         transition(conn, clock, "application", app["id"], "filling", expected="ready", actor="apply")
+        # An earlier attempt's fill task may still be pending (it was deferred or its worker vanished).
+        # Left alive, it is filled long after this one and its stale result trips on_fill_result.
+        for old in conn.execute(
+                "SELECT id FROM tasks WHERE type = ? AND status IN ('pending', 'running') "
+                "AND json_extract(payload_json, '$.app_id') = ? AND idempotency_key != ?",
+                (FILL, app["id"], f"fill:{app['id']}:{data['attempt']}")).fetchall():
+            conn.execute("UPDATE tasks SET status = 'dead', last_error = 'superseded by a newer fill attempt', "
+                         "lease_owner = NULL, lease_until = NULL, updated_at = ? WHERE id = ?",
+                         (iso(clock.now()), old["id"]))
         queue.enqueue(FILL, {"app_id": app["id"], "platform": platform, "url": form_url(job)},
                       idempotency_key=f"fill:{app['id']}:{data['attempt']}", max_attempts=2)
         out.append(app["id"])

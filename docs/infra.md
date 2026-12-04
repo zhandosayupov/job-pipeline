@@ -165,7 +165,7 @@ a reboot heal on their own. In Task Manager they show as `jobpipe-tunnel.exe` an
    Never open port 8080 in the GCP firewall: the API is for the tailnet only.
 3. **On the laptop** (PowerShell, in the repository folder):
    ```powershell
-   uv sync --group worker
+   uv sync --group worker   # + --group solver for the captcha image solver (ADR 0031)
    mkdir $env:USERPROFILE\.jobpipe-worker
    notepad $env:USERPROFILE\.jobpipe-worker\worker.env   # JOBPIPE_CORE_URL=http://<VM tailscale IP>:8080, WORKER_TOKEN=..., JOBPIPE_BROWSER_CHANNEL=msedge
    uv run jobpipe worker --login hh --login-url https://hh.kz/account/login   # log in once, press Enter
