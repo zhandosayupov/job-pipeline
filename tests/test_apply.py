@@ -790,7 +790,7 @@ def test_hh_response_click_happens_only_at_submit():
     class HH(FakePage):
         def exists(self, selector):
             return selector.strip("[]").replace("data-qa=", 'data-qa="') .rstrip() in self.page_html or \
-                ("vacancy-response-link-top" in selector and "vacancy-response-link-top" in self.page_html) or \
+                ("vacancy-response-link-top]" in selector and "vacancy-response-link-top" in self.page_html) or \
                 ("submit-popup" in selector and "submit-popup" in self.page_html)
 
         def click(self, selector):
@@ -803,7 +803,7 @@ def test_hh_response_click_happens_only_at_submit():
     page = HH(vacancy)
     a = Applier(cfg, page)
     a.open("https://hh.kz/vacancy/1")
-    assert a.scan() == [] and not any(x[0] == "click" for x in page.actions)    # a fill never responds
+    assert [f.key for f in a.scan()] == ["@letter"] and not any(x[0] == "click" for x in page.actions)
     assert a.submit() is True and [x[1] for x in page.actions if x[0] == "click"] == [
         "[data-qa=vacancy-response-link-top]", "[data-qa=vacancy-response-submit-popup]"]
 
@@ -909,3 +909,148 @@ def test_security_code_mail_is_parsed_and_stale_codes_are_left_alone(env, app_cf
     vm, mail_ts, later = ("2026-12-01T13:32:00.000000Z", "2026-12-01T13:32:00Z", "2026-12-01T13:32:00.000001+00:00")
     assert _moment(vm) == _moment(mail_ts) < _moment(later)
     assert mail_ts >= later and _moment("not a time") is None   # as strings it did not: "Z" > "."
+
+
+class HHPopup(FakePage):
+    """The hh response popup as seen live on 2026-12-05: resumes (radio resumeId), a warning while the
+    chosen resume is hidden from employers, «Добавить сопроводительное», the popup's submit."""
+
+    def __init__(self, resumes, hidden, confirm=True, login=False):
+        super().__init__('<h1>C++ dev</h1><a data-qa="vacancy-response-link-top">Откликнуться</a>'
+                         '<script>{"i18n":"Резюме доставлено"}</script>')
+        self.resumes, self.hidden, self.confirm, self.login = resumes, set(hidden), confirm, login
+        self.popup, self.chosen, self.letter_open, self.sent = False, 0, False, False
+
+    def exists(self, selector):
+        if "mainmenu_loginButton" in selector:
+            return self.login
+        if "link-top-again" in selector or "view-topic" in selector:
+            return self.sent
+        if "link-top" in selector:
+            return True
+        if "submit-popup" in selector:
+            return self.popup
+        if "add-cover-letter" in selector:
+            return self.popup
+        return False
+
+    def visible(self, selector):
+        if "hidden-resume-warning" in selector:
+            return self.popup and self.chosen in self.hidden
+        if "letter-input" in selector:
+            return self.letter_open
+        return self.exists(selector)
+
+    def radio_labels(self, name):
+        return list(self.resumes)
+
+    def pick_radio(self, name, index):
+        self.chosen = index
+        self.actions.append(("resume", self.resumes[index]))
+
+    def click(self, selector):
+        self.actions.append(("click", selector))
+        if "link-top" in selector:
+            self.popup = True
+        elif "add-cover-letter" in selector:
+            self.letter_open = True
+        elif "submit-popup" in selector and self.chosen not in self.hidden and self.confirm:
+            self.popup, self.sent = False, True
+            self.page_html = "<p>Резюме доставлено</p>"
+
+
+def _hh(page, title="C++ Software Engineer"):
+    from jobpipe.worker.appliers import Applier
+
+    a = Applier(load_appliers(REPO / "config.example" / "appliers.yaml").platforms["hh"], page)
+    a.job_title = title
+    return a
+
+
+def test_hh_hidden_resume_is_replaced_by_a_visible_one_and_letter_typed():
+    page = HHPopup(["Программист / Software Engineer (C++, Python)", "Data Analyst", "C++ Software Engineer"],
+                   hidden={0})
+    a = _hh(page)
+    a.open("https://hh.kz/vacancy/1")
+    a.fill([], [{"key": "@letter", "value": "Dear team"}], {})
+    assert a.submit() is True
+    picks = [x[1] for x in page.actions if x[0] == "resume"]
+    assert picks == ["Программист / Software Engineer (C++, Python)", "C++ Software Engineer"]  # best, then visible
+    assert ("fill", "[data-qa=vacancy-response-popup-form-letter-input], textarea[name=letter]", "Dear team") \
+        in page.actions
+
+
+def test_hh_every_resume_hidden_sends_nothing():
+    from jobpipe.worker.appliers import ApplyError
+
+    page = HHPopup(["A", "B"], hidden={0, 1})
+    a = _hh(page)
+    a.open("https://hh.kz/vacancy/1")
+    with __import__("pytest").raises(ApplyError, match="hidden"):
+        a.submit()
+    assert not a.clicked and not any("submit-popup" in str(x) for x in page.actions)
+
+
+def test_hh_popup_still_open_is_not_a_confirmation():
+    """«Резюме доставлено» inside a script (hh's translations) used to count as sent."""
+    page = HHPopup(["A"], hidden=set(), confirm=False)
+    a = _hh(page)
+    a.open("https://hh.kz/vacancy/1")
+    assert a.submit() is False
+
+
+def test_hh_signed_out_calls_the_owner():
+    from jobpipe.worker.sitecheck import LoginRequired
+
+    with __import__("pytest").raises(LoginRequired):
+        _hh(HHPopup(["A"], hidden=set(), login=True)).open("https://hh.kz/vacancy/1")
+
+
+def test_page_rules_gone_login_cookies():
+    from jobpipe.worker.sitecheck import COOKIE_DECLINE, COOKIE_SAVE, COOKIE_SETTINGS, gone, login_wall, visible_text
+
+    assert gone(404, "") == "HTTP 404" and gone(410, "") and gone(400, "")
+    assert gone(200, "Sorry, this job is no longer available.") and gone(200, "Вакансия в архиве")
+    assert gone(None, "", "net::ERR_NAME_NOT_RESOLVED at https://x")
+    assert gone(200, "We are hiring! Apply now.") is None and gone(403, "") is None    # 403: a refusal, not gone
+    assert login_wall("https://acme.com/account/login?next=/apply", "", "", has_form=False)
+    assert login_wall("https://x/jobs/1", '<input type="password">', "Sign in to apply", has_form=False)
+    assert not login_wall("https://x/jobs/1", '<input type="password">', "Sign in", has_form=True)
+    for ok in ("Reject All Cookies", "Only necessary", "Necessary cookies only", "Allow necessary only",
+               "Принять только необходимые", "Отказаться", "Continue without accepting"):
+        assert COOKIE_DECLINE.search(ok), ok
+    for no in ("Accept all", "Accept", "Allow all cookies", "Принять все", "OK"):
+        assert not COOKIE_DECLINE.search(no), no
+    assert COOKIE_SETTINGS.search("Manage preferences") and COOKIE_SAVE.search("Save my choices")
+    assert "Резюме" not in visible_text('<script>var t="Резюме доставлено"</script><p>Откликнуться</p>')
+
+
+def test_gone_posting_is_skipped_without_a_message(env, app_cfg, clock):
+    from jobpipe.services import apply as ap
+
+    conn, notifier, app_id = _filling_app(env, app_cfg, clock)
+    ap.on_fill_result(conn, clock, app_cfg, ap.Queue(conn, clock, app_cfg.settings.queue), notifier, app_id,
+                      ap.FillResult(ok=False, gone=True, error="the posting is gone (HTTP 404)"))
+    assert conn.execute("SELECT state FROM applications WHERE id = ?", (app_id,)).fetchone()[0] == "withdrawn"
+    assert conn.execute("SELECT j.state FROM jobs j JOIN applications a ON a.job_id = j.id WHERE a.id = ?",
+                        (app_id,)).fetchone()[0] == "closed"
+    assert notifier.messages == []
+
+
+def test_login_wall_waits_and_tells_the_owner_once_a_day(env, app_cfg, clock):
+    from jobpipe.services import apply as ap
+
+    conn, notifier, app_id = _filling_app(env, app_cfg, clock)
+    q = ap.Queue(conn, clock, app_cfg.settings.queue)
+    ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id, ap.FillResult(ok=False, login=True, error="x"))
+    assert conn.execute("SELECT state FROM applications WHERE id = ?", (app_id,)).fetchone()[0] == "ready"
+    assert len(notifier.messages) == 1 and "войти" in notifier.messages[0]
+    transition(conn, clock, "application", app_id, "filling")
+    ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id, ap.FillResult(ok=False, login=True, error="x"))
+    assert len(notifier.messages) == 1                                    # the same site: no second message
+
+
+def _filling_app(env, app_cfg, clock):
+    conn, _q, _api, notifier, _ap = env
+    transition(conn, clock, "application", "app:gh:acme:1", "filling")
+    return conn, notifier, "app:gh:acme:1"

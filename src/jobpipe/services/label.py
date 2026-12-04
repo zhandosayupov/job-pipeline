@@ -191,7 +191,8 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, router, notifier
     if left <= 0:
         res.budget_stop = True
         if control.get_flag(conn, BUDGET_FLAG) != today:
-            notifier.send(f"Разметка остановлена до завтра: дневной лимит {lc.daily_max_jobs} вакансий исчерпан.")
+            notifier.send(f"Разметка остановлена до завтра: дневной лимит {lc.daily_max_jobs} вакансий исчерпан.",
+                          silent=True)
             control.set_flag(conn, clock, BUDGET_FLAG, today, actor="label")
         return res
     rows = conn.execute(

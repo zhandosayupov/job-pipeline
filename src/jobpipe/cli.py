@@ -144,8 +144,16 @@ def _run(cfg: AppConfig, conn, args) -> int:
         return _run_collect(cfg, conn, args)
     if args.what == "apply":
         from .services import apply
+        from .services.llm_router import router_factory
 
         q = Queue(conn, SystemClock(), cfg.settings.queue)
+        try:
+            kb = _kb(cfg)
+            qa = apply.answer_questions(conn, SystemClock(), cfg, _notifier(cfg), router_factory(cfg, conn, kb)(), kb)
+            print(f"form questions: {qa['answered']} answered from the KB, {qa['for_owner']} left for the owner"
+                  + (f" (LLM: {qa['error']})" if qa["error"] else ""))
+        except Exception as e:  # a broken KB or LLM must not stop applications
+            log.warning("form question batch failed: %s", e)
         ids = apply.schedule(conn, SystemClock(), cfg, q, _notifier(cfg), limit=args.limit or 20)
         print(f"scheduled {len(ids)} application(s) for the worker" + (": " + ", ".join(ids) if ids else ""))
         return 0
@@ -192,13 +200,13 @@ def _run(cfg: AppConfig, conn, args) -> int:
         notifier = _notifier(cfg)
         res = label.run(conn, SystemClock(), cfg, _router_factory(cfg, conn)(), notifier,
                         limit=args.limit)
-        summary = cards.label_summary(conn, cfg, res.shortlisted_ids)   # one message, not a card per job
-        sent = 0
+        # No message per labeling run (the timer runs it many times a day): the pinned dashboard, refreshed
+        # after every run, shows the queue; the summary goes to the log only.
+        summary = cards.label_summary(conn, cfg, res.shortlisted_ids)
         if summary is not None:
-            waiting = len(summary[1]) > 0
-            sent = int(notifier.send(summary[0], buttons=summary[1] or None, silent=not waiting))
+            log.info("label summary", extra={"data": {"text": summary[0]}})
         print(f"labeled {res.labeled}, shortlisted {res.shortlisted} (protected {res.protected}), "
-              f"skipped {res.skipped}, failed batches {res.failed_batches}, summary sent {sent}"
+              f"skipped {res.skipped}, failed batches {res.failed_batches}"
               + (", daily budget reached" if res.budget_stop else ""))
         return 0 if not res.failed_batches or res.labeled else 1
     if args.what == "digest":

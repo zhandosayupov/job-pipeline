@@ -6,6 +6,7 @@ A missing selector is a failure with a screenshot; nothing is retried blindly.
 """
 from __future__ import annotations
 
+import contextlib
 import re
 from html.parser import HTMLParser
 from pathlib import Path
@@ -17,6 +18,7 @@ from pydantic import BaseModel, Field
 from ..services.forms import FormField
 from .page import Page
 from .scan import scan_form
+from .sitecheck import ApplyError, GoneError, LoginRequired, gone, login_wall, visible_text
 
 # Only checks a person has to solve. Invisible reCAPTCHA v3/Enterprise (Ashby, Greenhouse load it on every
 # form) and Cloudflare's background script are not challenges: matching the word "captcha" stopped every
@@ -48,6 +50,14 @@ class ApplierCfg(BaseModel):
     # submitting (never during a fill), and a page with no form fields is fine.
     click_on_submit: bool = False
     fields_optional: bool = False
+    # hh response popup (seen live 2026-12-05): a resume list (radio `resumeId`), a warning when the chosen
+    # resume is hidden from employers, «Добавить сопроводительное» and a letter textarea.
+    resume_radio: str | None = None                     # radio group name of the resumes
+    resume_hidden_warning: str | None = None            # selector of "make the resume visible"
+    letter_toggle: str | None = None                    # opens the letter field
+    letter_input: str | None = None                     # the letter field
+    login_selectors: list[str] = Field(default_factory=list)   # signed out: the owner has to sign in
+    questions_selectors: list[str] = Field(default_factory=list)  # employer's test questions: by hand
 
 
 class AppliersCfg(BaseModel):
@@ -73,8 +83,8 @@ _CONFIRM_URL = re.compile(r"confirm|thank|success|submitted|applied", re.I)
 _FIELD_ERROR = re.compile(r'<[^>]+class="[^"]*(?:error|invalid)[^"]*"[^>]*>\s*([^<]{3,200}?)\s*<', re.I)
 
 
-class ApplyError(Exception):
-    pass
+
+LETTER_KEY = "@letter"     # hh: the cover letter for the response popup, resolved like a form field
 
 
 class _Links(HTMLParser):
@@ -144,10 +154,35 @@ class Applier:
     def __init__(self, cfg: ApplierCfg, page: Page):
         self.cfg = cfg
         self.page = page
+        self.letter: str | None = None
+        self.job_title: str = ""
+
+    def text(self) -> str:
+        """What a person sees on the page (scripts and hidden nodes do not count)."""
+        read = getattr(self.page, "visible_text", None)
+        return read() if read is not None else visible_text(self.page.html())
+
+    def _cookies(self) -> None:
+        decline = getattr(self.page, "decline_cookies", None)
+        if decline is not None:
+            with contextlib.suppress(Exception):
+                decline()
+
+    def check_page(self) -> None:
+        """A gone posting or a sign-in wall stops here, before anything is filled or clicked."""
+        why = gone(getattr(self.page, "last_status", None), self.text())
+        if why:
+            raise GoneError(f"the posting is gone ({why})")
+        if any(self.page.exists(s) for s in self.cfg.login_selectors):
+            raise LoginRequired(f"sign in needed on {urlsplit(self.page.url()).hostname}")
+        html = self.page.html()
+        if login_wall(self.page.url(), html, self.text(), has_form=looks_like_application(scan_form(html))):
+            raise LoginRequired(f"sign in needed on {urlsplit(self.page.url()).hostname}")
 
     def open(self, url: str) -> None:
         self.page.goto(url.rstrip("/") + self.cfg.url_suffix if self.cfg.url_suffix else url)
         self.page.wait(self.cfg.settle_s)
+        self.check_page()
         for sel in ([] if self.cfg.click_on_submit else self.cfg.reveal_clicks):
             if not self.page.exists(sel):
                 raise ApplyError(f"reveal selector not found: {sel}")
@@ -155,6 +190,7 @@ class Applier:
             self.page.wait(self.cfg.settle_s)
         if self.cfg.follow_apply_links:
             self._follow_to_form()
+            self.check_page()
 
     def _follow_to_form(self) -> None:
         """Board or careers page -> the employer's application form, through its "Apply" link."""
@@ -183,8 +219,11 @@ class Applier:
         return any('data-size="invisible"' not in m.group(0).lower() for m in _WIDGET.finditer(html))
 
     def scan(self) -> list[FormField]:
+        self._cookies()
         if self.cfg.click_on_submit:
-            return []          # hh: the vacancy page's own inputs (search, filters) are not the response
+            # hh: the vacancy page's own inputs (search, filters) are not the response; only the letter
+            # for its popup is asked for, so the VM resolves it like any field (the tailored letter).
+            return [FormField(key=LETTER_KEY, label="Cover letter", kind="textarea")] if self.cfg.letter_input else []
         fields = scan_form(self.page.html())
         for _ in range(5):                       # single-page apps (Ashby) draw the form late
             if fields:
@@ -206,8 +245,12 @@ class Applier:
         """answers: [{"key", "value"}] from the VM. `files` maps artifact values to local paths."""
         kinds = {f.key: f.kind for f in fields}
         labels = {f.key: f.label for f in fields}
+        self._cookies()
         for a in answers:
             key, value = a["key"], a["value"]
+            if key == LETTER_KEY:
+                self.letter = value            # typed into the hh popup at submit time
+                continue
             kind = kinds.get(key, "text")
             if kind == "file":
                 local = files.get(value)
@@ -239,9 +282,10 @@ class Applier:
             return self._submit_by_reveal()
         if not self.page.exists(self.cfg.submit):
             raise ApplyError(f"submit selector not found: {self.cfg.submit}")
+        self._cookies()
         before = self.page.url()
         self._seen_before = {p for p in [*self.cfg.confirm_patterns, *DEFAULT_CONFIRM]
-                             if re.search(p, self.page.html(), re.I)}       # e.g. in the job's own text
+                             if re.search(p, self.text(), re.I)}            # e.g. in the job's own text
         self.clicked = True                     # from here on the outcome is unknown, whatever raises
         self.page.click(self.cfg.submit)
         for _ in range(8):                      # a confirmation, a code prompt or field errors: up to ~20 s
@@ -257,7 +301,9 @@ class Applier:
         return False
 
     def _submit_by_reveal(self) -> bool:
-        """hh: «Откликнуться» (maybe the response itself), then the popup's submit when one opens."""
+        """hh: «Откликнуться» opens a popup (resume choice, letter) or, with one resume, may send at once.
+        Sent only when hh itself shows the response as done; a popup still open, a sign-in page or the
+        employer's questions mean nothing went out."""
         if self.confirmed():
             return True                              # already responded to this vacancy
         sel = next((s for s in self.cfg.reveal_clicks if self.page.exists(s)), None)
@@ -265,17 +311,73 @@ class Applier:
             raise ApplyError(f"no response button: {', '.join(self.cfg.reveal_clicks)}")
         before = self.page.url()
         self._seen_before = {p for p in [*self.cfg.confirm_patterns, *DEFAULT_CONFIRM]
-                             if re.search(p, self.page.html(), re.I)}
+                             if re.search(p, self.text(), re.I)}
         self.clicked = True                          # from here on it may have gone out
         self.page.click(sel)
         for _ in range(8):
             self.page.wait(self.cfg.settle_s + 0.5)
+            if self.page.exists(self.cfg.submit):    # the popup: nothing is sent until its own button
+                self.clicked = False
+                return self._popup_submit(before)
+            stop = self._nothing_sent_yet()
+            if stop is not None:
+                self.clicked = False
+                raise stop
             if self.confirmed(before):
                 return True
-            if self.page.exists(self.cfg.submit):    # a popup: covering letter / resume choice
-                self.page.click(self.cfg.submit)
-                self.page.wait(self.cfg.settle_s)
-                return self.confirmed(before)
+        return False
+
+    def _nothing_sent_yet(self) -> ApplyError | None:
+        if "/account/login" in self.page.url() or any(self.page.exists(s) for s in self.cfg.login_selectors):
+            return LoginRequired("sign in to hh needed")
+        if any(self.page.exists(s) for s in self.cfg.questions_selectors):
+            return ApplyError("the employer asks test questions before the response: apply by hand")
+        return None
+
+    def _visible(self, selector: str | None) -> bool:
+        if not selector:
+            return False
+        vis = getattr(self.page, "visible", None)
+        return vis(selector) if vis is not None else self.page.exists(selector)
+
+    def _choose_resume(self) -> None:
+        """The resume closest to the job title; one hh hides from this employer is replaced by the next
+        visible one (the owner's rule: never change a resume's visibility, use a visible resume)."""
+        labels = getattr(self.page, "radio_labels", None)
+        pick = getattr(self.page, "pick_radio", None)
+        if not self.cfg.resume_radio or labels is None or pick is None:
+            if self._visible(self.cfg.resume_hidden_warning):
+                raise ApplyError("hh: the chosen resume is hidden from employers and no other can be chosen")
+            return
+        titles = labels(self.cfg.resume_radio)
+        for i in rank_resumes(titles, self.job_title):
+            pick(self.cfg.resume_radio, i)
+            if not self._visible(self.cfg.resume_hidden_warning):
+                self.resume = titles[i]
+                return
+        raise ApplyError("hh: every resume is hidden from employers (visibility) — not sent")
+
+    def _popup_submit(self, before: str) -> bool:
+        self._choose_resume()
+        if self.letter and self.cfg.letter_input:
+            if not self._visible(self.cfg.letter_input) and self.cfg.letter_toggle and self.page.exists(
+                    self.cfg.letter_toggle):
+                self.page.click(self.cfg.letter_toggle)
+                self.page.wait(1)
+            if self._visible(self.cfg.letter_input):
+                self.page.fill(self.cfg.letter_input, self.letter)
+        self.clicked = True
+        self.page.click(self.cfg.submit)
+        for _ in range(8):
+            self.page.wait(self.cfg.settle_s + 0.5)
+            popup_open = self._visible(self.cfg.submit)
+            if self.confirmed(before) and not popup_open:
+                return True
+            if popup_open and _ in (3, 7):
+                errors = self.form_errors()
+                if errors:                            # the popup refused it: nothing went out
+                    self.rejected = True
+                    raise ApplyError("hh refused the response: " + "; ".join(errors[:3]))
         return False
 
     def form_errors(self) -> list[str]:
@@ -302,7 +404,9 @@ class Applier:
             self.page.click(self.cfg.submit)
 
     def confirmed(self, before_url: str | None = None) -> bool:
-        html = self.page.html()
+        """Visible confirmation only: text a person can read or a done-marker element. Strings in scripts
+        (hh ships its translations, «Резюме доставлено» included, in the page) never count."""
+        html = self.text()
         seen_before = getattr(self, "_seen_before", set())
         if any(re.search(p, html, re.I) for p in [*self.cfg.confirm_patterns, *DEFAULT_CONFIRM]
                if p not in seen_before):
@@ -311,3 +415,10 @@ class Applier:
         if before_url and url != before_url and _CONFIRM_URL.search(url):
             return True
         return any(self.page.exists(s) for s in self.cfg.confirm_selectors)
+
+
+def rank_resumes(titles: list[str], job_title: str) -> list[int]:
+    """Resume indexes, the best match for the job title first (shared words), page order on a tie."""
+    words = set(re.findall(r"[\w+#]+", job_title.lower()))
+    score = [len(words & set(re.findall(r"[\w+#]+", t.lower()))) for t in titles]
+    return sorted(range(len(titles)), key=lambda i: (-score[i], i))

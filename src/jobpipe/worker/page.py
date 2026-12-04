@@ -22,11 +22,8 @@ from pathlib import Path
 from typing import Protocol
 
 from ..adapters.captcha import widget_solved
+from .sitecheck import COOKIE_DECLINE, COOKIE_SAVE, COOKIE_SETTINGS, GONE_NET, GoneError
 
-COOKIE_DECLINE = __import__("re").compile(
-    r"^(?:reject(?: all)?(?: cookies)?|decline(?: all)?|deny(?: all)?|only (?:necessary|essential|required)"
-    r"(?: cookies)?|(?:use|accept) (?:only )?(?:necessary|essential|required) cookies(?: only)?|necessary only|"
-    r"отклонить(?: все)?|только (?:необходимые|обязательные))$", 2)    # 2 = re.IGNORECASE
 OFFSCREEN = (-32000, -32000)
 ONSCREEN = {"left": 80, "top": 60, "width": 1280, "height": 900}
 TYPE_MAX = 400        # longer texts (a cover letter) are pasted at once, as a person would paste them
@@ -154,25 +151,67 @@ class PlaywrightPage:
 
     # --- Page ---------------------------------------------------------------------------------
 
+    last_status: int | None = None
+
     def goto(self, url: str) -> None:
-        self._page.goto(url, wait_until="domcontentloaded")
+        try:
+            resp = self._page.goto(url, wait_until="domcontentloaded")
+        except Exception as e:                      # a dead domain is a gone posting, not an incident
+            if GONE_NET.search(str(e)):
+                raise GoneError(f"site unreachable: {GONE_NET.search(str(e)).group(0)}") from e
+            raise
+        self.last_status = resp.status if resp is not None else None
         self._pause(1.0, 3.0)                       # read the page before touching it
         self.decline_cookies()
 
-    def decline_cookies(self) -> bool:
-        """A cookie banner over the form makes clicks time out. Choose the most private option it offers
-        (reject / necessary only) or close it; consent is never given on the owner's behalf."""
-        rx = COOKIE_DECLINE
+    def _press(self, rx) -> bool:
         for frame in [self._page, *[f for f in self._page.frames if f != self._page.main_frame]]:
-            try:
-                btn = frame.get_by_role("button", name=rx).first
-                if btn.count() and btn.is_visible():
-                    btn.click(timeout=3000)
-                    self._pause(0.3, 0.8)
-                    return True
-            except Exception:
-                continue
+            for role in ("button", "link"):
+                try:
+                    btn = frame.get_by_role(role, name=rx).first
+                    if btn.count() and btn.is_visible():
+                        btn.click(timeout=3000)
+                        self._pause(0.3, 0.8)
+                        return True
+                except Exception:
+                    continue
         return False
+
+    def decline_cookies(self) -> bool:
+        """A cookie banner over the form makes clicks time out. The most private option it offers:
+        reject / necessary only; else open its settings and save them as they are (optional cookies are
+        off there by default). Banners appear late, so the applier calls this again before each step."""
+        if self._press(COOKIE_DECLINE):
+            return True
+        if self._press(COOKIE_SETTINGS):
+            self._press(COOKIE_DECLINE)             # some settings panels have "reject all" too
+            return self._press(COOKIE_SAVE) or True
+        return False
+
+    def visible_text(self) -> str:
+        try:
+            return self._page.inner_text("body", timeout=5000)
+        except Exception:
+            return ""
+
+    def visible(self, selector: str) -> bool:
+        loc = self._page.locator(selector)
+        return any(loc.nth(i).is_visible() for i in range(min(loc.count(), 5)))
+
+    def radio_labels(self, name: str) -> list[str]:
+        """Labels of a radio group (hh: the resumes in the response popup), in page order."""
+        out = []
+        loc = self._page.locator(f"input[type=radio][name='{name}']")
+        for i in range(loc.count()):
+            out.append(" ".join(loc.nth(i).evaluate("e => (e.closest('label') || e.parentElement).innerText")
+                                .split()))
+        return out
+
+    def pick_radio(self, name: str, index: int) -> None:
+        loc = self._page.locator(f"input[type=radio][name='{name}']").nth(index)
+        target = loc.locator("xpath=ancestor::label[1]")
+        (target if target.count() else loc).click(force=True)
+        self._pause(0.4, 1.0)
 
     def html(self) -> str:
         return self._page.content()

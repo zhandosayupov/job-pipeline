@@ -16,12 +16,13 @@ _MIGRATION_RE = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 def connect(path: Path | str) -> sqlite3.Connection:
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), isolation_level=None, timeout=10.0, check_same_thread=False)
+    conn = sqlite3.connect(str(path), isolation_level=None, timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     # busy_timeout must come first: the bot, the worker API, the timers and the parser all open
     # connections in parallel, and every PRAGMA below takes the database lock. Without it (it used
     # to be set last) the very first PRAGMA could fail with "database is locked" under load.
-    conn.execute("PRAGMA busy_timeout=10000")
+    # 30 s: a collect batch or a checkpoint can hold the write lock for >10 s on the 1 GB VM (seen 2026-12)
+    conn.execute("PRAGMA busy_timeout=30000")
     # Must precede the first CREATE TABLE to take effect; retention then reclaims space with
     # `PRAGMA incremental_vacuum` instead of a full VACUUM (which needs 2x disk).
     conn.execute("PRAGMA auto_vacuum=INCREMENTAL")

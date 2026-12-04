@@ -140,12 +140,18 @@ def test_todo_queue_undo_and_summary(app_cfg, clock):
     job(conn, clock, "auto", score=90, company="Gamma", url=gh + "3")          # goes by itself
     job(conn, clock, "low", score=40, company="Low", url=gh + "4")            # below todo_min_score
     p = job(conn, clock, "p", score=95, company="IMC", protected=1, url=gh + "5")
-    assert [r["id"] for r in cards.todo_rows(conn, app_cfg)] == ["p", "a", "b"]
-    text, btns = cards.todo_card(conn, app_cfg)
-    assert "Ждут решения: 3" in text and btns[0][0][1] == f"t:draft:{p}"
+    job(conn, clock, "p2", score=50, company="Optiver", protected=1, url=gh + "6")
+    assert [r["id"] for r in cards.todo_rows(conn, app_cfg)] == ["a", "b"]       # protected: own queue
+    assert [r["id"] for r in cards.todo_rows(conn, app_cfg, protected=True)] == ["p", "p2"]
+    text, btns = cards.todo_card(conn, app_cfg, protected=True)
+    assert "Protected ждут решения: 2" in text and btns[0][0][1] == f"tp:draft:{p}"
+    assert not any("Protect" in t for row in btns for t, _ in row)            # protect: command only
     cards.todo_later(conn, clock, p)                                          # «Позже»: to the end, kept
-    assert [r["id"] for r in cards.todo_rows(conn, app_cfg)] == ["a", "b", "p"]
+    assert [r["id"] for r in cards.todo_rows(conn, app_cfg, protected=True)] == ["p2", "p"]
     assert "снова первая" in cards.undo_job_action(conn, clock, app_cfg, "later", p)
+    text, btns = cards.todo_card(conn, app_cfg)
+    assert "Ждут решения: 2" in text and btns[0][0][1] == f"t:go:{a}"
+    assert not any("Protect" in t for row in btns for t, _ in row)
     cards.handle_job_action(conn, clock, app_cfg, "skip", b)
     text, btns = cards.todo_card(conn, app_cfg, "⏭ Beta", ("skip", b))
     assert text.startswith("⏭ Beta") and btns[-1] == [("↩️ Вернуть", f"u:skip:{b}")]
@@ -239,3 +245,30 @@ def test_cards_are_capped_per_run_best_first(tmp_path, clock):
     assert "Co14" in n.messages[0] and "ещё 5" in n.messages[-1]          # best score first, rest counted
     sent = [r[0] for r in conn.execute("SELECT id FROM jobs WHERE json_extract(data_json, '$.card_sent')")]
     assert "t:0" not in sent and len(sent) == 10
+
+
+def test_dashboard_never_reposted_on_a_passing_edit_failure(app_cfg, clock):
+    """A rate limit or "message is not modified" used to post and pin a new dashboard every time."""
+    from jobpipe.adapters.notifier.telegram import RecordingNotifier
+    from jobpipe.services import dashboard
+
+    conn = open_db(app_cfg.paths.db_path, clock)
+    n = RecordingNotifier()
+    assert dashboard.refresh(conn, app_cfg, clock, n) and len(n.pinned) == 1
+    n.edit = lambda *a, **k: None                                             # 429 / network
+    conn.execute("UPDATE control SET value = 'x' WHERE key = ?", (dashboard.KEY_HASH,))
+    assert dashboard.refresh(conn, app_cfg, clock, n)
+    assert len(n.posted) == 1 and len(n.pinned) == 1
+
+
+def test_telegram_edit_tells_unchanged_from_gone():
+    import httpx
+
+    from jobpipe.adapters.notifier.telegram import TelegramNotifier
+
+    replies = iter([{"ok": False, "description": "Bad Request: message is not modified: same"},
+                    {"ok": False, "description": "Bad Request: message to edit not found"},
+                    {"ok": False, "description": "Too Many Requests: retry after 5"}])
+    client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=next(replies))))
+    t = TelegramNotifier("t", 1, client=client)
+    assert t.edit(5, "x") is True and t.edit(5, "x") is False and t.edit(5, "x") is None

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import time
 from collections.abc import Callable
 
@@ -16,6 +17,9 @@ from ...ports.notifier import Buttons
 log = logging.getLogger(__name__)
 
 MAX_LEN = 4000  # Telegram's limit is 4096 characters
+
+
+_GONE_MSG = re.compile(r"message to edit not found|message can.t be edited|MESSAGE_ID_INVALID", re.I)
 
 
 class TelegramNotifier:
@@ -60,7 +64,9 @@ class TelegramNotifier:
         return False
 
     def _api(self, method: str, body: dict) -> dict | None:
-        """One Bot API call; the result object, or None on any failure (the token stays out of logs)."""
+        """One Bot API call; the result object, or None on any failure (the token stays out of logs).
+        The refusal text is kept in `last_error` (edit() tells "not modified" from "message gone")."""
+        self.last_error = ""
         url = self._url.rsplit("/", 1)[0] + "/" + method
         try:
             resp = self.client.post(url, json=body)
@@ -69,6 +75,9 @@ class TelegramNotifier:
             log.error("telegram call failed", extra={"data": {"method": method, "error": type(e).__name__}})
             return None
         if not data.get("ok"):
+            self.last_error = str(data.get("description") or "")
+            if "message is not modified" in self.last_error:
+                return {}                     # the same text again: nothing to change, not a failure
             log.warning("telegram call refused", extra={"data": {"method": method,
                                                                  "error": str(data.get("description"))[:200]}})
             return None
@@ -84,10 +93,14 @@ class TelegramNotifier:
                                       "disable_web_page_preview": True, "reply_markup": self._markup(buttons)})
         return (r or {}).get("message_id")
 
-    def edit(self, message_id: int, text: str, buttons: Buttons | None = None) -> bool:
+    def edit(self, message_id: int, text: str, buttons: Buttons | None = None) -> bool | None:
+        """True: edited (or already the same). False: the message is gone (deleted, not found), so a new
+        one is needed. None: a passing failure (429, network, 5xx): keep the message, try later."""
         r = self._api("editMessageText", {"chat_id": self.chat_id, "message_id": message_id, "text": text[:MAX_LEN],
                                           "disable_web_page_preview": True, "reply_markup": self._markup(buttons)})
-        return r is not None
+        if r is not None:
+            return True
+        return False if _GONE_MSG.search(getattr(self, "last_error", "")) else None
 
     def pin(self, message_id: int) -> bool:
         return self._api("pinChatMessage", {"chat_id": self.chat_id, "message_id": message_id,

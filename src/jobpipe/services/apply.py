@@ -43,6 +43,8 @@ class FillResult(BaseModel):
     ok: bool
     error: str | None = None
     captcha: bool = False
+    gone: bool = False                      # the posting is closed/expired/404: skipped without a message
+    login: bool = False                     # the site wants the owner signed in
     manifest_hash: str | None = None
     screenshot: str | None = None          # path on the VM after upload
 
@@ -52,6 +54,8 @@ class SubmitResult(BaseModel):
     confirmed: bool = False                 # a confirmation page/text was seen afterwards
     changed: bool = False                   # the form differs from the approved manifest: not clicked
     error: str | None = None
+    gone: bool = False
+    login: bool = False
     screenshot: str | None = None
     new_fields: list[FormField] = Field(default_factory=list)
 
@@ -236,6 +240,9 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     if r.screenshot:
         data.setdefault("screenshots", []).append(r.screenshot)
         _save(conn, app_id, data)
+    if not r.ok and (r.gone or r.login):
+        _gone_or_login(conn, clock, notifier, app_id, job, r, expected="filling")
+        return None
     if not r.ok and r.captcha and data.get("captcha_retries", 0) < CAPTCHA_RETRIES:
         # The owner did not solve it in time: the worker moves on to other sites, this one waits
         # 30 minutes and is tried again (a fresh page often has no challenge). Nothing was sent.
@@ -259,12 +266,9 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     data = _app_data(conn, app_id)
     from . import questions
 
-    new = questions.record(conn, clock, app_id, job["company"], data.get("form", {}).get("unanswered", []))
-    if new and (len(questions.open_ids(conn)) == len(new) or questions.nudge_due(conn, clock)):
-        # The queue was empty: one message with the first question. Otherwise the open queue message
-        # already walks through them, and the dashboard shows how many wait.
-        q_text, q_buttons = questions.next_card(conn, clock, cfg)
-        notifier.send(q_text, buttons=q_buttons)
+    # New questions go to the LLM batch pass of the next apply run first (ADR 0032); the owner hears
+    # only about what it could not answer (ask_owner_after_batch).
+    questions.record(conn, clock, app_id, job["company"], data.get("form", {}).get("unanswered", []))
     data["decision"] = {"route": d.route.value, "reasons": d.reasons}
     _save(conn, app_id, data)
     rowid = conn.execute("SELECT rowid FROM applications WHERE id = ?", (app_id,)).fetchone()[0]
@@ -305,6 +309,7 @@ def _start_submit(conn, clock, queue: Queue, app_id: str, expected: str) -> bool
     _save(conn, app_id, data)
     transition(conn, clock, "application", app_id, "submitting", expected=expected, actor="apply")
     queue.enqueue(SUBMIT, {"app_id": app_id, "platform": data.get("platform"), "url": form_url(_job(conn, app_id)),
+                           "title": _job(conn, app_id)["title"],
                            "manifest_hash": data.get("form", {}).get("hash")},
                   idempotency_key=f"submit:{app_id}:{data['submit_attempt']}", max_attempts=1)
     return True
@@ -456,6 +461,10 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
               + _approval_text(title, job["url"], _app_data(conn, app_id), []), r.screenshot,
               buttons=[[("🚀 Отправить", f"s:ok:{rowid}"), ("✋ Не отправлять", f"s:no:{rowid}")]])
         return "changed"
+    if not r.clicked and (r.gone or r.login):
+        se.resolve(key, "reset", actor="apply")  # nothing went out
+        _gone_or_login(conn, clock, notifier, app_id, job, r, expected="submitting")
+        return "gone" if r.gone else "login"
     if not r.clicked:
         se.resolve(key, "reset", actor="apply")  # failed before the click: nothing went out, may retry
         transition(conn, clock, "application", app_id, "apply_failed", expected="submitting", actor="worker",
@@ -482,3 +491,58 @@ def workers_status(conn: sqlite3.Connection, clock: Clock, stale_s: int = 180) -
     cutoff = iso(clock.now() - timedelta(seconds=stale_s))
     return [(r["id"], r["last_seen"] >= cutoff, r["last_seen"])
             for r in conn.execute("SELECT id, last_seen FROM workers ORDER BY id").fetchall()]
+
+
+def answer_questions(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, notifier: Notifier, router, kb) -> dict:
+    """The batch pass over new form questions (ADR 0032), then one message with the first question left for
+    the owner, if the queue was empty before or the last reminder is old (never a burst of cards)."""
+    from . import questions
+
+    before = len(questions.open_ids(conn)) - questions.untried(conn)
+    out = questions.auto_answer(conn, clock, cfg, router, kb)
+    if out["for_owner"] and (before <= 0 or questions.nudge_due(conn, clock)):
+        q_text, q_buttons = questions.next_card(conn, clock, cfg,
+                                                f"🤖 Ответил сам из базы знаний: {out['answered']}." if out["answered"]
+                                                else "")
+        notifier.send(q_text, buttons=q_buttons)
+    return out
+
+
+LOGIN_RETRY_H, LOGIN_RETRIES, LOGIN_NOTE_H = 6, 4, 24
+
+
+def _gone_or_login(conn, clock, notifier, app_id: str, job, r, expected: str) -> None:
+    """A closed/expired/404 posting is normal: the job is closed and the application withdrawn without a
+    message (the dashboard and /funnel count them). A sign-in wall waits for the owner: one message per
+    site a day, and the application is tried again every 6 hours, at most 4 times."""
+    from urllib.parse import urlsplit
+
+    if r.gone:
+        transition(conn, clock, "application", app_id, "withdrawn", expected=expected, actor="worker",
+                   data={"gone": (r.error or "")[:200]})
+        if job["state"] not in ("closed",):
+            transition(conn, clock, "job", job["id"], "closed", actor="worker", data={"gone": (r.error or "")[:200]})
+        return
+    data = _app_data(conn, app_id)
+    data["login_retries"] = data.get("login_retries", 0) + 1
+    host = urlsplit(job["url"]).hostname or "сайт"
+    if data["login_retries"] > LOGIN_RETRIES:
+        _save(conn, app_id, data)
+        transition(conn, clock, "application", app_id, "apply_failed", expected=expected, actor="worker",
+                   data={"error": "sign in needed"})
+        return
+    data["deferred_until"] = iso(clock.now() + timedelta(hours=LOGIN_RETRY_H))
+    _save(conn, app_id, data)
+    if expected == "submitting":
+        transition(conn, clock, "application", app_id, "awaiting_approval", expected=expected, actor="worker",
+                   data={"reason": "sign in needed"})
+        expected = "awaiting_approval"
+    transition(conn, clock, "application", app_id, "ready", expected=expected, actor="worker",
+               data={"deferred": ["sign in needed"], "login": host})
+    flag = f"login.noted.{host}"
+    last = control.get_flag(conn, flag) or ""
+    if not last or last < iso(clock.now() - timedelta(hours=LOGIN_NOTE_H)):
+        control.set_flag(conn, clock, flag, iso(clock.now()), actor="apply")
+        _send(notifier, f"🔑 Нужно войти на {host} в браузере воркера (на ноутбуке), иначе не подать.\n"
+              f"Заявки туда повторю сами каждые {LOGIN_RETRY_H} ч. Пример: {job['company']} — {job['title']}",
+              r.screenshot)
