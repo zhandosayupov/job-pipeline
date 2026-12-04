@@ -27,7 +27,8 @@ from pydantic import BaseModel, Field
 from ..clock import Clock, iso
 from ..config.settings import AppConfig
 from ..ports.notifier import Notifier
-from . import control
+from . import app_data, control
+from .app_data import ApplicationData
 from .events import transition
 from .kb import KnowledgeBase
 from .llm_router import LLMUnavailable
@@ -269,17 +270,15 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBas
             transition(conn, clock, "application", app["id"], "draft", expected="tailoring", actor="tailor",
                        data={"retry": "llm unavailable"})
             break
-        data = json.loads(app["data_json"] or "{}")
-        data.update({"artifacts": r.artifacts, "notes": r.notes, "blocked": r.blocked,
-                     "tailored_at": iso(clock.now())})
-        conn.execute("UPDATE applications SET data_json = ? WHERE id = ?",
-                     (json.dumps(data, ensure_ascii=False), app["id"]))
+        data = ApplicationData.from_json(app["data_json"])
+        data.artifacts, data.notes, data.blocked = r.artifacts, r.notes, r.blocked
+        data.tailored_at = iso(clock.now())
+        app_data.save(conn, app["id"], data)
         if r.blocked:
             transition(conn, clock, "application", app["id"], "draft", expected="tailoring", actor="tailor",
                        data={"blocked": r.blocked})
-            data["blocked_notified"] = True
-            conn.execute("UPDATE applications SET data_json = ? WHERE id = ?",
-                         (json.dumps(data, ensure_ascii=False), app["id"]))
+            data.blocked_notified = True
+            app_data.save(conn, app["id"], data)
             # A blocked draft is not retried automatically (that would repeat the same question every
             # run): the owner adds the missing facts to kb/facts.yaml and presses «Переделать».
             notifier.send(
@@ -291,9 +290,8 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBas
         else:
             transition(conn, clock, "application", app["id"], "ready", expected="tailoring", actor="tailor")
             auto_approve(conn, clock, cfg, create=False)       # threshold approvals, before deciding
-            data = json.loads(conn.execute("SELECT data_json FROM applications WHERE id = ?",
-                                           (app["id"],)).fetchone()[0] or "{}")
-            if data.get("manual") or not data.get("approved_cv"):
+            data = app_data.load(conn, app["id"])
+            if data.manual or not data.approved_cv:
                 send_application_card(conn, notifier, app["id"])   # the owner submits it, or must approve
             # else: approved by «В работу» or the threshold; the dashboard counts it, no card
         results.append(r)

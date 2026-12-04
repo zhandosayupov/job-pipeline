@@ -19,7 +19,9 @@ from pathlib import Path
 from ..clock import Clock
 from ..config.settings import AppConfig
 from ..ports.notifier import Buttons, Notifier
+from . import app_data
 from . import protected as prot
+from .app_data import ApplicationData
 from .events import create_entity, record_event, transition
 from .text import norm_company
 
@@ -103,9 +105,10 @@ def handle_job_action(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, ac
         manual = bool(row["protected"]) or action == "draft"
         # «В работу» is the owner's one decision: CV and letter need no second approval (they still
         # pass the truth gate, and the submit still goes through decide_apply()).
+        data = ApplicationData(manual=manual, **({} if manual else {"approved_cv": True}))
         create_entity(conn, clock, "application", app_id, actor="owner",
                       columns={"job_id": row["id"], "idempotency_key": key},
-                      data={"manual": manual, **({} if manual else {"approved_cv": True})})
+                      data=data.model_dump(exclude_unset=True))
         return (f"🛠 {title}: черновик готовлю, подашь сам." if manual
                 else f"✅ {title}: в работе — CV, письмо и подача без тебя.")
     if action == "skip":
@@ -264,11 +267,9 @@ def auto_approve(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, create:
         if not handle_job_action(conn, clock, cfg, "go", row["rowid"]).startswith("✅"):
             continue
         app_id = f"app:{row['id']}"
-        data = json.loads(conn.execute("SELECT data_json FROM applications WHERE id = ?", (app_id,)).fetchone()[0]
-                          or "{}")
-        data["auto_approved"] = True
-        conn.execute("UPDATE applications SET data_json = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False),
-                                                                           app_id))
+        data = app_data.load(conn, app_id)
+        data.auto_approved = True
+        app_data.save(conn, app_id, data)
         record_event(conn, clock, entity="application", entity_id=app_id, kind="auto_selected", actor="policy",
                      data={"score": json.loads(row["data_json"] or "{}").get("label", {}).get("score"),
                            "threshold": threshold})
@@ -277,13 +278,12 @@ def auto_approve(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, create:
     for app in conn.execute(
             f"SELECT a.id, a.data_json FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.state = 'ready' "
             f"AND j.protected = 0 AND {score} >= ?", (threshold,)).fetchall():
-        data = json.loads(app["data_json"] or "{}")
-        if data.get("approved_cv") or data.get("manual") or data.get("blocked"):
+        data = ApplicationData.from_json(app["data_json"])
+        if data.approved_cv or data.manual or data.blocked:
             continue
-        data["approved_cv"] = True
-        data["auto_approved"] = True
-        conn.execute("UPDATE applications SET data_json = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False),
-                                                                           app["id"]))
+        data.approved_cv = True
+        data.auto_approved = True
+        app_data.save(conn, app["id"], data)
         record_event(conn, clock, entity="application", entity_id=app["id"], kind="approved", actor="policy",
                      data={"what": "cv_letter", "threshold": threshold})
         approved += 1
@@ -333,8 +333,8 @@ def agreement(conn: sqlite3.Connection) -> tuple[int, int]:
 def application_card_text(conn: sqlite3.Connection, app_id: str) -> tuple[str, dict]:
     app = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
     job = conn.execute("SELECT * FROM jobs WHERE id = ?", (app["job_id"],)).fetchone()
-    data = json.loads(app["data_json"] or "{}")
-    arts = data.get("artifacts", {})
+    data = ApplicationData.from_json(app["data_json"])
+    arts = data.artifacts
     plan = {}
     if arts.get("plan") and Path(arts["plan"]).exists():
         plan = json.loads(Path(arts["plan"]).read_text(encoding="utf-8"))
@@ -354,7 +354,7 @@ def application_card_text(conn: sqlite3.Connection, app_id: str) -> tuple[str, d
         lines.append("Пробелы: " + "; ".join(gaps[:5]))
     if letter:
         lines += ["", "Письмо:", letter]
-    for n in data.get("notes", [])[:5]:
+    for n in data.notes[:5]:
         lines.append(f"ℹ️ {n}")
     return "\n".join(lines), arts
 
@@ -374,21 +374,19 @@ def handle_app_action(conn: sqlite3.Connection, clock: Clock, action: str, rowid
     app = conn.execute("SELECT rowid, * FROM applications WHERE rowid = ?", (rowid,)).fetchone()
     if app is None:
         return "Заявка не найдена."
-    data = json.loads(app["data_json"] or "{}")
+    data = ApplicationData.from_json(app["data_json"])
     if action == "ok":
         if app["state"] != "ready":
             return f"Заявка в состоянии {app['state']}: одобрять нечего."
-        data["approved_cv"] = True
-        conn.execute("UPDATE applications SET data_json = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False),
-                                                                           app["id"]))
+        data.approved_cv = True
+        app_data.save(conn, app["id"], data)
         record_event(conn, clock, entity="application", entity_id=app["id"], kind="approved", actor="owner",
                      data={"what": "cv_letter"})
         return "✅ CV и письмо одобрены. Подача — S4 (по политике автономии)."
     if action == "redo":
-        data.pop("approved_cv", None)
-        data["blocked"] = []
-        conn.execute("UPDATE applications SET data_json = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False),
-                                                                           app["id"]))
+        data.clear("approved_cv")
+        data.blocked = []
+        app_data.save(conn, app["id"], data)
         if app["state"] == "ready":
             transition(conn, clock, "application", app["id"], "tailoring", expected="ready", actor="owner")
             transition(conn, clock, "application", app["id"], "draft", expected="tailoring", actor="owner")

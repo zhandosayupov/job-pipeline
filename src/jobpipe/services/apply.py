@@ -26,7 +26,8 @@ from pydantic import BaseModel, Field
 from ..clock import Clock, iso
 from ..config.settings import AppConfig
 from ..ports.notifier import Notifier
-from . import control
+from . import app_data, control
+from .app_data import ApplicationData
 from .events import record_event, transition
 from .forms import FormField, Resolution, resolve
 from .kb import KnowledgeBase
@@ -98,12 +99,12 @@ def policy_level(cfg: AppConfig) -> str:
     return cfg.policy.autonomy.get("apply", "L1")
 
 
-def _app_data(conn, app_id) -> dict:
-    return json.loads(conn.execute("SELECT data_json FROM applications WHERE id = ?", (app_id,)).fetchone()[0] or "{}")
+def _app_data(conn, app_id) -> ApplicationData:
+    return app_data.load(conn, app_id)
 
 
-def _save(conn, app_id, data) -> None:
-    conn.execute("UPDATE applications SET data_json = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False), app_id))
+def _save(conn, app_id, data: ApplicationData) -> None:
+    app_data.save(conn, app_id, data)
 
 
 def _job(conn, app_id) -> sqlite3.Row:
@@ -128,14 +129,14 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
     rows = conn.execute("SELECT rowid, * FROM applications WHERE state = 'ready' ORDER BY updated_at LIMIT ?",
                         (limit,)).fetchall()
     for app in rows:
-        data = json.loads(app["data_json"] or "{}")
-        if cfg.policy.require_cv_approval and not data.get("approved_cv"):
+        data = ApplicationData.from_json(app["data_json"])
+        if cfg.policy.require_cv_approval and not data.approved_cv:
             continue
-        if data.get("deferred_until") and data["deferred_until"] > now:
+        if data.deferred_until and data.deferred_until > now:
             continue
-        if data.get("dry_run_done") and control.is_dry_run(conn, data.get("platform", "")):
+        if data.dry_run_done and control.is_dry_run(conn, data.platform or ""):
             continue    # one dry-run report per application until dry run is switched off (S4 review)
-        if not (data.get("artifacts") or {}).get("pdf") and not data.get("manual"):
+        if not data.artifacts.get("pdf") and not data.manual:
             # Made before tectonic: only a .tex, which forms reject (Ashby drops it silently). Build the
             # PDF first: back to draft, the next tailor run renders it.
             transition(conn, clock, "application", app["id"], "tailoring", expected="ready", actor="apply",
@@ -145,14 +146,14 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
         job = _job(conn, app["id"])
         platform = platform_of(job["url"], job["source"])
         if platform not in cfg.policy.apply_platforms:
-            if not data.get("manual_notified"):
+            if not data.manual_notified:
                 notifier.send(f"Подай вручную: {job['company']} — {job['title']}\n{job['url']}\n"
                               f"(платформа {platform or 'неизвестна'}: автоподачи нет). CV и письмо в карточке выше.")
-                data["manual_notified"] = True
+                data.manual_notified = True
                 _save(conn, app["id"], data)
             continue
-        data["platform"] = platform
-        data["attempt"] = data.get("attempt", 0) + 1
+        data.platform = platform
+        data.attempt += 1
         _save(conn, app["id"], data)
         transition(conn, clock, "application", app["id"], "filling", expected="ready", actor="apply")
         # An earlier attempt's fill task may still be pending (it was deferred or its worker vanished).
@@ -160,12 +161,12 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
         for old in conn.execute(
                 "SELECT id FROM tasks WHERE type = ? AND status IN ('pending', 'running') "
                 "AND json_extract(payload_json, '$.app_id') = ? AND idempotency_key != ?",
-                (FILL, app["id"], f"fill:{app['id']}:{data['attempt']}")).fetchall():
+                (FILL, app["id"], f"fill:{app['id']}:{data.attempt}")).fetchall():
             conn.execute("UPDATE tasks SET status = 'dead', last_error = 'superseded by a newer fill attempt', "
                          "lease_owner = NULL, lease_until = NULL, updated_at = ? WHERE id = ?",
                          (iso(clock.now()), old["id"]))
         queue.enqueue(FILL, {"app_id": app["id"], "platform": platform, "url": form_url(job)},
-                      idempotency_key=f"fill:{app['id']}:{data['attempt']}", max_attempts=2)
+                      idempotency_key=f"fill:{app['id']}:{data.attempt}", max_attempts=2)
         out.append(app["id"])
     return out
 
@@ -177,13 +178,13 @@ def resolve_for(conn: sqlite3.Connection, cfg: AppConfig, kb: KnowledgeBase, app
                 fields: list[FormField]) -> Resolution:
     job = _job(conn, app_id)
     data = _app_data(conn, app_id)
-    arts = data.get("artifacts", {})
+    arts = data.artifacts
     letter = Path(arts["letter"]).read_text(encoding="utf-8") if arts.get("letter") else None
     job_data = json.loads(job["data_json"] or "{}")
     res = resolve(fields, kb, cfg.policy, job_country=job["country"], lang=job_data.get("lang", "en"),
                   cv_path=f"artifact:{app_id}:pdf" if arts.get("pdf") else None, letter=letter,
                   posting_salary=job_data.get("salary"))
-    data["form"] = {
+    data.form = {
         "manifest": res.manifest(), "hash": res.manifest_hash(),
         "unanswered": [f.model_dump() for f in res.unanswered],
         "topics_asked": sorted(res.topics_asked), "topics_preapproved": sorted(res.topics_preapproved),
@@ -217,13 +218,13 @@ def _similar(conn, app_id, job) -> bool:
 def facts_for(conn, clock, cfg, app_id) -> ApplyFacts:
     data = _app_data(conn, app_id)
     job = _job(conn, app_id)
-    form = data.get("form", {})
-    platform = data.get("platform", "")
+    form = data.form
+    platform = data.platform or ""
     status = control.SideEffects(conn, clock).status(side_effect_key(conn, app_id))
     return ApplyFacts(
-        platform=platform, protected=bool(job["protected"]) or bool(data.get("manual")),
+        platform=platform, protected=bool(job["protected"]) or data.manual,
         dry_run=control.is_dry_run(conn, platform), paused=control.is_paused(conn),
-        already_applied=status in ("done", "unknown", "planned"), truth_ok=not data.get("blocked"),
+        already_applied=status in ("done", "unknown", "planned"), truth_ok=not data.blocked,
         unanswered_questions=len(form.get("unanswered", [])), similar_role_warning=_similar(conn, app_id, job),
         applied_today=_applied_today(conn, clock, cfg, platform),
         topics_asked=frozenset(form.get("topics_asked", [])),
@@ -238,16 +239,16 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     data = _app_data(conn, app_id)
     title = f"{job['company']} — {job['title']}"
     if r.screenshot:
-        data.setdefault("screenshots", []).append(r.screenshot)
+        data.screenshots = [*data.screenshots, r.screenshot]
         _save(conn, app_id, data)
     if not r.ok and (r.gone or r.login):
         _gone_or_login(conn, clock, notifier, app_id, job, r, expected="filling")
         return None
-    if not r.ok and r.captcha and data.get("captcha_retries", 0) < CAPTCHA_RETRIES:
+    if not r.ok and r.captcha and data.captcha_retries < CAPTCHA_RETRIES:
         # The owner did not solve it in time: the worker moves on to other sites, this one waits
         # 30 minutes and is tried again (a fresh page often has no challenge). Nothing was sent.
-        data["captcha_retries"] = data.get("captcha_retries", 0) + 1
-        data["deferred_until"] = iso(clock.now() + timedelta(minutes=CAPTCHA_RETRY_MIN))
+        data.captcha_retries += 1
+        data.deferred_until = iso(clock.now() + timedelta(minutes=CAPTCHA_RETRY_MIN))
         _save(conn, app_id, data)
         transition(conn, clock, "application", app_id, "ready", expected="filling", actor="worker",
                    data={"deferred": ["captcha not solved"], "captcha": True})
@@ -255,7 +256,7 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     if not r.ok:
         transition(conn, clock, "application", app_id, "apply_failed", expected="filling", actor="worker",
                    data={"error": (r.error or "")[:300], "captcha": r.captcha})
-        if (r.error or "").startswith("no form fields") and data.get("platform") == "generic":
+        if (r.error or "").startswith("no form fields") and data.platform == "generic":
             _send(notifier, f"📝 Подай вручную: {title}\nНа странице нет формы заявки и ссылки «Apply» "
                   f"(пост в канале, тред, письмо). CV и письмо готовы.\n{job['url']}", r.screenshot)
             return None
@@ -268,8 +269,8 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
 
     # New questions go to the LLM batch pass of the next apply run first (ADR 0032); the owner hears
     # only about what it could not answer (ask_owner_after_batch).
-    questions.record(conn, clock, app_id, job["company"], data.get("form", {}).get("unanswered", []))
-    data["decision"] = {"route": d.route.value, "reasons": d.reasons}
+    questions.record(conn, clock, app_id, job["company"], data.form.get("unanswered", []))
+    data.decision = {"route": d.route.value, "reasons": d.reasons}
     _save(conn, app_id, data)
     rowid = conn.execute("SELECT rowid FROM applications WHERE id = ?", (app_id,)).fetchone()[0]
     if d.route is Route.SUBMIT:
@@ -288,7 +289,7 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
               d.reasons), r.screenshot, buttons=[[("👌 Понятно", f"s:dry:{rowid}")]])
     elif d.route is Route.DEFER:
         if not control.is_paused(conn):        # a pause just waits for /resume; the daily cap waits 12 h
-            data["deferred_until"] = iso(clock.now() + timedelta(hours=12))
+            data.deferred_until = iso(clock.now() + timedelta(hours=12))
             _save(conn, app_id, data)
         transition(conn, clock, "application", app_id, "ready", expected="filling", actor="apply",
                    data={"deferred": d.reasons})
@@ -305,18 +306,18 @@ def _start_submit(conn, clock, queue: Queue, app_id: str, expected: str) -> bool
     if not se.plan(key, "submit", {"app_id": app_id}):
         return False  # already reserved: never submit twice
     data = _app_data(conn, app_id)
-    data["submit_attempt"] = data.get("submit_attempt", 0) + 1  # a returned form may be approved again
+    data.submit_attempt += 1  # a returned form may be approved again
     _save(conn, app_id, data)
     transition(conn, clock, "application", app_id, "submitting", expected=expected, actor="apply")
-    queue.enqueue(SUBMIT, {"app_id": app_id, "platform": data.get("platform"), "url": form_url(_job(conn, app_id)),
+    queue.enqueue(SUBMIT, {"app_id": app_id, "platform": data.platform, "url": form_url(_job(conn, app_id)),
                            "title": _job(conn, app_id)["title"],
-                           "manifest_hash": data.get("form", {}).get("hash")},
-                  idempotency_key=f"submit:{app_id}:{data['submit_attempt']}", max_attempts=1)
+                           "manifest_hash": data.form.get("hash")},
+                  idempotency_key=f"submit:{app_id}:{data.submit_attempt}", max_attempts=1)
     return True
 
 
-def _approval_text(title: str, url: str, data: dict, reasons: list[str]) -> str:
-    form = data.get("form", {})
+def _approval_text(title: str, url: str, data: ApplicationData, reasons: list[str]) -> str:
+    form = data.form
     lines = [f"Заявка: {title}", url, ""]
     if reasons:
         lines.append("Почему нужен ты: " + "; ".join(reasons))
@@ -363,7 +364,7 @@ def owner_decision(conn: sqlite3.Connection, clock: Clock, queue: Queue, action:
             return "Эта вакансия уже подавалась (ключ занят): второй раз не отправляю."
         record_event(conn, clock, entity="application", entity_id=app["id"], kind="approved", actor="owner",
                      data={"what": "submit"})
-        unanswered = [f["label"] for f in json.loads(app["data_json"] or "{}").get("form", {}).get("unanswered", [])
+        unanswered = [f["label"] for f in ApplicationData.from_json(app["data_json"]).form.get("unanswered", [])
                       if f.get("required")]
         if unanswered:
             return ("🚀 В очереди, но в форме есть обязательные вопросы без ответа: " + "; ".join(unanswered)[:300]
@@ -372,7 +373,7 @@ def owner_decision(conn: sqlite3.Connection, clock: Clock, queue: Queue, action:
         return "🚀 Отправка поставлена в очередь воркера."
     if action == "dry":
         data = _app_data(conn, app["id"])
-        data["dry_run_done"] = True
+        data.dry_run_done = True
         _save(conn, app["id"], data)
         transition(conn, clock, "application", app["id"], "ready", expected="awaiting_approval", actor="owner")
         return "👌 Ок. Выключи dry run для платформы (/dryrun <платформа> off), чтобы отправлять по-настоящему."
@@ -387,11 +388,10 @@ def retry_unknown(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig | None,
     if cfg is None or cfg.policy.interrupted_submits != "retry":
         return False
     data = _app_data(conn, app_id)
-    if data.get("unknown_retries", 0) >= 1:
+    if data.unknown_retries >= 1:
         return False
-    data["unknown_retries"] = data.get("unknown_retries", 0) + 1
-    for k in ("form", "decision", "changed_refills"):
-        data.pop(k, None)
+    data.unknown_retries += 1
+    data.clear("form", "decision", "changed_refills")
     _save(conn, app_id, data)
     control.SideEffects(conn, clock).resolve(side_effect_key(conn, app_id), "reset", actor="apply")
     transition(conn, clock, "application", app_id, "apply_failed", expected="submit_unknown", actor="apply",
@@ -399,7 +399,7 @@ def retry_unknown(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig | None,
     job = _job(conn, app_id)
     transition(conn, clock, "application", app_id, "filling", expected="apply_failed", actor="apply")
     Queue(conn, clock, cfg.settings.queue).enqueue(
-        FILL, {"app_id": app_id, "platform": data.get("platform") or platform_of(job["url"], job["source"]),
+        FILL, {"app_id": app_id, "platform": data.platform or platform_of(job["url"], job["source"]),
                "url": form_url(job)}, idempotency_key=f"fill:{app_id}:unknown-retry", max_attempts=2)
     return True
 
@@ -434,20 +434,19 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
     se = control.SideEffects(conn, clock)
     data = _app_data(conn, app_id)
     if r.screenshot:
-        data.setdefault("screenshots", []).append(r.screenshot)
+        data.screenshots = [*data.screenshots, r.screenshot]
         _save(conn, app_id, data)
     if r.changed and not r.clicked:
         se.resolve(key, "reset", actor="apply")  # nothing went out
         if kb is not None and r.new_fields:
             resolve_for(conn, cfg, kb, app_id, r.new_fields)
         data = _app_data(conn, app_id)
-        auto = (data.get("decision") or {}).get("route") == Route.SUBMIT.value   # L2, not the owner's Approve
-        if auto and data.get("changed_refills", 0) < 1:
+        auto = (data.decision or {}).get("route") == Route.SUBMIT.value   # L2, not the owner's Approve
+        if auto and data.changed_refills < 1:
             # The answers moved on since the fill (a question answered, a rule added): fill again
             # once, quietly; the new fill goes through decide_apply() like the first one.
-            data["changed_refills"] = data.get("changed_refills", 0) + 1
-            for k in ("form", "decision"):
-                data.pop(k, None)
+            data.changed_refills += 1
+            data.clear("form", "decision")
             _save(conn, app_id, data)
             transition(conn, clock, "application", app_id, "awaiting_approval", expected="submitting",
                        actor="worker", data={"reason": "form changed"})
@@ -524,14 +523,14 @@ def _gone_or_login(conn, clock, notifier, app_id: str, job, r, expected: str) ->
             transition(conn, clock, "job", job["id"], "closed", actor="worker", data={"gone": (r.error or "")[:200]})
         return
     data = _app_data(conn, app_id)
-    data["login_retries"] = data.get("login_retries", 0) + 1
+    data.login_retries += 1
     host = urlsplit(job["url"]).hostname or "сайт"
-    if data["login_retries"] > LOGIN_RETRIES:
+    if data.login_retries > LOGIN_RETRIES:
         _save(conn, app_id, data)
         transition(conn, clock, "application", app_id, "apply_failed", expected=expected, actor="worker",
                    data={"error": "sign in needed"})
         return
-    data["deferred_until"] = iso(clock.now() + timedelta(hours=LOGIN_RETRY_H))
+    data.deferred_until = iso(clock.now() + timedelta(hours=LOGIN_RETRY_H))
     _save(conn, app_id, data)
     if expected == "submitting":
         transition(conn, clock, "application", app_id, "awaiting_approval", expected=expected, actor="worker",

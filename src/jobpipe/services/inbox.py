@@ -35,6 +35,7 @@ from . import calendar as cal
 from . import control
 from . import reply as replymod
 from . import triage as tr
+from .app_data import ApplicationData
 from .events import create_entity, record_event, transition
 from .kb import KnowledgeBase
 from .llm_router import LLMUnavailable
@@ -766,7 +767,7 @@ def remind(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, notifier: Not
                                          (conv["application_id"],)).fetchone()
                         if j:
                             lines.append(f"{j['company']} — {j['title']}\n{j['url']}")
-                            arts = json.loads(j["data_json"] or "{}").get("artifacts", {})
+                            arts = ApplicationData.from_json(j["data_json"]).artifacts
                             if arts.get("pdf") or arts.get("tex"):
                                 lines.append(f"Отправленное CV: {arts.get('pdf') or arts.get('tex')}")
                     # at most once, also when the inbox run and the hourly selfcheck overlap (S7 review)
