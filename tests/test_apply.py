@@ -882,6 +882,15 @@ def test_emailed_code_is_taken_from_the_mailbox_and_entered_without_a_tap(env, a
                         "It expires in 10 minutes.", clock.now()))
     assert api.take_code() == "56529053" and api.take_code() is None   # handed out once
     assert "Код 56529053 найден в почте" in " ".join(notifier.messages)
+    # The next application's click: a new prompt searches the mailbox again (the first code once
+    # blocked every later lookup).
+    clock.advance(600)
+    api.heartbeat("laptop", {"captcha": "https://x/job2", "state": "waiting for the e-mailed code (x)",
+                             "code_since": clock.now().isoformat()})
+    clock.advance(16)
+    mailbox.append(mail("Security code for your application to Beta", "Your security code is 33334444.",
+                        clock.now()))
+    assert api.take_code() == "33334444"
 
 
 def test_security_code_mail_is_parsed_and_stale_codes_are_left_alone(env, app_cfg, clock):
