@@ -47,7 +47,7 @@ def build(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock) -> tuple[str, 
         "",
         f"🗂 Вакансии ждут решения: {todo}" + (f" · 🛡 protected: {todo_prot} ← /protected" if todo_prot else ""),
         f"❓ Вопросы из форм ждут ответа: {open_q}" + ("  ← /questions" if open_q else ""),
-        f"📨 Ждут тебя по заявкам: {waiting_apps}" + ("  ← проверь карточки" if waiting_apps else ""),
+        f"📨 Ждут тебя по заявкам: {waiting_apps}" + ("  ← /pending" if waiting_apps else ""),
         f"✍️ Ответы рекрутерам на проверку: {convs}" + ("  ← /inbox" if convs else ""),
         "",
         "Заявки: в подготовке {p} · готовы {r} · у воркера {f} · отправлено {a} (сегодня {t})".format(
@@ -64,6 +64,8 @@ def build(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock) -> tuple[str, 
                      f"(сигнал {worker['last_seen'][11:16]} UTC)")
     lines.append("🧪 Dry run (без отправки): " + (", ".join(dry) if dry else "выключен везде"))
     buttons: Buttons = [[(f"🗂 Разобрать ({todo})", "t:next:0")]] if todo else []
+    if waiting_apps:
+        buttons.append([(f"📨 Заявки ({waiting_apps})", "p:next:0")])
     if open_q:
         buttons.append([(f"❓ Ответить на вопросы ({open_q})", "q:next:0")])
     buttons.append([("🔄 Обновить", "d:refresh:0")])
