@@ -331,6 +331,7 @@ the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
 | [0012](adr/0012-captcha-human.md) | captcha and security checks are solved by the owner |
 | [0031](adr/0031-captcha-auto-solver.md) | captcha: free local solver first, the owner as fallback; auto e-mail code |
 | [0032](adr/0032-autonomy-batch-answers-and-page-checks.md) | form questions to the LLM in batches first; `/protected` queue; gone/login/cookie page checks; hh popup; one pinned dashboard |
+| [0033](adr/0033-form-answers-by-rule.md) | form questions settled by rule (demographics, worked-at, consent, profile facts) before the LLM |
 | [0013](adr/0013-single-telegram-bot.md) | one Telegram bot for control, approvals, worker status, Mini App |
 | [0014](adr/0014-kill-switch.md) | kill switch: DB flag + SIGTERM/SIGKILL of recorded runs |
 | [0015](adr/0015-logging.md) | JSON logs to journald with a redaction filter |

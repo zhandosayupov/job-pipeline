@@ -267,6 +267,7 @@ def refill(conn: sqlite3.Connection, clock: Clock, app_ids: list[str]) -> int:
 
 AUTO_BATCH = 10
 SAVED_PER_BATCH = 25       # the saved answers closest to the batch's questions: the prompt fits Groq's 8K TPM
+FACTS_PER_BATCH = 15       # the facts closest to the batch's questions (same word-overlap search)
 _WORD = re.compile(r"[\w+#]{3,}")
 
 
@@ -351,16 +352,22 @@ def auto_answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, router, 
     class Batch(BaseModel):
         items: list[Item] = Field(default_factory=list)
 
+    out = {"tried": 0, "answered": 0, "for_owner": 0, "error": None, "by_rule": 0}
+    out["by_rule"] = _by_rule(conn, clock, cfg, kb)
+    out["answered"] += out["by_rule"]
     rows = conn.execute("SELECT * FROM questions WHERE state = 'open' AND auto_tried_at IS NULL "
                         "ORDER BY created_at, id LIMIT ?", (limit,)).fetchall()
-    out = {"tried": 0, "answered": 0, "for_owner": 0, "error": None}
     if not rows:
         return out
     saved = _saved_answers(kb)
-    facts_txt = "\n".join(f"{f.id}: {f.statement}" for f in kb.facts) or "(none)"
+    # facts searched the same way as saved answers: by words shared with the batch's questions
+    fact_docs = [("", " ".join([f.statement, *f.tech, *f.tags]), "") for f in kb.facts]
     for start in range(0, len(rows), AUTO_BATCH):
         chunk = rows[start:start + AUTO_BATCH]
-        near = _closest_saved(saved, [r["label"] for r in chunk])
+        labels = [r["label"] for r in chunk]
+        near = _closest_saved(saved, labels)
+        facts_txt = "\n".join(f"{kb.facts[i].id}: {kb.facts[i].statement}"
+                              for i in _closest_saved(fact_docs, labels, k=FACTS_PER_BATCH)) or "(none)"
         saved_txt = "\n".join(f"{i}: [{saved[i][0]}] {saved[i][1][:120]} -> {saved[i][2][:150]}"
                               for i in near) or "(none)"
         qs = [{"id": r["id"], "question": r["label"], "kind": r["kind"],
@@ -398,3 +405,27 @@ def _company_of(conn: sqlite3.Connection, q: sqlite3.Row) -> str:
 
 def untried(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM questions WHERE state = 'open' AND auto_tried_at IS NULL").fetchone()[0]
+
+
+def _by_rule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb) -> int:
+    """Open questions settled by rule (services.derive, ADR 0033), tried or not: no LLM call."""
+    from .derive import derive
+
+    n = 0
+    for r in conn.execute("SELECT * FROM questions WHERE state = 'open' ORDER BY id").fetchall():
+        company, source = _company_of(conn, r), _source_of(conn, r)
+        value = derive(r["label"], r["kind"], json.loads(r["options_json"] or "[]"), kb, cfg.policy,
+                       company=company, source=source)
+        if value:
+            answer(conn, clock, cfg, r["id"], value, by_owner=False)
+            n += 1
+    return n
+
+
+def _source_of(conn: sqlite3.Connection, q: sqlite3.Row) -> str:
+    apps = json.loads(q["app_ids_json"] or "[]")
+    if not apps:
+        return ""
+    row = conn.execute("SELECT j.source FROM jobs j JOIN applications a ON a.job_id = j.id WHERE a.id = ?",
+                       (apps[0],)).fetchone()
+    return row["source"] if row else ""

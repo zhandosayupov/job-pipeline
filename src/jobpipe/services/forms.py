@@ -274,7 +274,9 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                     if rx.search(label):
                         value, source = _profile_value(kind, kb), "profile"
                         break
-                if value is None:
+                from .derive import names_own_employer
+
+                if value is None and not names_own_employer(label, kb):
                     a = kb.answer_for(label)
                     if a:
                         value = a.answer_ru if lang == "ru" and a.answer_ru else a.answer
