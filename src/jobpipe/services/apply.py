@@ -46,6 +46,7 @@ class FillResult(BaseModel):
     captcha: bool = False
     gone: bool = False                      # the posting is closed/expired/404: skipped without a message
     login: bool = False                     # the site wants the owner signed in
+    infra: bool = False                     # the worker could not start its browser: retried later
     manifest_hash: str | None = None
     screenshot: str | None = None          # path on the VM after upload
 
@@ -57,6 +58,7 @@ class SubmitResult(BaseModel):
     error: str | None = None
     gone: bool = False
     login: bool = False
+    infra: bool = False
     screenshot: str | None = None
     new_fields: list[FormField] = Field(default_factory=list)
 
@@ -241,6 +243,9 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     if r.screenshot:
         data.screenshots = [*data.screenshots, r.screenshot]
         _save(conn, app_id, data)
+    if not r.ok and r.infra:
+        worker_broken(conn, clock, notifier, app_id, r.error or "", expected="filling")
+        return None
     if not r.ok and (r.gone or r.login):
         _gone_or_login(conn, clock, notifier, app_id, job, r, expected="filling")
         return None
@@ -460,6 +465,10 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
               + _approval_text(title, job["url"], _app_data(conn, app_id), []), r.screenshot,
               buttons=[[("🚀 Отправить", f"s:ok:{rowid}"), ("✋ Не отправлять", f"s:no:{rowid}")]])
         return "changed"
+    if not r.clicked and r.infra:
+        se.resolve(key, "reset", actor="apply")  # the browser never opened: nothing went out
+        worker_broken(conn, clock, notifier, app_id, r.error or "", expected="submitting")
+        return "infra"
     if not r.clicked and (r.gone or r.login):
         se.resolve(key, "reset", actor="apply")  # nothing went out
         _gone_or_login(conn, clock, notifier, app_id, job, r, expected="submitting")
@@ -545,3 +554,26 @@ def _gone_or_login(conn, clock, notifier, app_id: str, job, r, expected: str) ->
         _send(notifier, f"🔑 Нужно войти на {host} в браузере воркера (на ноутбуке), иначе не подать.\n"
               f"Заявки туда повторю сами каждые {LOGIN_RETRY_H} ч. Пример: {job['company']} — {job['title']}",
               r.screenshot)
+
+
+INFRA_RETRY_MIN, INFRA_NOTE_H = 30, 6
+
+
+def worker_broken(conn, clock, notifier, app_id: str, error: str, expected: str) -> None:
+    """The laptop worker could not run the task (its browser did not start, or it died three times on
+    it): the application goes back to `ready` for a later attempt, and the owner hears once in 6 hours,
+    not once per application."""
+    data = _app_data(conn, app_id)
+    data.deferred_until = iso(clock.now() + timedelta(minutes=INFRA_RETRY_MIN))
+    _save(conn, app_id, data)
+    if expected == "submitting":
+        transition(conn, clock, "application", app_id, "awaiting_approval", expected=expected, actor="worker",
+                   data={"reason": "worker broken"})
+        expected = "awaiting_approval"
+    transition(conn, clock, "application", app_id, "ready", expected=expected, actor="worker",
+               data={"deferred": ["worker broken"], "error": error[:200]})
+    last = control.get_flag(conn, "worker.broken_noted") or ""
+    if notifier is not None and (not last or last < iso(clock.now() - timedelta(hours=INFRA_NOTE_H))):
+        control.set_flag(conn, clock, "worker.broken_noted", iso(clock.now()), actor="apply")
+        _send(notifier, "🛠 Воркер на ноутбуке не может работать, заявки ждут и будут повторены сами.\n"
+              f"{error[:300]}\nОбычно лечится: uv sync --group worker --group userbot")

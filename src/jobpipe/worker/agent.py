@@ -161,7 +161,14 @@ class Worker:
             res = {"ok": False, "error": f"no applier for {platform}"} if kind == "fill" else \
                 {"clicked": False, "error": f"no applier for {platform}"}
             return self.core.result(task, kind, res, None)
-        page = self.page_factory(platform)
+        try:
+            page = self.page_factory(platform)
+        except Exception as e:   # no browser (Playwright missing or broken): nothing was opened or sent
+            log.exception("browser did not start")
+            err = f"browser did not start: {type(e).__name__}: {str(e)[:200]}"
+            res = ({"ok": False, "error": err, "infra": True} if task["type"] == "apply.fill"
+                   else {"clicked": False, "error": err, "infra": True})
+            return self.core.result(task, "fill" if task["type"] == "apply.fill" else "submit", res, None)
         self._clicking = False
         try:
             applier = Applier(acfg, page)

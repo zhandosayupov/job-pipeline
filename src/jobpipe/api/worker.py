@@ -183,7 +183,14 @@ class WorkerAPI:
             if control.is_paused(conn):
                 return None
             q = Queue(conn, self.clock, self.cfg.settings.queue)
-            q.reclaim_expired()
+            for dead in q.reclaim_expired().dead:
+                # A fill that killed the worker three times: its application must not stay in `filling`
+                # forever; it goes back to `ready` for a later attempt (a dead submit is submit_lost()).
+                app_id = dead.payload.get("app_id")
+                row = (conn.execute("SELECT state FROM applications WHERE id = ?", (app_id,)).fetchone()
+                       if dead.type == ap.FILL and app_id else None)
+                if row is not None and row["state"] == "filling":
+                    ap.worker_broken(conn, self.clock, self.notifier, app_id, dead.last_error or "", "filling")
             while True:
                 t = q.lease(f"worker:{worker[:64]}", types)
                 if t is None:

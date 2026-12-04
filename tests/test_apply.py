@@ -1054,3 +1054,31 @@ def _filling_app(env, app_cfg, clock):
     conn, _q, _api, notifier, _ap = env
     transition(conn, clock, "application", "app:gh:acme:1", "filling")
     return conn, notifier, "app:gh:acme:1"
+
+
+def test_browser_that_does_not_start_defers_the_application_with_one_message(env, app_cfg, clock):
+    from jobpipe.services import apply as ap
+
+    conn, q, api, notifier, appliers = env
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    core = FakeCore(api)
+
+    def broken(platform):
+        raise ModuleNotFoundError("No module named 'playwright'")
+
+    worker = Worker(WorkerCfg(core_url="x", token="t"), appliers, core, broken, sleep=lambda s: None)
+    worker.handle(core.lease())
+    assert state(conn) == "ready" and data(conn)["deferred_until"]
+    assert len(notifier.messages) == 1 and "Воркер" in notifier.messages[0]
+
+
+def test_dead_fill_task_puts_its_application_back(env, app_cfg, clock):
+    from jobpipe.services import apply as ap
+
+    conn, q, api, notifier, _ = env
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    for _ in range(app_cfg.settings.queue.max_reclaims):
+        assert api.lease_once("laptop") is not None          # the worker dies each time
+        clock.advance(app_cfg.settings.queue.lease_seconds + 1)
+    assert api.lease_once("laptop") is None
+    assert state(conn) == "ready"
