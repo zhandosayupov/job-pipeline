@@ -94,8 +94,12 @@ class OwnerOnly(BaseMiddleware):
 
 class BotService:
     def __init__(self, cfg: AppConfig, clock: Clock | None = None):
+        import threading
+
         self.cfg = cfg
         self.clock = clock or SystemClock()
+        self._dash_lock = threading.Lock()
+        self._dash_pending = False
 
     def _conn(self):
         return closing(connect(self.cfg.paths.db_path))
@@ -231,7 +235,7 @@ class BotService:
                 note = cards.handle_job_action(conn, self.clock, self.cfg, action, rowid)
                 undo = (action, rowid)
             text, buttons = cards.todo_card(conn, self.cfg, note, undo, protected=protected)
-        self.refresh_dashboard()
+        self.refresh_dashboard_soon()
         return text, buttons
 
     def pending(self, action: str = "next", rowid: int = 0) -> tuple[str, list]:
@@ -243,7 +247,7 @@ class BotService:
                 note = ap.pending_action(conn, self.clock, Queue(conn, self.clock, self.cfg.settings.queue),
                                          action, rowid)
             text, buttons = ap.pending_card(conn, note)
-        self.refresh_dashboard()
+        self.refresh_dashboard_soon()
         return text, buttons
 
     def undo(self, action: str, rowid: int) -> tuple[str, list]:
@@ -253,8 +257,28 @@ class BotService:
             note = cards.undo_job_action(conn, self.clock, self.cfg, action, rowid)
             row = conn.execute("SELECT protected FROM jobs WHERE rowid = ?", (rowid,)).fetchone()
             text, buttons = cards.todo_card(conn, self.cfg, note, protected=bool(row and row["protected"]))
-        self.refresh_dashboard()
+        self.refresh_dashboard_soon()
         return text, buttons
+
+    def refresh_dashboard_soon(self, delay_s: float = 3.0) -> None:
+        """After a tap: refresh the pinned dashboard in the background, once for a burst of taps, so
+        the next card shows at once (the refresh counts every queue and calls Telegram)."""
+        import threading
+
+        with self._dash_lock:
+            if self._dash_pending:
+                return
+            self._dash_pending = True
+
+        def run() -> None:
+            import time
+
+            time.sleep(delay_s)
+            with self._dash_lock:
+                self._dash_pending = False
+            self.refresh_dashboard()
+
+        threading.Thread(target=run, daemon=True).start()
 
     def refresh_dashboard(self) -> None:
         from ..adapters.notifier.telegram import TelegramNotifier
@@ -296,8 +320,12 @@ class BotService:
                 note = questions.llm_answer(conn, self.clock, self.cfg, qid, router_factory(self.cfg, conn, kb)(), kb)
             elif action == "x":
                 note = questions.skip(conn, self.clock, qid)
+            elif action == "u":
+                note = questions.undo(conn, self.clock, self.cfg, qid)
             text, buttons = questions.next_card(conn, self.clock, self.cfg, note)
-        self.refresh_dashboard()
+            if action in ("a", "l") and note.startswith("✅"):
+                buttons = [*buttons, [("↩️ Отменить ответ", f"q:u:{qid}")]]
+        self.refresh_dashboard_soon()
         return text, buttons
 
     def code_pending(self) -> bool:
@@ -349,7 +377,9 @@ class BotService:
             else:
                 note = questions.answer(conn, self.clock, self.cfg, qid, text)
             out = questions.next_card(conn, self.clock, self.cfg, note)
-        self.refresh_dashboard()
+            if note.startswith("✅"):
+                out = (out[0], [*out[1], [("↩️ Отменить ответ", f"q:u:{qid}")]])
+        self.refresh_dashboard_soon()
         return out
 
     def app_action(self, action: str, rowid: int) -> str:

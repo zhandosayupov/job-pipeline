@@ -508,7 +508,9 @@ def answer_questions(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, not
     from . import questions
 
     before = len(questions.open_ids(conn)) - questions.untried(conn)
+    swept = questions.sweep(conn, clock, cfg, kb)     # questions the KB answers since they were asked
     out = questions.auto_answer(conn, clock, cfg, router, kb)
+    out["answered"] += swept
     out["refilled"] = refill_answerable(conn, clock, cfg, kb)
     if out["for_owner"] and (before <= 0 or questions.nudge_due(conn, clock)):
         q_text, q_buttons = questions.next_card(conn, clock, cfg,

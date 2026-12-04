@@ -11,7 +11,6 @@ Not asked here: salary (policy.yaml sends it to the owner per application) and o
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 import shutil
@@ -39,7 +38,9 @@ def pattern_for(label: str, company: str | None = None) -> str:
     """A regex for this question: whitespace-tolerant, the company name generalised."""
     text = " ".join(label.replace("*", " ").split()).strip().lower()
     rx = re.escape(text).replace(r"\ ", r"\s+")
-    if company:
+    from .derive import _WORKED_AT
+
+    if company and not _WORKED_AT.search(text):     # "worked at Snowflake?" is about Snowflake only
         name = re.escape(" ".join(company.split()).lower()).replace(r"\ ", r"\s+")
         if name and name in rx:
             rx = rx.replace(name, ".+")
@@ -116,10 +117,8 @@ def sweep(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb) -> int:
 def next_card(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, note: str = "") -> tuple[str, Buttons]:
     """The first open question as one message the owner answers in place; after an answer the same
     message becomes the next question."""
-    from . import kb as kbmod
-
-    with contextlib.suppress(Exception):          # a broken kb must not hide the queue
-        sweep(conn, clock, cfg, kbmod.load(Path(cfg.paths.home) / "kb"))
+    # No sweep here: it loaded the KB and resolved every open question on each tap (slow with 140 open).
+    # The apply run sweeps before its batch pass (apply.answer_questions).
     ids = open_ids(conn)
     head = (note + "\n\n") if note else ""
     if not ids:
@@ -429,3 +428,48 @@ def _source_of(conn: sqlite3.Connection, q: sqlite3.Row) -> str:
     row = conn.execute("SELECT j.source FROM jobs j JOIN applications a ON a.job_id = j.id WHERE a.id = ?",
                        (apps[0],)).fetchone()
     return row["source"] if row else ""
+
+
+def undo(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int) -> str:
+    """«↩️ Отменить ответ»: the answer is taken out of kb/answers.yaml and the question asked again.
+    Applications already sent with it are not taken back (that cannot be undone); those still waiting
+    are filled again and come back to the owner with the question."""
+    q = conn.execute("SELECT * FROM questions WHERE id = ?", (qid,)).fetchone()
+    if q is None or q["state"] != "answered":
+        return "Отменять нечего."
+    removed = _remove_answer(cfg, q["pattern"])
+    conn.execute("UPDATE questions SET state = 'open', answer = NULL, answered_at = NULL, auto_tried_at = ? "
+                 "WHERE id = ?", (iso(clock.now()), qid))    # tried: the batch pass must not re-answer it
+    conn.execute("UPDATE questions SET created_at = ? WHERE id = ?", ("0000", qid))   # first in the queue
+    sent = conn.execute(
+        "SELECT count(*) FROM applications WHERE state IN ('submitting','applied','submit_unknown','replied') "
+        "AND id IN (SELECT value FROM json_each(?))", (q["app_ids_json"] or "[]",)).fetchone()[0]
+    return (f"↩️ Ответ «{(q['answer'] or '')[:60]}» отменён" + ("" if removed else " (в answers.yaml его не было)")
+            + ". Вопрос снова в очереди." + (f" Уже отправлено с ним заявок: {sent} — их не вернуть." if sent else ""))
+
+
+def _remove_answer(cfg: AppConfig, pattern: str) -> bool:
+    """Drop the answers.yaml item saved under `pattern`, keeping the rest of the file (and its comments)."""
+    from . import kb as kbmod
+
+    path = _kb_answers_path(cfg)
+    if not path.exists():
+        return False
+    text = path.read_text(encoding="utf-8")
+    parts = re.split(r"(?m)^(?=  - )", text)
+    keep, removed = [], False
+    for part in parts:
+        if part.startswith("  - ") and not removed:
+            try:
+                item = (yaml.safe_load(part) or [{}])[0]
+            except Exception:
+                item = {}
+            if isinstance(item, dict) and pattern in (item.get("question_patterns") or []):
+                removed = True
+                continue
+        keep.append(part)
+    if removed:
+        shutil.copy2(path, path.with_suffix(".yaml.bak"))
+        path.write_text("".join(keep), encoding="utf-8")
+        kbmod.load(path.parent)              # still loads, or this raises before anything else changes
+    return removed
