@@ -180,7 +180,7 @@ def test_batch_reuses_saved_answers_and_facts_one_call(app_cfg, clock):
         "hard problem": {"source": "facts", "answer": fact.statement, "evidence": [fact.id]}})
     out = questions.auto_answer(conn, clock, app_cfg, router, kb)
     assert len(router.calls) == 1                                   # one request for the whole batch
-    assert out == {"tried": 3, "answered": 2, "for_owner": 1, "error": None}
+    assert out == {"tried": 3, "answered": 2, "for_owner": 1, "error": None, "by_rule": 0}
     kb2 = kbmod.load(app_cfg.paths.home / "kb")
     assert kb2.answer_for("How soon could you join us after an offer?").answer == "Two weeks after signing the offer."
     assert [r[0] for r in conn.execute("SELECT label FROM questions WHERE state = 'open'")] == ["Favourite colour?"]

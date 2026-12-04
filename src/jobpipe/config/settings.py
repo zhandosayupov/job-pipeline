@@ -195,6 +195,9 @@ class PolicyCfg(_Model):
     # Where the owner may work without sponsorship: Kazakhstan, and the EAEU states, whose
     # citizens need no work permit in each other's countries.
     work_authorized_countries: list[str] = Field(default_factory=lambda: ["KZ", "AM", "KG", "BY", "RU"])
+    # A form asks about experience the KB does not hold (a tool, a domain): "ask" leaves it to the owner,
+    # "no" answers No/None (ADR 0033). The KB is the source of claims; "no" assumes it is complete.
+    absent_experience: str = "ask"
     # Shortlisted jobs scoring at least this (label score 0-100) on an auto-apply platform, at a
     # company that is not protected, go to work and get their CV approved without the owner's tap.
     # The submit itself still goes through decide_apply() (dry run, caps, truth gate). None = off.
