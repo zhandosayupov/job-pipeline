@@ -198,6 +198,8 @@ class PolicyCfg(_Model):
     # A form asks about experience the KB does not hold (a tool, a domain): "ask" leaves it to the owner,
     # "no" answers No/None (ADR 0033). The KB is the source of claims; "no" assumes it is complete.
     absent_experience: str = "ask"
+    # «🤖 LLM» on a question: after this many failed LLM answers the button is not offered again.
+    question_llm_max_fails: int = 2
     # Shortlisted jobs scoring at least this (label score 0-100) on an auto-apply platform, at a
     # company that is not protected, go to work and get their CV approved without the owner's tap.
     # The submit itself still goes through decide_apply() (dry run, caps, truth gate). None = off.

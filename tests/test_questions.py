@@ -260,3 +260,21 @@ def test_worked_at_answers_stay_with_their_company():
     p = questions.pattern_for("Have you worked at Snowflake in the past?", "Snowflake")
     assert re.search(p, "have you worked at snowflake in the past?", re.I)
     assert not re.search(p, "have you worked at stripe in the past?", re.I)
+
+
+def test_llm_tap_moves_on_at_once_and_stops_after_failures(app_cfg, clock, monkeypatch):
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    svc = BotService(app_cfg, clock)
+    q1, q2 = (questions.record(conn, clock, "app:1", "Acme", [{"label": lbl, "kind": "textarea", "required": True}])[0]
+              for lbl in ("Tell us about a hard bug", "Why Acme?"))
+    started = []
+    monkeypatch.setattr("threading.Thread.start", lambda self: started.append(self))
+    text, _ = svc.question("l", q1)
+    assert "в фоне" in text and "Why Acme" in text                              # the next one, at once
+    assert any(getattr(t, "_target", None) is questions.llm_background for t in started)
+    conn.execute("UPDATE questions SET llm_queued_at = NULL, llm_fails = ? WHERE id = ?",
+                 (app_cfg.policy.question_llm_max_fails, q1))
+    svc.question("x", q2)                                                       # q1 is first again
+    _text, buttons = questions.next_card(conn, clock, app_cfg)
+    assert not any("LLM" in t for row in buttons for t, _ in row)               # no third try
