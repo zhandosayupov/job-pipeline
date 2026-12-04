@@ -117,3 +117,16 @@ def test_submit_tasks_go_before_new_fills(conn, clock, queue_cfg):
     clock.advance(1)
     q.enqueue("apply.submit", {"n": 2}, idempotency_key="s1")
     assert q.lease("w", ["apply.fill", "apply.submit"]).type == "apply.submit"
+
+
+def test_worker_scan_goes_before_older_fills(app_cfg, clock):
+    from jobpipe.adapters.storage.db import open_db
+    from jobpipe.services.queue import Queue
+
+    conn = open_db(app_cfg.paths.db_path, clock)
+    q = Queue(conn, clock, app_cfg.settings.queue)
+    q.enqueue("apply.fill", {"app_id": "a"}, idempotency_key="f1")
+    clock.advance(60)
+    q.enqueue("scan.web", {"source": "hh"}, idempotency_key="s1")
+    clock.advance(1)
+    assert q.lease("worker:x", ["apply.fill", "apply.submit", "scan.web"]).type == "scan.web"
