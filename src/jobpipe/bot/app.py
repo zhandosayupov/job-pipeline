@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 
 COMMANDS = [
     BotCommand(command="todo", description="Разобрать вакансии по одной"),
+    BotCommand(command="protected", description="Protected-вакансии, отдельная очередь"),
     BotCommand(command="questions", description="Вопросы из форм, по одному"),
     BotCommand(command="status", description="Состояние системы"),
     BotCommand(command="shortlist", description="Лучшие вакансии"),
@@ -52,6 +53,7 @@ COMMANDS = [
 HELP = (
     "Команды:\n"
     "/todo — вакансии, которые ждут решения, по одной в одном сообщении (↩️ Вернуть — отменить)\n"
+    "/protected — protected-компании отдельной очередью (в /todo их нет)\n"
     "/questions — вопросы из форм без ответа в базе, каждый задаётся один раз (🤖 LLM — ответ из базы)\n"
     "📌 Закреплённое сообщение — сводка, обновляется само\n"
     "/status — очередь, запуски, LLM, источники, пауза\n"
@@ -212,8 +214,9 @@ class BotService:
 
     # --- /todo: one message the owner taps through --------------------------------------
 
-    def todo(self, action: str = "next", rowid: int = 0) -> tuple[str, list]:
-        """Apply a tap on the /todo card (go, draft, skip, prot, later, next) and return the next card."""
+    def todo(self, action: str = "next", rowid: int = 0, protected: bool = False) -> tuple[str, list]:
+        """Apply a tap on the /todo or /protected card (go, draft, skip, later, next) and return the next
+        card of the same queue."""
         from ..services import cards
 
         with self._conn() as conn:
@@ -222,10 +225,10 @@ class BotService:
                 cards.todo_later(conn, self.clock, rowid)
                 row = conn.execute("SELECT company, title FROM jobs WHERE rowid = ?", (rowid,)).fetchone()
                 note, undo = (f"➡️ {row['company']} — {row['title']}: в конец очереди." if row else ""), ("later", rowid)
-            elif action in ("go", "draft", "skip", "prot"):
+            elif action in ("go", "draft", "skip"):
                 note = cards.handle_job_action(conn, self.clock, self.cfg, action, rowid)
                 undo = (action, rowid)
-            text, buttons = cards.todo_card(conn, self.cfg, note, undo)
+            text, buttons = cards.todo_card(conn, self.cfg, note, undo, protected=protected)
         self.refresh_dashboard()
         return text, buttons
 
@@ -234,7 +237,8 @@ class BotService:
 
         with self._conn() as conn:
             note = cards.undo_job_action(conn, self.clock, self.cfg, action, rowid)
-            text, buttons = cards.todo_card(conn, self.cfg, note)
+            row = conn.execute("SELECT protected FROM jobs WHERE rowid = ?", (rowid,)).fetchone()
+            text, buttons = cards.todo_card(conn, self.cfg, note, protected=bool(row and row["protected"]))
         self.refresh_dashboard()
         return text, buttons
 
@@ -493,6 +497,12 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
         text, buttons = await asyncio.to_thread(service.question, "next")
         await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None)
 
+    @dp.message(Command("protected"))
+    async def _todo_protected(message: Message) -> None:
+        text, buttons = await asyncio.to_thread(service.todo, "next", 0, True)
+        await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None,
+                             disable_web_page_preview=True)
+
     @dp.message(Command("todo"))
     async def _todo(message: Message) -> None:
         text, buttons = await asyncio.to_thread(service.todo)
@@ -515,10 +525,10 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
         except Exception:                           # too old to edit or unchanged: send instead
             await cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
 
-    @dp.callback_query(F.data.startswith("t:"))
+    @dp.callback_query(F.data.startswith("t:") | F.data.startswith("tp:"))
     async def _todo_button(cb: CallbackQuery) -> None:
-        _, action, rowid = cb.data.split(":", 2)
-        text, buttons = await asyncio.to_thread(service.todo, action, int(rowid))
+        pool, action, rowid = cb.data.split(":", 2)
+        text, buttons = await asyncio.to_thread(service.todo, action, int(rowid), pool == "tp")
         await _show_in_place(cb, text, buttons)
 
     @dp.callback_query(F.data.startswith("u:"))
@@ -558,7 +568,7 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
         result = await asyncio.to_thread(service.job_action, action, int(rowid))
         await cb.answer(result[:190])
         if cb.message is not None:
-            undo = [[("↩️ Вернуть", f"u:{action}:{rowid}")]] if action in ("go", "draft", "skip", "prot") else []
+            undo = [[("↩️ Вернуть", f"u:{action}:{rowid}")]] if action in ("go", "draft", "skip") else []
             try:
                 await cb.message.edit_text((cb.message.text or "") + "\n\n" + result,
                                            reply_markup=_keyboard(undo) if undo else None,

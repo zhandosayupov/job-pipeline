@@ -24,7 +24,7 @@ from pathlib import Path
 import httpx
 
 from . import system
-from .appliers import Applier, ApplierCfg, ApplyError
+from .appliers import Applier, ApplierCfg, ApplyError, GoneError, LoginRequired
 from .page import Page, human_pause
 
 log = logging.getLogger("jobpipe.worker")
@@ -182,6 +182,7 @@ class Worker:
             page.close()
 
     def _prepare(self, task, applier: Applier, page: Page, tmp: Path):
+        applier.job_title = task.get("title") or ""
         applier.open(task["url"])
         if applier.captcha() and not self._wait_captcha(applier, task):
             raise ApplyError("captcha or bot check: the solver did not clear it (ADR 0031)")
@@ -209,7 +210,7 @@ class Worker:
             result = {"ok": True, "manifest_hash": resolved["hash"]}
         except ApplyError as e:
             _safe_shot(page, shot)
-            result = {"ok": False, "error": str(e), "captcha": "captcha" in str(e)}
+            result = {"ok": False, "error": str(e), "captcha": "captcha" in str(e), **_kind(e)}
         return self.core.result(task, "fill", result, shot)
 
     def _submit(self, task, applier, page, tmp, shot) -> dict:
@@ -217,7 +218,7 @@ class Worker:
             fields, resolved = self._prepare(task, applier, page, tmp)
         except ApplyError as e:
             _safe_shot(page, shot)
-            return self.core.result(task, "submit", {"clicked": False, "error": str(e)}, shot)
+            return self.core.result(task, "submit", {"clicked": False, "error": str(e), **_kind(e)}, shot)
         page.screenshot(str(shot))
         missing = [u for u in resolved.get("unanswered", []) if u.get("required")]
         if resolved["hash"] != task.get("manifest_hash") or missing:
@@ -234,6 +235,10 @@ class Worker:
             confirmed = applier.submit()
         except ApplyError as e:
             _safe_shot(page, shot)
+            if (isinstance(e, (GoneError, LoginRequired)) or getattr(applier, "rejected", False)
+                    or not getattr(applier, "clicked", False)):
+                # refused, a sign-in page, the questions page or a popup that never sent: nothing went out
+                return self.core.result(task, "submit", {"clicked": False, "error": str(e), **_kind(e)}, shot)
             if getattr(applier, "rejected", False):
                 # the site showed field errors after the click: it refused the form, nothing went out
                 return self.core.result(task, "submit", {"clicked": False, "error": str(e)}, shot)
@@ -353,3 +358,8 @@ class Worker:
 def _safe_shot(page: Page, shot: Path) -> None:
     with contextlib.suppress(Exception):
         page.screenshot(str(shot))
+
+
+def _kind(e: Exception) -> dict:
+    """Flags the VM routes on: a gone posting is skipped quietly, a sign-in wall calls the owner."""
+    return {"gone": True} if isinstance(e, GoneError) else {"login": True} if isinstance(e, LoginRequired) else {}

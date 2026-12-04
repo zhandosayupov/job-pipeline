@@ -26,7 +26,15 @@ platforms:
     click_on_submit: true       # the click often IS the response: never during a fill
     fields_optional: true       # most hh responses have no form at all
     submit: "[data-qa=vacancy-response-submit-popup]"
-    confirm_selectors: ["[data-qa=vacancy-response-link-view-topic]", "[data-qa=vacancy-response-success-standard-notification]"]
+    # done markers seen live on 2026-12-05 after a response: «Отклик другим резюме» and «Чат»
+    confirm_selectors: ["[data-qa=vacancy-response-link-top-again]", "[data-qa=vacancy-response-link-view-topic]",
+                        "[data-qa=vacancy-response-success-standard-notification]"]
+    resume_radio: resumeId                                   # the popup's resume list
+    resume_hidden_warning: "[data-qa=hidden-resume-warning]" # «поменяйте видимость резюме»: take another one
+    letter_toggle: "[data-qa=add-cover-letter]"
+    letter_input: "[data-qa=vacancy-response-popup-form-letter-input], textarea[name=letter]"
+    login_selectors: ["[data-qa=mainmenu_loginButton]"]
+    questions_selectors: ["[data-qa=task-body]", "[data-qa=vacancy-response-question-form]"]
     confirm_patterns: ["Резюме доставлено", "Отклик отправлен", "Вы откликнулись"]
 
   # Every other site (job boards, careers pages, LinkedIn alerts): open the job page, follow its

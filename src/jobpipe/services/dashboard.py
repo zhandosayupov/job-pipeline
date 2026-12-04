@@ -25,6 +25,7 @@ def build(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock) -> tuple[str, 
     from .cards import todo_rows
 
     todo = len(todo_rows(conn, cfg))
+    todo_prot = len(todo_rows(conn, cfg, protected=True))
     apps = dict(conn.execute("SELECT state, count(*) FROM applications GROUP BY state").fetchall())
     convs = conn.execute("SELECT count(*) FROM conversations WHERE state = 'draft_ready'").fetchone()[0]
     try:
@@ -44,7 +45,7 @@ def build(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock) -> tuple[str, 
         lines.append("⏸ ПАУЗА: внешние действия остановлены (/resume)")
     lines += [
         "",
-        f"🗂 Вакансии ждут решения: {todo}",
+        f"🗂 Вакансии ждут решения: {todo}" + (f" · 🛡 protected: {todo_prot} ← /protected" if todo_prot else ""),
         f"❓ Вопросы из форм ждут ответа: {open_q}" + ("  ← /questions" if open_q else ""),
         f"📨 Ждут тебя по заявкам: {waiting_apps}" + ("  ← проверь карточки" if waiting_apps else ""),
         f"✍️ Ответы рекрутерам на проверку: {convs}" + ("  ← /inbox" if convs else ""),
@@ -76,7 +77,9 @@ def _put(conn: sqlite3.Connection, clock: Clock, key: str, value: str) -> None:
 
 
 def refresh(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock, notifier) -> bool:
-    """Edit the pinned dashboard (or post and pin a new one). False when the notifier cannot."""
+    """Edit the pinned dashboard; a new one is posted and pinned only when the old message is really gone
+    (deleted), never on a passing failure (rate limit, network) or an unchanged text. False when the
+    notifier cannot."""
     if not all(hasattr(notifier, m) for m in ("post", "edit", "pin")):
         return False
     text, buttons = build(conn, cfg, clock)
@@ -85,9 +88,15 @@ def refresh(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock, notifier) ->
     mid = control.get_flag(conn, KEY_ID)
     if mid and control.get_flag(conn, KEY_HASH) == digest:
         return True
-    if mid and notifier.edit(int(mid), text, buttons):
-        _put(conn, clock, KEY_HASH, digest)
-        return True
+    if mid:
+        res = notifier.edit(int(mid), text, buttons)
+        if res is None:
+            return True                       # try again on the next refresh, same message
+        if res:
+            _put(conn, clock, KEY_HASH, digest)
+            return True
+        if control.get_flag(conn, KEY_ID) != mid:
+            return True                       # another process has just posted the new one
     new = notifier.post(text, buttons=buttons, silent=True)
     if new is None:
         return False

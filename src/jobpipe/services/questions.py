@@ -172,7 +172,8 @@ def _save_answer(cfg: AppConfig, pattern: str, label: str, answer: str) -> None:
         raise
 
 
-def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, value: str) -> str:
+def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, value: str,
+           by_owner: bool = True) -> str:
     q = conn.execute("SELECT * FROM questions WHERE id = ?", (qid,)).fetchone()
     if q is None:
         return "Вопрос не найден."
@@ -184,7 +185,8 @@ def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, val
     _save_answer(cfg, q["pattern"], q["label"], value)
     conn.execute("UPDATE questions SET state = 'answered', answer = ?, answered_at = ? WHERE id = ?",
                  (value, iso(clock.now()), qid))
-    control.set_flag(conn, clock, TEXT_FLAG, "", actor="owner")
+    if by_owner:                      # the batch pass must not cancel an answer the owner is typing
+        control.set_flag(conn, clock, TEXT_FLAG, "", actor="owner")
     refilled = refill(conn, clock, json.loads(q["app_ids_json"] or "[]"))
     return f"✅ Запомнил: «{value[:80]}». Заявок отправлено на перезаполнение: {refilled}."
 
@@ -260,3 +262,126 @@ def refill(conn: sqlite3.Connection, clock: Clock, app_ids: list[str]) -> int:
                    data={"refill": "question answered"})
         n += 1
     return n
+
+
+# --- the batch pass (ADR 0032): the LLM first, the owner only for what it cannot answer ------------
+
+AUTO_BATCH = 15
+_CHOICE_KINDS = ("select", "radio", "checkbox", "checkboxes", "combobox", "buttons")
+
+
+def _readable(pattern: str) -> str:
+    """A saved answer's regex as the question it came from: `^have\\s+you...$` -> `have you ...`."""
+    s = pattern.strip("^$").replace(r"\s+", " ").replace(".+", "<company>")
+    return re.sub(r"\\(.)", r"\1", s)
+
+
+def _saved_answers(kb) -> list[tuple[str, str, str]]:
+    """(topic, question, answer) for every saved answer, numbered by list position."""
+    return [(a.topic, " | ".join(_readable(p) for p in a.question_patterns[:3]), a.answer) for a in kb.answers]
+
+
+def _choice(kind: str, options: list[str], value: str) -> str | None:
+    from .forms import _pick_many, _pick_option
+
+    if kind not in _CHOICE_KINDS or not options:
+        return value
+    if kind == "checkboxes":
+        return _pick_many(options, value)
+    hit = _pick_option(options, value)
+    return hit if hit in options else None
+
+
+def _accept(q: sqlite3.Row, item, saved: list[tuple[str, str, str]], kb, company: str) -> tuple[str, str] | None:
+    """The answer to save and where it came from, or None: the owner is asked. Sensitive topics take a
+    saved answer of the owner's only, verbatim; a facts answer must pass the truth gate and cite facts."""
+    from .forms import topic_of
+    from .truth import TruthGate
+
+    options = json.loads(q["options_json"] or "[]")
+    sensitive = topic_of(q["label"]) is not None
+    if item.source == "saved" and item.saved is not None and 0 <= item.saved < len(saved):
+        value = _choice(q["kind"], options, saved[item.saved][2])
+        if value is None and not sensitive and item.answer:
+            value = _choice(q["kind"], options, item.answer)   # the option the saved answer means
+        return (value, "saved") if value else None
+    if item.source != "facts" or sensitive or not item.answer:
+        return None
+    ids = {f.id for f in kb.facts}
+    evidence = [e for e in item.evidence if e in ids]
+    if not evidence:
+        return None                      # no fact named: a guess, not an answer
+    value = _choice(q["kind"], options, " ".join(item.answer.split()))
+    if not value:
+        return None
+    free_text = not (q["kind"] in _CHOICE_KINDS and options)
+    if free_text and not TruthGate(kb, allowed_extra=[company] if company else None).check(value).ok:
+        return None
+    return value, "facts"
+
+
+def auto_answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, router, kb,
+                limit: int = AUTO_BATCH * 2) -> dict:
+    """Open questions the batch pass has not tried yet, AUTO_BATCH per LLM call: each is matched to a saved
+    answer of the owner's (same question, other words) or answered from the KB facts. What passes is saved
+    to kb/answers.yaml like the owner's own answer and its applications are filled again; the rest is marked
+    tried and waits for the owner. A failed call leaves the questions untried for the next run."""
+    from pydantic import BaseModel, Field
+
+    from .llm_router import LLMUnavailable
+
+    class Item(BaseModel):
+        id: int
+        source: str = "unknown"
+        saved: int | None = None
+        answer: str | None = None
+        evidence: list[str] = Field(default_factory=list)
+
+    class Batch(BaseModel):
+        items: list[Item] = Field(default_factory=list)
+
+    rows = conn.execute("SELECT * FROM questions WHERE state = 'open' AND auto_tried_at IS NULL "
+                        "ORDER BY created_at, id LIMIT ?", (limit,)).fetchall()
+    out = {"tried": 0, "answered": 0, "for_owner": 0, "error": None}
+    if not rows:
+        return out
+    saved = _saved_answers(kb)
+    saved_txt = "\n".join(f"{i}: [{t}] {qq} -> {a[:200]}" for i, (t, qq, a) in enumerate(saved)) or "(none)"
+    facts_txt = "\n".join(f"{f.id}: {f.statement}" for f in kb.facts) or "(none)"
+    for start in range(0, len(rows), AUTO_BATCH):
+        chunk = rows[start:start + AUTO_BATCH]
+        qs = [{"id": r["id"], "question": r["label"], "kind": r["kind"],
+               **({"options": json.loads(r["options_json"])} if json.loads(r["options_json"] or "[]") else {})}
+              for r in chunk]
+        try:
+            res = router.complete("form_answer_batch", {"saved": saved_txt, "facts": facts_txt,
+                                                        "questions": json.dumps(qs, ensure_ascii=False)},
+                                  schema=Batch, personal=True)
+        except LLMUnavailable as e:
+            out["error"] = str(e)[:200]
+            break
+        items = {it.id: it for it in res.data.items}
+        for r in chunk:
+            out["tried"] += 1
+            company = _company_of(conn, r)
+            got = _accept(r, items[r["id"]], saved, kb, company) if r["id"] in items else None
+            if got:
+                answer(conn, clock, cfg, r["id"], got[0], by_owner=False)
+                out["answered"] += 1
+            else:
+                out["for_owner"] += 1
+            conn.execute("UPDATE questions SET auto_tried_at = ? WHERE id = ?", (iso(clock.now()), r["id"]))
+    return out
+
+
+def _company_of(conn: sqlite3.Connection, q: sqlite3.Row) -> str:
+    apps = json.loads(q["app_ids_json"] or "[]")
+    if not apps:
+        return ""
+    row = conn.execute("SELECT j.company FROM jobs j JOIN applications a ON a.job_id = j.id WHERE a.id = ?",
+                       (apps[0],)).fetchone()
+    return row["company"] if row else ""
+
+
+def untried(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM questions WHERE state = 'open' AND auto_tried_at IS NULL").fetchone()[0]

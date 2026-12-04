@@ -100,6 +100,11 @@ tasks:
     prompt_version: v1
     temperature: 0.3
     max_tokens: 800
+  form_answer_batch:                 # open form questions in one call: reuse a saved answer or the facts (ADR 0032)
+    chain: [gemini]
+    prompt_version: v1
+    temperature: 0
+    max_tokens: 3000
   triage:                            # S5: one recruiter message -> category, questions, topics (pseudonymized)
     chain: [gemini]
     prompt_version: v1

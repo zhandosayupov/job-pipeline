@@ -138,3 +138,93 @@ def test_llm_button_on_text_questions_only(app_cfg, clock):
     questions.record(conn, clock, "app:1", "Acme", [{"label": "Why us?", "kind": "textarea", "required": True}])
     _, buttons = questions.next_card(conn, clock, app_cfg)
     assert any("LLM" in t for row in buttons for t, _ in row)
+
+
+class BatchRouter:
+    """Answers form_answer_batch with a script: {question label substring: item fields}."""
+
+    def __init__(self, script, fail=False):
+        self.script, self.fail, self.calls = script, fail, []
+
+    def complete(self, task, variables, schema=None, personal=False):
+        from jobpipe.services.llm_router import LLMUnavailable
+
+        assert task == "form_answer_batch" and personal
+        self.calls.append(variables)
+        if self.fail:
+            raise LLMUnavailable(task, ["quota"])
+        qs = json.loads(variables["questions"])
+        items = []
+        for q in qs:
+            hit = next((v for k, v in self.script.items() if k in q["question"]), {"source": "unknown"})
+            items.append({"id": q["id"], **hit})
+        return type("C", (), {"data": schema(items=items)})()
+
+
+def _saved_index(kb, topic):
+    return next(i for i, a in enumerate(kb.answers) if a.topic == topic)
+
+
+def test_batch_reuses_saved_answers_and_facts_one_call(app_cfg, clock):
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    kb = kbmod.load(app_cfg.paths.home / "kb")
+    parked_app(conn, clock, "app:1")
+    fact = kb.facts[0]
+    questions.record(conn, clock, "app:1", "Anthropic", [
+        {"label": "How soon could you join us after an offer?", "kind": "text", "required": True},
+        {"label": "Describe a hard problem you solved", "kind": "textarea", "required": True},
+        {"label": "Favourite colour?", "kind": "text", "required": True}])
+    router = BatchRouter({
+        "How soon": {"source": "saved", "saved": _saved_index(kb, "notice_period")},
+        "hard problem": {"source": "facts", "answer": fact.statement, "evidence": [fact.id]}})
+    out = questions.auto_answer(conn, clock, app_cfg, router, kb)
+    assert len(router.calls) == 1                                   # one request for the whole batch
+    assert out == {"tried": 3, "answered": 2, "for_owner": 1, "error": None}
+    kb2 = kbmod.load(app_cfg.paths.home / "kb")
+    assert kb2.answer_for("How soon could you join us after an offer?").answer == "Two weeks after signing the offer."
+    assert [r[0] for r in conn.execute("SELECT label FROM questions WHERE state = 'open'")] == ["Favourite colour?"]
+    assert questions.auto_answer(conn, clock, app_cfg, router, kb)["tried"] == 0   # tried once only
+
+
+def test_batch_never_writes_sensitive_or_unbacked_answers(app_cfg, clock):
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    kb = kbmod.load(app_cfg.paths.home / "kb")
+    questions.record(conn, clock, "app:1", "Acme", [
+        {"label": "What is your notice period?", "kind": "text", "required": True},
+        {"label": "Tell us about your Kubernetes work", "kind": "textarea", "required": True},
+        {"label": "Do you know Haskell?", "kind": "radio", "required": True, "options": ["Yes", "No"]}])
+    router = BatchRouter({
+        "notice period": {"source": "facts", "answer": "One month.", "evidence": [kb.facts[0].id]},
+        "Kubernetes": {"source": "facts", "answer": "I ran Kubernetes at Google for 9 years.",
+                       "evidence": [kb.facts[0].id]},
+        "Haskell": {"source": "facts", "answer": "Yes", "evidence": []}})
+    out = questions.auto_answer(conn, clock, app_cfg, router, kb)
+    assert out["answered"] == 0 and out["for_owner"] == 3
+
+
+def test_batch_failure_leaves_questions_for_the_next_run(app_cfg, clock):
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    kb = kbmod.load(app_cfg.paths.home / "kb")
+    questions.record(conn, clock, "app:1", "Acme", [{"label": "Why?", "kind": "text", "required": True}])
+    out = questions.auto_answer(conn, clock, app_cfg, BatchRouter({}, fail=True), kb)
+    assert out["tried"] == 0 and out["error"] and questions.untried(conn) == 1
+
+
+def test_owner_hears_only_what_the_batch_left(app_cfg, clock):
+    from jobpipe.services import apply
+
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    kb = kbmod.load(app_cfg.paths.home / "kb")
+    questions.record(conn, clock, "app:1", "Acme", [
+        {"label": "Are you open to relocation to Berlin?", "kind": "text", "required": True},
+        {"label": "Favourite colour?", "kind": "text", "required": True}])
+    sent = []
+    notifier = type("N", (), {"send": lambda self, text, **kw: sent.append(text)})()
+    apply.answer_questions(conn, clock, app_cfg, notifier,
+                           BatchRouter({"relocation": {"source": "saved", "saved": _saved_index(kb, "relocation")}}),
+                           kb)
+    assert len(sent) == 1 and "Favourite colour" in sent[0] and "Ответил сам" in sent[0]

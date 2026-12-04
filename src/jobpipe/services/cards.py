@@ -51,10 +51,7 @@ def card_text(row: sqlite3.Row, label: dict) -> str:
 
 def card_buttons(rowid: int, is_protected: bool) -> Buttons:
     first = ("🛠 Подготовить черновик", f"j:draft:{rowid}") if is_protected else ("✅ В работу", f"j:go:{rowid}")
-    row2 = [("⏭ Пропустить", f"j:skip:{rowid}")]
-    if not is_protected:
-        row2.append(("🛡 Protect", f"j:prot:{rowid}"))
-    return [[first], row2]
+    return [[first], [("⏭ Пропустить", f"j:skip:{rowid}")]]   # protect: /protect only, never a button
 
 
 def send_cards(conn: sqlite3.Connection, notifier: Notifier, job_ids: list[str], min_score: int,
@@ -132,18 +129,20 @@ def _score_sql() -> str:
     return "CAST(COALESCE(json_extract(j.data_json, '$.label.score'), 0) AS INTEGER)"
 
 
-def todo_rows(conn: sqlite3.Connection, cfg: AppConfig) -> list[sqlite3.Row]:
-    """Shortlisted jobs that wait for the owner: protected ones, and those scoring between
-    label.todo_min_score and the auto-approve threshold (higher ones go by themselves).
-    No application yet; best first, protected first on a tie."""
+def todo_rows(conn: sqlite3.Connection, cfg: AppConfig, protected: bool = False) -> list[sqlite3.Row]:
+    """Shortlisted jobs that wait for the owner, no application yet, best first. Two separate queues:
+    /todo holds the unprotected ones scoring between label.todo_min_score and the auto-approve threshold
+    (higher ones go by themselves); /protected holds the protected companies, so they never get in the
+    way of the main queue."""
     from .apply import platform_of
 
     auto = cfg.policy.auto_approve_min_score
     rows = conn.execute(
-        f"SELECT j.rowid, j.* FROM jobs j WHERE j.state = 'shortlisted' AND (j.protected = 1 OR {_score_sql()} >= ?) "
+        "SELECT j.rowid, j.* FROM jobs j WHERE j.state = 'shortlisted' AND "
+        + ("j.protected = 1 AND ? IS NOT NULL " if protected else f"j.protected = 0 AND {_score_sql()} >= ? ") +
         "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id AND a.state != 'withdrawn') "
         f"ORDER BY COALESCE(json_extract(j.data_json, '$.later_at'), '') ASC, {_score_sql()} DESC, "
-        "j.protected DESC, j.rowid", (cfg.settings.label.todo_min_score,)).fetchall()
+        "j.rowid", (cfg.settings.label.todo_min_score,)).fetchall()
     out = []
     for r in rows:
         score = (json.loads(r["data_json"] or "{}").get("label") or {}).get("score") or 0
@@ -155,24 +154,24 @@ def todo_rows(conn: sqlite3.Connection, cfg: AppConfig) -> list[sqlite3.Row]:
 
 
 def todo_card(conn: sqlite3.Connection, cfg: AppConfig, note: str = "",
-              undo: tuple[str, int] | None = None) -> tuple[str, Buttons]:
+              undo: tuple[str, int] | None = None, protected: bool = False) -> tuple[str, Buttons]:
     """The next decision as (text, buttons). `note` is the result of the previous tap, `undo` its
     (action, rowid) for the «Вернуть» button. Every button keeps the owner in this one message."""
-    rows = todo_rows(conn, cfg)
+    rows = todo_rows(conn, cfg, protected)
+    t = "tp" if protected else "t"
     undo_row = [[("↩️ Вернуть", f"u:{undo[0]}:{undo[1]}")]] if undo else []
     head = (note + "\n\n") if note else ""
     if not rows:
-        return head + "✅ Решать нечего: все вакансии разобраны.", undo_row
+        return head + ("✅ Protected-вакансий в очереди нет." if protected
+                       else "✅ Решать нечего: все вакансии разобраны."), undo_row
     row = rows[0]
     label = json.loads(row["data_json"] or "{}").get("label") or {}
-    text = f"{head}🗂 Ждут решения: {len(rows)}\n\n" + card_text(row, label)
+    heading = "🛡 Protected ждут решения" if protected else "🗂 Ждут решения"
+    text = f"{head}{heading}: {len(rows)}\n\n" + card_text(row, label)
     btns = [[(("🛠 Черновик" if row["protected"] else "✅ В работу"),
-              f"t:{'draft' if row['protected'] else 'go'}:{row['rowid']}"),
-             ("⏭ Пропустить", f"t:skip:{row['rowid']}")]]
-    if not row["protected"]:
-        btns.append([("🛡 Protect", f"t:prot:{row['rowid']}"), ("➡️ Позже", f"t:later:{row['rowid']}")])
-    else:
-        btns.append([("➡️ Позже", f"t:later:{row['rowid']}")])
+              f"{t}:{'draft' if row['protected'] else 'go'}:{row['rowid']}"),
+             ("⏭ Пропустить", f"{t}:skip:{row['rowid']}")],
+            [("➡️ Позже", f"{t}:later:{row['rowid']}")]]
     return text, btns + undo_row
 
 
