@@ -91,8 +91,15 @@ def nudge_due(conn: sqlite3.Connection, clock: Clock) -> bool:
     return True
 
 
-def open_ids(conn: sqlite3.Connection) -> list[int]:
-    return [r[0] for r in conn.execute("SELECT id FROM questions WHERE state = 'open' ORDER BY created_at, id")]
+def open_ids(conn: sqlite3.Connection, clock: Clock | None = None) -> list[int]:
+    """Open questions in queue order. With a clock, one the LLM works on in the background is left out
+    (it comes back after 10 minutes if the LLM hangs)."""
+    from datetime import timedelta
+
+    cutoff = iso(clock.now() - timedelta(minutes=10)) if clock else "9999"
+    return [r[0] for r in conn.execute(
+        "SELECT id FROM questions WHERE state = 'open' AND (llm_queued_at IS NULL OR llm_queued_at < ?) "
+        "ORDER BY created_at, id", (cutoff,))]
 
 
 def sweep(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb) -> int:
@@ -119,7 +126,7 @@ def next_card(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, note: str 
     message becomes the next question."""
     # No sweep here: it loaded the KB and resolved every open question on each tap (slow with 140 open).
     # The apply run sweeps before its batch pass (apply.answer_questions).
-    ids = open_ids(conn)
+    ids = open_ids(conn, clock)
     head = (note + "\n\n") if note else ""
     if not ids:
         return head + "✅ Вопросов нет: на всё, что спрашивали формы, ответ есть.", []
@@ -131,7 +138,7 @@ def next_card(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, note: str 
     buttons: Buttons = []
     if options and len(options) <= MAX_BUTTONS:
         buttons += [[(o[:60], f"q:a:{q['id']}:{i}")] for i, o in enumerate(options)]
-    if q["kind"] in ("text", "textarea"):
+    if q["kind"] in ("text", "textarea") and (q["llm_fails"] or 0) < cfg.policy.question_llm_max_fails:
         buttons.append([("🤖 Пусть ответит LLM (из базы знаний)", f"q:l:{q['id']}")])
     buttons.append([("✍️ Текстом", f"q:t:{q['id']}"), ("➡️ Позже", f"q:n:{q['id']}"),
                     ("🚫 Не отвечать", f"q:x:{q['id']}")])
@@ -473,3 +480,33 @@ def _remove_answer(cfg: AppConfig, pattern: str) -> bool:
         path.write_text("".join(keep), encoding="utf-8")
         kbmod.load(path.parent)              # still loads, or this raises before anything else changes
     return removed
+
+
+def queue_llm(conn: sqlite3.Connection, clock: Clock, qid: int) -> str:
+    """«🤖 LLM» tap: the question goes to the background LLM queue and to the end of the owner's queue;
+    the message shows the next question at once."""
+    conn.execute("UPDATE questions SET llm_queued_at = ?, created_at = ? WHERE id = ? AND state = 'open'",
+                 (iso(clock.now()), iso(clock.now()), qid))
+    return "🤖 Отдал LLM, отвечу в фоне. Не получится — вопрос тихо вернётся в очередь."
+
+
+def llm_background(db_path, cfg: AppConfig, qid: int) -> None:
+    """Runs in a thread of the bot: the LLM answer for one queued question. A failure counts in
+    llm_fails and leaves the question open; nothing is sent to the owner either way."""
+    from contextlib import closing
+
+    from ..adapters.storage.db import connect
+    from ..clock import SystemClock
+    from . import kb as kbmod
+    from .llm_router import router_factory
+
+    clock = SystemClock()
+    with closing(connect(db_path)) as conn:
+        try:
+            kb = kbmod.load(Path(cfg.paths.home) / "kb")
+            note = llm_answer(conn, clock, cfg, qid, router_factory(cfg, conn, kb)(), kb)
+        except Exception as e:          # a background failure must only count
+            note = f"error: {type(e).__name__}"
+        ok = note.startswith("✅")
+        conn.execute("UPDATE questions SET llm_queued_at = NULL, llm_fails = llm_fails + ? WHERE id = ?",
+                     (0 if ok else 1, qid))

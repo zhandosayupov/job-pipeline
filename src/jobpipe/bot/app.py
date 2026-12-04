@@ -313,17 +313,17 @@ class BotService:
             elif action == "n":
                 questions.later(conn, self.clock, qid)
             elif action == "l":
-                from ..services import kb as kbmod
-                from ..services.llm_router import router_factory
+                import threading
 
-                kb = kbmod.load(self.cfg.paths.home / "kb")
-                note = questions.llm_answer(conn, self.clock, self.cfg, qid, router_factory(self.cfg, conn, kb)(), kb)
+                note = questions.queue_llm(conn, self.clock, qid)
+                threading.Thread(target=questions.llm_background, args=(self.cfg.paths.db_path, self.cfg, qid),
+                                 daemon=True).start()
             elif action == "x":
                 note = questions.skip(conn, self.clock, qid)
             elif action == "u":
                 note = questions.undo(conn, self.clock, self.cfg, qid)
             text, buttons = questions.next_card(conn, self.clock, self.cfg, note)
-            if action in ("a", "l") and note.startswith("✅"):
+            if action == "a" and note.startswith("✅"):
                 buttons = [*buttons, [("↩️ Отменить ответ", f"q:u:{qid}")]]
         self.refresh_dashboard_soon()
         return text, buttons
