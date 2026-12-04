@@ -1117,3 +1117,17 @@ def test_pending_queue_approves_and_settles_unknown(env, app_cfg, clock):
     assert "подтверждения не видел" in text
     assert "отправленная" in ap.pending_action(conn, clock, q, "done", rowid) and state(conn) == "applied"
     assert "нет" in ap.pending_card(conn)[0]
+
+
+def test_waiting_application_goes_back_once_the_kb_answers_it(env, app_cfg, clock):
+    from jobpipe.services import apply as ap
+    from jobpipe.services.app_data import ApplicationData
+
+    conn, *_ = env
+    transition(conn, clock, "application", "app:gh:acme:1", "filling")
+    transition(conn, clock, "application", "app:gh:acme:1", "awaiting_approval")
+    d = ApplicationData.from_json(conn.execute("SELECT data_json FROM applications").fetchone()[0])
+    d.decision = {"route": "ask", "reasons": ["1 question(s) without an answer in the KB"]}
+    d.form = {"unanswered": [{"key": "#n", "label": "What is your notice period?", "kind": "text", "required": True}]}
+    conn.execute("UPDATE applications SET data_json = ?", (d.to_json(),))
+    assert ap.refill_answerable(conn, clock, app_cfg, KB) == 1 and state(conn) == "ready"

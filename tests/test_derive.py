@@ -39,3 +39,10 @@ def test_rules(tmp_path):
     pol2 = PolicyCfg(absent_experience="no")
     assert derive("Do you have experience in Molecular Design?", "combobox", ["Yes", "No"], kb, pol2) == "No"
     assert derive("Why do you want to join us?", "textarea", [], kb, pol) is None
+
+
+def test_sms_and_whatsapp_consent_takes_no(tmp_path):
+    kb = kb_(tmp_path)
+    assert derive("Phone", "radio", ["Yes - I consent to receiving SMS text messages",
+                                     "No - I do not consent to receiving SMS text messages"], kb, PolicyCfg()) \
+        == "No - I do not consent to receiving SMS text messages"

@@ -25,6 +25,8 @@ _WORKED_AT = re.compile(r"(?:worked|been employed|employed)\s+(?:at|for|by|with)
 _CONSENT = re.compile(r"^(?:i agree|i acknowledge|i consent|i confirm|i have read|acknowledge)|"
                       r"(?:confirm|certify) that (?:the|all) information .*(?:true|accurate|complete)|"
                       r"have read and understand|by (?:selecting|checking|clicking) .*(?:agree|consent)", re.I)
+_MARKETING = re.compile(r"consent to receiv\w* (?:sms|text|whatsapp|marketing|promotional)|"
+                        r"(?:sms|whatsapp) (?:messages|updates)", re.I)
 _SANCTIONS = re.compile(r"cuba|iran|north korea|syria|crimea|donetsk|luhansk", re.I)
 _EU_RIGHT = re.compile(r"right to (?:reside|live|work).*(?:european union|\beu\b|\buk\b|united kingdom)", re.I)
 _COUNTRY = re.compile(r"(?:which|what|select the) country|country (?:are you|where you|of residence)|"
@@ -78,6 +80,8 @@ def derive(label: str, kind: str, options: list[str], kb, policy, company: str =
            source: str = "") -> str | None:
     """The answer by rule, or None. Never a claim the KB does not hold."""
     text = " ".join(label.split())
+    if options and any(_MARKETING.search(o) for o in options):
+        return _opt(options, re.compile(r"^no\b", re.I))      # SMS / WhatsApp / marketing: the private choice
     if _DEMOGRAPHIC.search(text) and options:
         return _opt(options, _DECLINE)
     m = _WORKED_AT.search(text)

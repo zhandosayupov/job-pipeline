@@ -509,6 +509,7 @@ def answer_questions(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, not
 
     before = len(questions.open_ids(conn)) - questions.untried(conn)
     out = questions.auto_answer(conn, clock, cfg, router, kb)
+    out["refilled"] = refill_answerable(conn, clock, cfg, kb)
     if out["for_owner"] and (before <= 0 or questions.nudge_due(conn, clock)):
         q_text, q_buttons = questions.next_card(conn, clock, cfg,
                                                 f"🤖 Ответил сам из базы знаний: {out['answered']}." if out["answered"]
@@ -630,3 +631,29 @@ def pending_action(conn: sqlite3.Connection, clock: Clock, queue: Queue, action:
                    expected="submit_unknown", actor="owner")
         return "✅ Отмечена как отправленная." if action == "done" else "❌ Отмечена как не отправленная."
     return f"Заявка уже в состоянии {app['state']}."
+
+
+REFILL_PER_RUN = 30
+
+
+def refill_answerable(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBase) -> int:
+    """Applications waiting only for answers (route ASK because of unanswered questions) whose every
+    required question the KB answers now go back to `ready`: the next fill sends them by themselves
+    (L2 through decide_apply). The owner is never asked for what the KB already holds."""
+    from .questions import refill
+
+    n = 0
+    for row in conn.execute("SELECT id, data_json FROM applications WHERE state = 'awaiting_approval' "
+                            "ORDER BY updated_at").fetchall():
+        if n >= REFILL_PER_RUN:
+            break
+        data = ApplicationData.from_json(row["data_json"])
+        reasons = (data.decision or {}).get("reasons") or []
+        if not reasons or not all("without an answer" in r for r in reasons):
+            continue                                  # sensitive, protected, dry run: not ours to send
+        required = [FormField(**f) for f in data.form.get("unanswered", []) if f.get("required")]
+        job = _job(conn, row["id"])
+        res = resolve(required, kb, cfg.policy, job_country=job["country"])
+        if required and not res.unanswered:
+            n += refill(conn, clock, [row["id"]])
+    return n
