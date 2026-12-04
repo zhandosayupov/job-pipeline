@@ -95,6 +95,7 @@ def test_queue_is_one_message_later_moves_back_and_known_answers_close(app_cfg, 
     a, _b, known = (questions.record(conn, clock, "app:1", "Acme",
                                      [{"label": lbl, "kind": "text", "required": True}])[0] for lbl in labels)
     svc = BotService(app_cfg, clock)
+    questions.sweep(conn, clock, app_cfg, kbmod.load(app_cfg.paths.home / "kb"))   # the apply run's sweep
     text, _ = svc.question("next")
     assert "Вопрос 1 из 2" in text and "percentage" in text           # years: from the roles, not asked
     assert conn.execute("SELECT state FROM questions WHERE id = ?", (known,)).fetchone()[0] == "answered"
@@ -235,3 +236,27 @@ def test_batch_sends_only_the_closest_saved_answers():
         [("notice_period", "notice period", "Two weeks.")]
     near = questions._closest_saved(saved, ["What is your notice period?"], k=5)
     assert len(near) == 5 and 60 in near
+
+
+def test_wrong_answer_is_undone_and_asked_again(app_cfg, clock):
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    svc = BotService(app_cfg, clock)
+    [qid] = questions.record(conn, clock, "app:1", "Snowflake", [
+        {"label": "Have you worked at Snowflake in the past?", "kind": "buttons", "required": True,
+         "options": ["Yes", "No"]}])
+    _text, buttons = svc.question("a", qid, 0)                          # «Yes» by mistake
+    assert ("↩️ Отменить ответ", f"q:u:{qid}") in [b for row in buttons for b in row]
+    assert kbmod.load(app_cfg.paths.home / "kb").answer_for("Have you worked at Snowflake in the past?")
+    text, _ = svc.question("u", qid)
+    assert "отменён" in text and "Snowflake" in text and "Вопрос 1 из 1" in text
+    assert kbmod.load(app_cfg.paths.home / "kb").answer_for("Have you worked at Snowflake in the past?") is None
+    svc.question("a", qid, 1)
+    assert kbmod.load(app_cfg.paths.home / "kb").answer_for("Have you worked at Snowflake in the past?").answer == "No"
+
+
+def test_worked_at_answers_stay_with_their_company():
+    import re
+    p = questions.pattern_for("Have you worked at Snowflake in the past?", "Snowflake")
+    assert re.search(p, "have you worked at snowflake in the past?", re.I)
+    assert not re.search(p, "have you worked at stripe in the past?", re.I)
