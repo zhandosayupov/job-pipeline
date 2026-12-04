@@ -228,3 +228,10 @@ def test_owner_hears_only_what_the_batch_left(app_cfg, clock):
                            BatchRouter({"relocation": {"source": "saved", "saved": _saved_index(kb, "relocation")}}),
                            kb)
     assert len(sent) == 1 and "Favourite colour" in sent[0] and "Ответил сам" in sent[0]
+
+
+def test_batch_sends_only_the_closest_saved_answers():
+    saved = [("form", f"unrelated topic number {i}", "x") for i in range(60)] + \
+        [("notice_period", "notice period", "Two weeks.")]
+    near = questions._closest_saved(saved, ["What is your notice period?"], k=5)
+    assert len(near) == 5 and 60 in near
