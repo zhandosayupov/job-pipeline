@@ -161,7 +161,23 @@ class PlaywrightPage:
                 raise GoneError(f"site unreachable: {GONE_NET.search(str(e)).group(0)}") from e
             raise
         self.last_status = resp.status if resp is not None else None
+        self.settle()
         self._pause(1.0, 3.0)                       # read the page before touching it
+        self.decline_cookies()
+
+    def settle(self, timeout_ms: int = 15000) -> None:
+        """Wait until the page has loaded and its requests went quiet (single-page apps draw the form
+        after their scripts load): best effort, a busy page is used as it is after the timeout."""
+        for state in ("load", "networkidle"):
+            try:
+                self._page.wait_for_load_state(state, timeout=timeout_ms)
+            except Exception:
+                return
+
+    def reload(self) -> None:
+        resp = self._page.reload(wait_until="domcontentloaded")
+        self.last_status = resp.status if resp is not None else self.last_status
+        self.settle()
         self.decline_cookies()
 
     def _press(self, rx) -> bool:
@@ -270,7 +286,12 @@ class PlaywrightPage:
         if kind == "combobox":
             want = option.strip().lower()
             # A search box (cities) may know only the first part: "Almaty, Kazakhstan" -> "Almaty".
+            # Lists name things differently ("Kazakhstan" is "Kazakh" in a nationality list): a shorter
+            # query last, the first 4 letters, and the pick below matches by shared start.
             queries = [option[:40]] + ([option.split(",")[0].strip()] if "," in option else [])
+            if len(option.strip()) > 5:
+                queries.append(option.strip()[:4])
+            queries = list(dict.fromkeys(queries))
             opts, texts, pick = [], [], None
             for query in queries:
                 loc = self._open_options(key)

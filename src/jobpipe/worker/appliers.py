@@ -225,9 +225,13 @@ class Applier:
             # for its popup is asked for, so the VM resolves it like any field (the tailored letter).
             return [FormField(key=LETTER_KEY, label="Cover letter", kind="textarea")] if self.cfg.letter_input else []
         fields = scan_form(self.page.html())
-        for _ in range(5):                       # single-page apps (Ashby) draw the form late
+        reload = getattr(self.page, "reload", None)
+        for attempt in range(10):                # single-page apps (Ashby) draw the form late
             if fields:
                 break
+            if attempt == 5 and reload is not None:
+                reload()                         # still empty after ~12 s: load the page again once
+                self.check_page()
             self.page.wait(2.5)
             fields = scan_form(self.page.html())
         if not fields and self.cfg.fields_optional:

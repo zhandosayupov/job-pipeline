@@ -13,6 +13,7 @@ Every submit reserves `apply:<company>:<job id>` in side_effects first (at most 
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -577,3 +578,55 @@ def worker_broken(conn, clock, notifier, app_id: str, error: str, expected: str)
         control.set_flag(conn, clock, "worker.broken_noted", iso(clock.now()), actor="apply")
         _send(notifier, "🛠 Воркер на ноутбуке не может работать, заявки ждут и будут повторены сами.\n"
               f"{error[:300]}\nОбычно лечится: uv sync --group worker --group userbot")
+
+
+# --- /pending: the applications that wait for the owner, one message to tap through ----------------
+
+def pending_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Applications waiting for the owner: filled and waiting for Approve, or sent with no confirmation
+    seen. Oldest first; «Позже» moves one to the end."""
+    return conn.execute(
+        "SELECT a.rowid, a.id, a.state, a.data_json, j.company, j.title, j.url FROM applications a "
+        "JOIN jobs j ON j.id = a.job_id WHERE a.state IN ('awaiting_approval', 'submit_unknown') "
+        "ORDER BY COALESCE(json_extract(a.data_json, '$.later_at'), ''), a.updated_at").fetchall()
+
+
+def pending_card(conn: sqlite3.Connection, note: str = "") -> tuple[str, list]:
+    rows = pending_rows(conn)
+    head = (note + "\n\n") if note else ""
+    if not rows:
+        return head + "✅ Заявок, которые ждут тебя, нет.", []
+    r = rows[0]
+    title = f"{r['company']} — {r['title']}"
+    if r["state"] == "submit_unknown":
+        text = (f"{head}📨 Ждут тебя: {len(rows)}\n\n❓ Нажал «отправить», но подтверждения не видел:\n{title}\n"
+                f"{r['url']}\nПроверь на сайте или в почте, ушла ли заявка.")
+        return text, [[("✅ Ушла", f"p:done:{r['rowid']}"), ("❌ Не ушла", f"p:fail:{r['rowid']}")],
+                      [("➡️ Позже", f"p:later:{r['rowid']}")]]
+    data = ApplicationData.from_json(r["data_json"])
+    reasons = (data.decision or {}).get("reasons") or []
+    text = f"{head}📨 Ждут тебя: {len(rows)}\n\n" + _approval_text(title, r["url"], data, reasons)
+    return text, [[("🚀 Отправить", f"p:ok:{r['rowid']}"), ("✋ Не отправлять", f"p:no:{r['rowid']}")],
+                  [("➡️ Позже", f"p:later:{r['rowid']}")]]
+
+
+def pending_action(conn: sqlite3.Connection, clock: Clock, queue: Queue, action: str, rowid: int) -> str:
+    app = conn.execute("SELECT id, state FROM applications WHERE rowid = ?", (rowid,)).fetchone()
+    if app is None:
+        return "Заявка не найдена."
+    if action in ("ok", "no"):
+        return owner_decision(conn, clock, queue, action, rowid)
+    if action == "later":
+        data = _app_data(conn, app["id"])
+        data.later_at = iso(clock.now())
+        _save(conn, app["id"], data)
+        return "➡️ В конец очереди."
+    if action in ("done", "fail") and app["state"] == "submit_unknown":
+        key = side_effect_key(conn, app["id"])
+        se = control.SideEffects(conn, clock)
+        with contextlib.suppress(KeyError):
+            se.resolve(key, "done" if action == "done" else "failed")
+        transition(conn, clock, "application", app["id"], "applied" if action == "done" else "apply_failed",
+                   expected="submit_unknown", actor="owner")
+        return "✅ Отмечена как отправленная." if action == "done" else "❌ Отмечена как не отправленная."
+    return f"Заявка уже в состоянии {app['state']}."

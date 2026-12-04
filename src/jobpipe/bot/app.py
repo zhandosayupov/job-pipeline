@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 
 COMMANDS = [
     BotCommand(command="todo", description="Разобрать вакансии по одной"),
+    BotCommand(command="pending", description="Заявки, которые ждут тебя"),
     BotCommand(command="protected", description="Protected-вакансии, отдельная очередь"),
     BotCommand(command="questions", description="Вопросы из форм, по одному"),
     BotCommand(command="status", description="Состояние системы"),
@@ -53,6 +54,7 @@ COMMANDS = [
 HELP = (
     "Команды:\n"
     "/todo — вакансии, которые ждут решения, по одной в одном сообщении (↩️ Вернуть — отменить)\n"
+    "/pending — заявки, которые ждут тебя: отправить / не отправлять / ушла или нет\n"
     "/protected — protected-компании отдельной очередью (в /todo их нет)\n"
     "/questions — вопросы из форм без ответа в базе, каждый задаётся один раз (🤖 LLM — ответ из базы)\n"
     "📌 Закреплённое сообщение — сводка, обновляется само\n"
@@ -229,6 +231,18 @@ class BotService:
                 note = cards.handle_job_action(conn, self.clock, self.cfg, action, rowid)
                 undo = (action, rowid)
             text, buttons = cards.todo_card(conn, self.cfg, note, undo, protected=protected)
+        self.refresh_dashboard()
+        return text, buttons
+
+    def pending(self, action: str = "next", rowid: int = 0) -> tuple[str, list]:
+        from ..services import apply as ap
+
+        with self._conn() as conn:
+            note = ""
+            if action != "next":
+                note = ap.pending_action(conn, self.clock, Queue(conn, self.clock, self.cfg.settings.queue),
+                                         action, rowid)
+            text, buttons = ap.pending_card(conn, note)
         self.refresh_dashboard()
         return text, buttons
 
@@ -496,6 +510,18 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     async def _questions(message: Message) -> None:
         text, buttons = await asyncio.to_thread(service.question, "next")
         await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None)
+
+    @dp.message(Command("pending"))
+    async def _pending(message: Message) -> None:
+        text, buttons = await asyncio.to_thread(service.pending)
+        await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None,
+                             disable_web_page_preview=True)
+
+    @dp.callback_query(F.data.startswith("p:"))
+    async def _pending_button(cb: CallbackQuery) -> None:
+        _, action, rowid = cb.data.split(":", 2)
+        text, buttons = await asyncio.to_thread(service.pending, action, int(rowid))
+        await _show_in_place(cb, text, buttons)
 
     @dp.message(Command("protected"))
     async def _todo_protected(message: Message) -> None:

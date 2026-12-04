@@ -41,6 +41,7 @@ class ApplicationData(BaseModel):
     unknown_retries: int = 0
     submit_attempt: int = 0
     changed_refills: int = 0
+    later_at: str | None = None             # /pending «Позже»: sorts after the others
 
     def __setattr__(self, name: str, value: Any) -> None:
         # extra="allow" would take `data.captcha_retry = 1` as a new key: only declared fields are written

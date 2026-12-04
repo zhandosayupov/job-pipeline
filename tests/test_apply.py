@@ -1082,3 +1082,38 @@ def test_dead_fill_task_puts_its_application_back(env, app_cfg, clock):
         clock.advance(app_cfg.settings.queue.lease_seconds + 1)
     assert api.lease_once("laptop") is None
     assert state(conn) == "ready"
+
+
+def test_form_drawn_only_after_a_reload_is_found():
+    from jobpipe.worker.appliers import Applier
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["greenhouse"]
+
+    class Late(FakePage):
+        def reload(self):
+            self.actions.append(("reload",))
+            self.page_html = FORM
+
+    page = Late("<div id='app'>Loading…</div>")
+    a = Applier(cfg, page)
+    a.open("https://job-boards.greenhouse.io/acme/jobs/1")
+    assert a.scan() and ("reload",) in page.actions
+
+
+def test_pending_queue_approves_and_settles_unknown(env, app_cfg, clock):
+    from jobpipe.services import apply as ap
+
+    conn, q, _api, _notifier, _ = env
+    transition(conn, clock, "application", "app:gh:acme:1", "filling")
+    transition(conn, clock, "application", "app:gh:acme:1", "awaiting_approval")
+    text, btns = ap.pending_card(conn)
+    assert "Ждут тебя: 1" in text and btns[0][0][1].startswith("p:ok:")
+    rowid = int(btns[0][0][1].rsplit(":", 1)[1])
+    assert "В конец" in ap.pending_action(conn, clock, q, "later", rowid)
+    assert "очередь" in ap.pending_action(conn, clock, q, "ok", rowid)
+    assert state(conn) == "submitting"
+    transition(conn, clock, "application", "app:gh:acme:1", "submit_unknown")
+    text, btns = ap.pending_card(conn)
+    assert "подтверждения не видел" in text
+    assert "отправленная" in ap.pending_action(conn, clock, q, "done", rowid) and state(conn) == "applied"
+    assert "нет" in ap.pending_card(conn)[0]
