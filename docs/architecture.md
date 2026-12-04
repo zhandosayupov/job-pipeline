@@ -124,7 +124,7 @@ See [ADR 0005](adr/0005-public-repo-private-home.md).
 | `jobs` | one row per vacancy: `state`, source, kind, company, title, url, location, country, posted_at, `fingerprint`, `drop_rule`, `duplicate_of`, `last_seen`, `digested_at`; description and signals in `data_json` |
 | `source_runs` | one row per source per collect run: status, fetched, new, kept, dropped, closed, errors |
 | `source_cursors` | per-source cursors (e.g. last Telegram post id per channel) |
-| `applications` | one row per (job) application, `state`, unique `idempotency_key` |
+| `applications` | one row per (job) application, `state`, unique `idempotency_key`; `data_json` is read and written only through `services.app_data.ApplicationData` (typed fields, unknown keys kept) |
 | `conversations` | one row per thread with a recruiter (Gmail thread or Telegram chat), `state`, linked `application_id`, the current draft in `data_json` |
 | `messages` | job-related mail and chat messages only: headers, category, triage, body (dropped after 120 days); `processed_at` (S5, [ADR 0023](adr/0023-inbox.md)) |
 | `workers` | laptop worker and userbot heartbeats (S4) |

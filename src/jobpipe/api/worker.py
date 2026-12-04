@@ -34,6 +34,7 @@ from ..config.settings import AppConfig
 from ..domain.errors import StaleState
 from ..services import apply as ap
 from ..services import control
+from ..services.app_data import ApplicationData
 from ..services.collect import WEB_SCAN
 from ..services.forms import FormField
 from ..services.queue import Queue
@@ -255,7 +256,7 @@ class WorkerAPI:
             row = conn.execute("SELECT data_json FROM applications WHERE id = ?", (app_id,)).fetchone()
         if row is None:
             return None
-        arts = (json.loads(row[0] or "{}")).get("artifacts", {})
+        arts = ApplicationData.from_json(row[0]).artifacts
         path = arts.get(name)
         return Path(path) if path and Path(path).exists() else None
 

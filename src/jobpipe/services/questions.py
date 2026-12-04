@@ -23,7 +23,8 @@ import yaml
 from ..clock import Clock, iso
 from ..config.settings import AppConfig
 from ..ports.notifier import Buttons
-from . import control
+from . import app_data, control
+from .app_data import ApplicationData
 from .events import transition
 
 TEXT_FLAG = "questions.awaiting_text"
@@ -253,11 +254,9 @@ def refill(conn: sqlite3.Connection, clock: Clock, app_ids: list[str]) -> int:
         row = conn.execute("SELECT state, data_json FROM applications WHERE id = ?", (app_id,)).fetchone()
         if row is None or row["state"] not in ("awaiting_approval",):
             continue
-        data = json.loads(row["data_json"] or "{}")
-        for k in ("dry_run_done", "form", "decision"):
-            data.pop(k, None)
-        conn.execute("UPDATE applications SET data_json = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False),
-                                                                           app_id))
+        data = ApplicationData.from_json(row["data_json"])
+        data.clear("dry_run_done", "form", "decision")
+        app_data.save(conn, app_id, data)
         transition(conn, clock, "application", app_id, "ready", expected="awaiting_approval", actor="owner",
                    data={"refill": "question answered"})
         n += 1
