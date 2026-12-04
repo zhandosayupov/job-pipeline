@@ -265,7 +265,19 @@ def refill(conn: sqlite3.Connection, clock: Clock, app_ids: list[str]) -> int:
 
 # --- the batch pass (ADR 0032): the LLM first, the owner only for what it cannot answer ------------
 
-AUTO_BATCH = 15
+AUTO_BATCH = 10
+SAVED_PER_BATCH = 25       # the saved answers closest to the batch's questions: the prompt fits Groq's 8K TPM
+_WORD = re.compile(r"[\w+#]{3,}")
+
+
+def _closest_saved(saved: list[tuple[str, str, str]], labels: list[str], k: int = SAVED_PER_BATCH) -> list[int]:
+    """Indexes of the saved answers sharing the most words with any question of the batch."""
+    words = [set(_WORD.findall(lb.lower())) for lb in labels]
+    def score(i: int) -> int:
+        mine = set(_WORD.findall((saved[i][0] + " " + saved[i][1]).lower()))
+        return max((len(mine & w) for w in words), default=0)
+    ranked = sorted(range(len(saved)), key=lambda i: (-score(i), i))
+    return sorted(ranked[:k])
 _CHOICE_KINDS = ("select", "radio", "checkbox", "checkboxes", "combobox", "buttons")
 
 
@@ -345,10 +357,12 @@ def auto_answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, router, 
     if not rows:
         return out
     saved = _saved_answers(kb)
-    saved_txt = "\n".join(f"{i}: [{t}] {qq} -> {a[:200]}" for i, (t, qq, a) in enumerate(saved)) or "(none)"
     facts_txt = "\n".join(f"{f.id}: {f.statement}" for f in kb.facts) or "(none)"
     for start in range(0, len(rows), AUTO_BATCH):
         chunk = rows[start:start + AUTO_BATCH]
+        near = _closest_saved(saved, [r["label"] for r in chunk])
+        saved_txt = "\n".join(f"{i}: [{saved[i][0]}] {saved[i][1][:120]} -> {saved[i][2][:150]}"
+                              for i in near) or "(none)"
         qs = [{"id": r["id"], "question": r["label"], "kind": r["kind"],
                **({"options": json.loads(r["options_json"])} if json.loads(r["options_json"] or "[]") else {})}
               for r in chunk]
