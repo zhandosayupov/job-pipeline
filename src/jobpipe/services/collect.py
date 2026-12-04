@@ -145,6 +145,11 @@ class Collector:
         res = SourceResult(name, "ok" if urls else "error",
                            errors=[] if urls else [f"{name}: no worker scan for this source"])
         if urls:
+            # An older scan of this source still waiting is the same search: the new one replaces it.
+            self.conn.execute(
+                "UPDATE tasks SET status = 'dead', last_error = 'superseded by a newer scan', updated_at = ? "
+                "WHERE type = ? AND status = 'pending' AND json_extract(payload_json, '$.source') = ?",
+                (iso(self.clock.now()), WEB_SCAN, name))
             hour = self.clock.now().strftime("%Y-%m-%dT%H")
             Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
                 WEB_SCAN, {"source": name, "platform": name, "urls": urls},
