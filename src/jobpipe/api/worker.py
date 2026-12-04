@@ -93,6 +93,8 @@ class WorkerAPI:
     def heartbeat(self, worker: str, info: dict) -> dict:
         captcha_url = info.get("captcha")
         for_code = "e-mailed code" in str(info.get("state", ""))
+        if for_code and captcha_url and info.get("code_since"):
+            self._new_code_prompt(captcha_url, info["code_since"])
         # Once per URL and kind: a captcha met while filling must not silence the code prompt of the
         # same job's submit.
         alert_key = (captcha_url, "code" if for_code else "captcha")
@@ -119,6 +121,19 @@ class WorkerAPI:
                          "SET last_seen = excluded.last_seen, info_json = excluded.info_json",
                          (worker[:64], iso(self.clock.now()), json.dumps(info, ensure_ascii=False)[:4000]))
             return {"paused": control.is_paused(conn)}
+
+    def _new_code_prompt(self, url: str, clicked: str) -> None:
+        """A new submit click waits for a code: the flags of the last prompt (the code offered then, the
+        last mailbox check) are cleared, or the mailbox is never searched again. Seen live: one code
+        offered on 2026-12-04 blocked every later lookup."""
+        since = (_moment(clicked) or self.clock.now()) - timedelta(seconds=CODE_SKEW_S)
+        with self._conn() as conn:
+            if control.get_flag(conn, CODE_PENDING) == url and control.get_flag(conn, CODE_SINCE) == iso(since):
+                return                                   # the same prompt, heard again
+            control.set_flag(conn, self.clock, CODE_PENDING, url, actor="worker")
+            control.set_flag(conn, self.clock, CODE_SINCE, iso(since), actor="worker")
+            for flag in (CODE_VALUE, CODE_OFFERED, CODE_CHECKED):
+                control.set_flag(conn, self.clock, flag, "", actor="worker")
 
     def take_code(self) -> str | None:
         """The code for the pending prompt: found in the mailbox, or sent by the owner earlier.
