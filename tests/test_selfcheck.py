@@ -112,3 +112,16 @@ def test_flag_of_a_vanished_check_is_cleared(app_cfg, clock):
     control.set_flag(conn, clock, "selfcheck.worker.old-laptop", "fail")
     selfcheck.run(conn, clock, app_cfg, RecordingNotifier())
     assert control.get_flag(conn, "selfcheck.worker.old-laptop") == "gone"
+
+
+def test_digest_counts_rejections_by_platform(app_cfg, clock):
+    from jobpipe.services import digest
+    from jobpipe.services.events import transition
+
+    from .test_inbox_flow import add_app
+
+    conn = open_db(app_cfg.paths.db_path, clock)
+    add_app(conn, clock, "Acme", "C++ Engineer")
+    transition(conn, clock, "application", "app:gh:acme:1", "rejected")
+    d = digest.build(conn, clock, "Asia/Almaty", 40)
+    assert "Отказы по площадкам: gh 1" in d.messages[0]

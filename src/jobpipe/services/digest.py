@@ -98,7 +98,15 @@ def metrics(conn: sqlite3.Connection, since: str) -> str:
     parts = [f"{names[k]} {moved[k]}" for k in names if moved.get(k)]
     if waiting or drafts:
         parts.append(f"ждут тебя: заявок {waiting}, ответов {drafts}")
-    return ("Воронка: " + ", ".join(parts)) if parts else ""
+    out = ("Воронка: " + ", ".join(parts)) if parts else ""
+    # Rejections are not sent one by one (the owner, 2026-12-05): here, counted by platform.
+    by_platform = conn.execute(
+        "SELECT CASE WHEN entity_id LIKE 'app:%' THEN substr(entity_id, 5, instr(substr(entity_id, 5), ':') - 1) "
+        "ELSE '?' END p, COUNT(*) FROM events WHERE entity = 'application' AND kind = 'transition' "
+        "AND to_state = 'rejected' AND ts >= ? GROUP BY p ORDER BY 2 DESC", (since,)).fetchall()
+    if by_platform:
+        out += ("\n" if out else "") + "Отказы по площадкам: " + ", ".join(f"{p} {n}" for p, n in by_platform)
+    return out
 
 
 def build(conn: sqlite3.Connection, clock: Clock, tz: str, max_items: int) -> Digest:
