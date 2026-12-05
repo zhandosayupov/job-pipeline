@@ -17,6 +17,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     BotCommand,
     CallbackQuery,
+    FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -249,6 +250,12 @@ class BotService:
             text, buttons = ap.pending_card(conn, note)
         self.refresh_dashboard_soon()
         return text, buttons
+
+    def pending_screenshot(self, rowid: int) -> str | None:
+        from ..services import apply as ap
+
+        with self._conn() as conn:
+            return ap.pending_screenshot(conn, rowid)
 
     def undo(self, action: str, rowid: int) -> tuple[str, list]:
         from ..services import cards
@@ -554,6 +561,12 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     @dp.callback_query(F.data.startswith("p:"))
     async def _pending_button(cb: CallbackQuery) -> None:
         _, action, rowid = cb.data.split(":", 2)
+        if action == "shot":                        # the page after the click; the card stays as it is
+            path = await asyncio.to_thread(service.pending_screenshot, int(rowid))
+            await cb.answer("" if path else "Скриншота нет")
+            if path and cb.message is not None:
+                await cb.message.reply_photo(FSInputFile(path), caption="Страница после нажатия «отправить»")
+            return
         text, buttons = await asyncio.to_thread(service.pending, action, int(rowid))
         await _show_in_place(cb, text, buttons)
 

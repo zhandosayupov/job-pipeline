@@ -150,7 +150,7 @@ class WorkerAPI:
             return value
 
     def _offer_code(self, conn) -> None:
-        """While a code prompt is pending: find the security-code mail (every 15 s at most) and hand it
+        """While a code prompt is pending: find the security-code mail (every 5 s at most) and hand it
         to the worker, which types it. The owner is told what was entered and can still send another."""
         if not control.get_flag(conn, CODE_PENDING) or control.get_flag(conn, CODE_VALUE):
             return
@@ -158,7 +158,7 @@ class WorkerAPI:
             return                  # that code went out once; a different one must come from the owner
         now = self.clock.now()
         checked = control.get_flag(conn, CODE_CHECKED) or ""
-        if checked and checked > iso(now - timedelta(seconds=15)):
+        if checked and checked > iso(now - timedelta(seconds=5)):
             return
         control.set_flag(conn, self.clock, CODE_CHECKED, iso(now), actor="worker")
         since = _moment(control.get_flag(conn, CODE_SINCE)) or now - timedelta(minutes=15)
@@ -208,7 +208,8 @@ class WorkerAPI:
                 if row is not None and row["state"] == "filling":
                     ap.worker_broken(conn, self.clock, self.notifier, app_id, dead.last_error or "", "filling")
             while True:
-                t = q.lease(f"worker:{worker[:64]}", types, platforms)
+                # One submit at a time: the security-code prompt and the mailbox lookup serve one submit.
+                t = q.lease(f"worker:{worker[:64]}", types, platforms, single=[ap.SUBMIT])
                 if t is None:
                     return None
                 if t.type == ap.SUBMIT and conn.execute("SELECT reclaims FROM tasks WHERE id = ?",
