@@ -307,7 +307,15 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
         elif value is not None and f.kind == "checkboxes":
             value = _pick_many(f.options, value)
         elif value is not None and f.kind in ("select", "radio", "checkbox", "combobox", "buttons"):
-            value = _pick_option(f.options, value)
+            picked = _pick_option(f.options, value)
+            if picked is None and source == "profile" and not topic:
+                # A profile rule that does not fit the options ("8+ years ...?" -> "12" vs Yes/No, seen live
+                # 2026-12-05): the owner's own saved answer to this question, if any.
+                a = kb.answer_for(label)
+                if a:
+                    picked = _pick_option(f.options, a.answer_ru if lang == "ru" and a.answer_ru else a.answer)
+                    source = "kb_answer"
+            value = picked
             if value is not None and f.kind == "combobox" and not f.options and len(value) > 40:
                 value = None        # a sentence typed into a list with unknown options: ask instead
         if value is None or source is None:
