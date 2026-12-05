@@ -24,6 +24,9 @@ class Posting:
     posted_at: str | None = None  # ISO-8601 UTC
     salary_text: str | None = None
     extra: dict = field(default_factory=dict)
+    # The raw HTML of the description, turned into text only when the posting is new: a board lists
+    # thousands of known jobs every run, and converting all of them took most of a collect.
+    description_html: str | None = None
 
     @property
     def id(self) -> str:

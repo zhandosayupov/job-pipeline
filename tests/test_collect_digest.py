@@ -319,3 +319,26 @@ def test_aggregator_copy_of_an_ats_job_is_a_duplicate_whatever_the_location_or_s
     make("agg").run()
     assert states(conn)["agg:1"] == ("dropped", "duplicate")
     assert conn.execute("SELECT duplicate_of FROM jobs WHERE id='agg:1'").fetchone()[0] == "ats:1"
+
+
+def test_known_jobs_are_touched_in_one_go_and_html_converted_only_when_new(setup):
+    conn, _, make = setup
+    Script.outcomes = {"ats": [
+        FetchOutcome(postings=[posting(source="ats", kind="ats", description="")]),
+        FetchOutcome(postings=[posting(source="ats", kind="ats", description="")]),
+    ]}
+    from jobpipe.services import text as T
+    calls = []
+    real = T.html_to_text
+    T.html_to_text = lambda raw, **k: calls.append(raw) or real(raw, **k)
+    try:
+        for o in Script.outcomes["ats"]:
+            o.postings[0].description_html = "<p>Low latency C++</p>"
+        c = make("ats")
+        c.run()
+        [r] = c.run()                                     # the same job again: only last_seen
+    finally:
+        T.html_to_text = real
+    assert len(calls) == 1 and r.new == 0
+    data = json.loads(conn.execute("SELECT data_json FROM jobs").fetchone()[0])
+    assert "Low latency C++" in data["description"]

@@ -119,8 +119,16 @@ class Collector:
         res = SourceResult(name, "ok")
 
         def sink(batch: list[Posting]) -> None:
+            # Known jobs only get last_seen: one query and one transaction for the whole board, not one
+            # per job (greenhouse: ~15 000 known jobs a run took 15 of 18 minutes, 2026-12-04).
+            known = self._known_ids([p.id for p in batch])
+            if known:
+                now = iso(self.clock.now())
+                with tx(self.conn):
+                    self.conn.executemany("UPDATE jobs SET last_seen = ? WHERE id = ?", [(now, i) for i in known])
             for p in batch:
-                self._ingest(p, res)
+                if p.id not in known:
+                    self._ingest(p, res)
 
         ctx = SourceContext(params=dict(scfg.params), companies=companies, cursors=self._cursors(name), sink=sink)
         try:
@@ -198,6 +206,14 @@ class Collector:
             self._health(source)
         return res
 
+    def _known_ids(self, ids: list[str]) -> set[str]:
+        out: set[str] = set()
+        for i in range(0, len(ids), 500):              # SQLite's parameter limit
+            chunk = ids[i:i + 500]
+            marks = ", ".join("?" for _ in chunk)
+            out |= {r[0] for r in self.conn.execute(f"SELECT id FROM jobs WHERE id IN ({marks})", chunk)}
+        return out
+
     def _ingest(self, p: Posting, res: SourceResult) -> None:
         p.title = " ".join((p.title or "").split())
         p.company = " ".join((p.company or "").split())
@@ -209,6 +225,8 @@ class Collector:
                 self.conn.execute("UPDATE jobs SET last_seen = ? WHERE id = ?", (now, p.id))
             return
         res.new += 1
+        if p.description_html and not p.description:
+            p.description = T.html_to_text(p.description_html, unescape_first=True)
         d = decide(p, self.cfg.filters, self.cfg.policy.work_authorized_countries)
         fp = T.fingerprint(p.company, p.title, p.location)
         data = {

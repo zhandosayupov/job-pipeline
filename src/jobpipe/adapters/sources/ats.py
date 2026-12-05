@@ -31,7 +31,7 @@ class Greenhouse:
                         company=c.name,
                         title=j.get("title") or "",
                         url=j.get("absolute_url") or "",
-                        description=html_to_text(j.get("content"), unescape_first=True),
+                        description_html=j.get("content"),     # converted only if the job is new
                         location=loc,
                         country=country_from_location(loc),
                         posted_at=iso_utc(j.get("first_published") or j.get("updated_at")),
