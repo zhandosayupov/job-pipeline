@@ -177,6 +177,9 @@ class PolicyCfg(_Model):
     # Applications per platform per day; reaching it defers the rest to tomorrow.
     daily_caps: dict[str, int] = Field(default_factory=lambda: {"hh": 20, "greenhouse": 10, "lever": 10,
                                                                  "ashby": 10, "generic": 10})
+    # Companies that limit applications per candidate: at most `max` in `days` (OpenAI refuses a 6th
+    # within 180 days, seen 2026-12-06). Key: the company name, lower case. The best-scored jobs go first.
+    company_caps: dict[str, dict[str, int]] = Field(default_factory=lambda: {"openai": {"max": 5, "days": 180}})
     # Messages touching these never go out without Approve, whatever the configured level.
     sensitive_topics: list[str] = Field(default_factory=lambda: [
         "compensation", "start_date", "notice_period", "visa", "citizenship", "reason_for_leaving",

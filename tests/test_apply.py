@@ -1516,3 +1516,17 @@ def test_captcha_with_nobody_at_the_laptop_does_not_hold_the_tab(env, app_cfg, c
     page = FakePage(FORM, captcha=True)
     run_next(env, page)
     assert state(conn) == "ready" and not any(a[0] == "show" for a in page.actions)
+
+
+def test_company_cap_stops_applications_once_the_slots_are_used(env, app_cfg, clock):
+    # OpenAI refuses a 6th application within 180 days (seen 2026-12-06): policy.company_caps.
+    conn, _q, _api, _notifier, _ = env
+    app_cfg.policy.company_caps = {"acme": {"max": 1, "days": 180}}
+    assert ap.cap_allows(conn, clock, app_cfg, "app:gh:acme:1")
+    conn.execute("UPDATE applications SET state = 'applied'")              # its one slot is used
+    create_entity(conn, clock, "job", "gh:acme:2", columns={"source": "greenhouse", "kind": "ats",
+                                                            "company": "Acme", "title": "C++ Engineer",
+                                                            "url": "https://x/2"})
+    create_entity(conn, clock, "application", "app:gh:acme:2", columns={"job_id": "gh:acme:2",
+                                                                        "idempotency_key": "k2"})
+    assert not ap.cap_allows(conn, clock, app_cfg, "app:gh:acme:2")
