@@ -133,6 +133,7 @@ class Worker:
         self.rng = rng or random.Random()
         self.solver_factory = solver_factory
         self.on_view = on_view          # /view, /hide in Telegram: the browser windows on or off the screen
+        self.beat = time.monotonic()    # last sign of life of this loop (the process watchdog reads it)
 
     # --- one task ------------------------------------------------------------------------
 
@@ -399,10 +400,14 @@ class Worker:
         solver = self._solver(applier.page)
         if solver is not None:
             self.core.heartbeat({"captcha": task["url"], "state": "captcha: trying the local solver"})
-            waited = 0.0
-            while waited < self.cfg.captcha_wait_s:
+            # The clock, not the sleeps: one solve() call takes minutes, and counting only the 5 s sleeps
+            # held a worker tab on one captcha for hours (2026-12-06). At most 3 attempts as well.
+            deadline = time.monotonic() + self.cfg.captcha_wait_s
+            waited, attempts = 0.0, 0
+            while waited < self.cfg.captcha_wait_s and time.monotonic() < deadline and attempts < 3:
                 if not applier.captcha():
                     return True
+                attempts += 1
                 try:
                     solver.solve()
                 except Exception:
@@ -454,6 +459,7 @@ class Worker:
     def run_forever(self) -> None:  # pragma: no cover - the loop is exercised through handle()
         system.lower_priority()
         while True:
+            self.beat = time.monotonic()
             try:
                 ok, why = self.ready_to_work()
                 hb = self.core.heartbeat({"ready": ok, "why": why})

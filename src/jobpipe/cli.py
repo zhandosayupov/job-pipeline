@@ -317,8 +317,20 @@ def cmd_worker(cfg: AppConfig, args) -> int:
     for i, t in enumerate(threads):
         t.start()
         time.sleep(5 * i + 1)            # staggered: not two first leases in the same second
-    for t in threads:
-        t.join()
+    # Watchdog (2026-12-06: every tab froze for hours and the process sat idle): when no loop has come
+    # round for WATCHDOG_S, the process exits and the scheduled task starts it again within 5 minutes.
+    # A frozen submit becomes an unknown outcome through its expired lease, never a blind retry.
+    watchdog_s = 30 * 60
+    while any(t.is_alive() for t in threads):
+        time.sleep(60)
+        stale = [i for i, w in enumerate(workers) if time.monotonic() - w.beat > watchdog_s]
+        if len(stale) == len(workers):
+            log.error("worker watchdog: no task loop moved for %d min; exiting to be restarted", watchdog_s // 60)
+            if sys.platform == "win32":   # the browsers too: a live one keeps its profile locked
+                import subprocess
+
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(os.getpid())], check=False)
+            os._exit(3)
     return 0
 
 
