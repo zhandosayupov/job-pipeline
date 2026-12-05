@@ -721,3 +721,43 @@ def refill_answerable(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb
         if not res.unanswered:                       # none required left (or the KB answers them now)
             n += refill(conn, clock, [row["id"]])
     return n
+
+
+REQUEUE_FLAG, REQUEUE_HOUR = "apply.requeued_on", 6     # local date of the last daily requeue; 06:00
+
+
+def requeue_failed(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, *, force: bool = False) -> int:
+    """Once a day from 06:00 local time (the owner, 2026-12-06): every failed application goes back to be
+    filled again. Fixes made during the night then reach every case, and a captcha or a site that was
+    down may be gone by morning. Only applications that never went out: a side effect that is done or
+    unknown (the click may have happened) stays with the owner. The fill goes through decide_apply()
+    like any other."""
+    from zoneinfo import ZoneInfo
+
+    local = clock.now().astimezone(ZoneInfo(cfg.settings.timezone))
+    today = local.date().isoformat()
+    if not force and (local.hour < REQUEUE_HOUR or control.get_flag(conn, REQUEUE_FLAG) == today):
+        return 0
+    control.set_flag(conn, clock, REQUEUE_FLAG, today, actor="apply")
+    se = control.SideEffects(conn, clock)
+    queue = Queue(conn, clock, cfg.settings.queue)
+    n = 0
+    for row in conn.execute("SELECT id FROM applications WHERE state = 'apply_failed'").fetchall():
+        app_id = row["id"]
+        key = side_effect_key(conn, app_id)
+        status = se.status(key)
+        if status in ("done", "unknown"):
+            continue
+        if status in ("failed", "planned"):
+            se.resolve(key, "reset", actor="apply")
+        data = _app_data(conn, app_id)
+        data.clear("form", "decision", "changed_refills")
+        _save(conn, app_id, data)
+        job = _job(conn, app_id)
+        transition(conn, clock, "application", app_id, "filling", expected="apply_failed", actor="apply",
+                   data={"requeue": today})
+        queue.enqueue(FILL, {"app_id": app_id, "platform": data.platform or platform_of(job["url"], job["source"]),
+                             "url": form_url(job), "title": job["title"]},
+                      idempotency_key=f"fill:{app_id}:requeue-{today}", max_attempts=2)
+        n += 1
+    return n

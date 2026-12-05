@@ -154,6 +154,9 @@ def _run(cfg: AppConfig, conn, args) -> int:
                   + (f" (LLM: {qa['error']})" if qa["error"] else ""))
         except Exception as e:  # a broken KB or LLM must not stop applications
             log.warning("form question batch failed: %s", e)
+        back = apply.requeue_failed(conn, SystemClock(), cfg)
+        if back:
+            print(f"daily requeue: {back} failed application(s) back to the worker")
         ids = apply.schedule(conn, SystemClock(), cfg, q, _notifier(cfg), limit=args.limit or 20)
         print(f"scheduled {len(ids)} application(s) for the worker" + (": " + ", ".join(ids) if ids else ""))
         return 0
