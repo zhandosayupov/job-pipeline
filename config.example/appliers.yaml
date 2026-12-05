@@ -29,6 +29,7 @@ platforms:
     # done markers seen live on 2026-12-05 after a response: «Отклик другим резюме» and «Чат»
     confirm_selectors: ["[data-qa=vacancy-response-link-top-again]", "[data-qa=vacancy-response-link-view-topic]",
                         "[data-qa=vacancy-response-success-standard-notification]"]
+    verify_by_reload: true                                   # sent = the reloaded vacancy shows it
     resume_radio: resumeId                                   # the popup's resume list
     resume_hidden_warning: "[data-qa=hidden-resume-warning]" # «поменяйте видимость резюме»: take another one
     letter_toggle: "[data-qa=add-cover-letter]"

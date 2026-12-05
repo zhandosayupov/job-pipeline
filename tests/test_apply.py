@@ -798,7 +798,7 @@ def test_hh_response_click_happens_only_at_submit():
             if "link-top" in selector:
                 self.page_html = '<div data-qa="vacancy-response-submit-popup">Откликнуться</div>'
             elif "submit-popup" in selector:
-                self.page_html = "<p>Резюме доставлено</p>"
+                self.page_html = '<p>Резюме доставлено</p><a data-qa="vacancy-response-link-view-topic">Чат</a>'
 
     page = HH(vacancy)
     a = Applier(cfg, page)
@@ -936,7 +936,7 @@ class HHPopup(FakePage):
         if "link-top-again" in selector or "view-topic" in selector:
             return self.sent
         if "link-top" in selector:
-            return True
+            return not self.sent                 # live hh: the button is gone once responded
         if "submit-popup" in selector:
             return self.popup
         if "add-cover-letter" in selector:
@@ -1157,3 +1157,19 @@ def test_optional_question_left_empty_does_not_hold_the_application(env, app_cfg
     d.decision = {"route": "ask", "reasons": ["1 question(s) without an answer in the KB"]}
     conn.execute("UPDATE applications SET data_json = ?", (d.to_json(),))
     assert ap.refill_answerable(conn, clock, app_cfg, KB) == 1 and state(conn) == "ready"
+
+
+def test_hh_response_counts_only_when_the_reloaded_vacancy_shows_it():
+    """2026-12-04: ten hh responses were counted as sent and hh showed none. A confirmation text right after
+    the click is not enough: the reloaded vacancy must show «Отклик другим резюме» and no «Откликнуться»."""
+    page = HHPopup(["A"], hidden=set())
+    a = _hh(page)
+    a.open("https://hh.kz/vacancy/1")
+    real_click = page.click
+
+    def click_without_sending(selector):
+        real_click(selector)
+        if "submit-popup" in selector:                       # the text appears, but nothing went out
+            page.sent = False
+    page.click = click_without_sending
+    assert a.submit() is False

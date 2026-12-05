@@ -58,6 +58,10 @@ class ApplierCfg(BaseModel):
     letter_input: str | None = None                     # the letter field
     login_selectors: list[str] = Field(default_factory=list)   # signed out: the owner has to sign in
     questions_selectors: list[str] = Field(default_factory=list)  # employer's test questions: by hand
+    # Sent only when a fresh load of the page shows it as done (hh: «Отклик другим резюме» / «Чат», and the
+    # «Откликнуться» button gone). A text or marker seen right after the click is not enough: on
+    # 2026-12-04 ten hh responses were counted as sent and hh showed none.
+    verify_by_reload: bool = False
 
 
 class AppliersCfg(BaseModel):
@@ -180,6 +184,7 @@ class Applier:
             raise LoginRequired(f"sign in needed on {urlsplit(self.page.url()).hostname}")
 
     def open(self, url: str) -> None:
+        self._opened_url = url.rstrip("/") + self.cfg.url_suffix if self.cfg.url_suffix else url
         self.page.goto(url.rstrip("/") + self.cfg.url_suffix if self.cfg.url_suffix else url)
         self.page.wait(self.cfg.settle_s)
         self.check_page()
@@ -308,7 +313,7 @@ class Applier:
         """hh: «Откликнуться» opens a popup (resume choice, letter) or, with one resume, may send at once.
         Sent only when hh itself shows the response as done; a popup still open, a sign-in page or the
         employer's questions mean nothing went out."""
-        if self.confirmed():
+        if self.verified_on_page():
             return True                              # already responded to this vacancy
         sel = next((s for s in self.cfg.reveal_clicks if self.page.exists(s)), None)
         if sel is None:
@@ -328,8 +333,24 @@ class Applier:
                 self.clicked = False
                 raise stop
             if self.confirmed(before):
-                return True
+                return self.verify()
         return False
+
+    def verified_on_page(self) -> bool:
+        """On the page as it is now: a done marker present and the response button gone."""
+        done = any(self.page.exists(s) for s in self.cfg.confirm_selectors)
+        button = any(self.page.exists(s) for s in self.cfg.reveal_clicks)
+        return done and not button
+
+    def verify(self) -> bool:
+        """With verify_by_reload: load the page again and require it to show the response as done."""
+        if not self.cfg.verify_by_reload:
+            return True
+        url = getattr(self, "_opened_url", None) or self.page.url()
+        self.page.wait(2)
+        self.page.goto(url)
+        self.page.wait(self.cfg.settle_s)
+        return self.verified_on_page()
 
     def _nothing_sent_yet(self) -> ApplyError | None:
         if "/account/login" in self.page.url() or any(self.page.exists(s) for s in self.cfg.login_selectors):
@@ -376,7 +397,7 @@ class Applier:
             self.page.wait(self.cfg.settle_s + 0.5)
             popup_open = self._visible(self.cfg.submit)
             if self.confirmed(before) and not popup_open:
-                return True
+                return self.verify()
             if popup_open and _ in (3, 7):
                 errors = self.form_errors()
                 if errors:                            # the popup refused it: nothing went out
