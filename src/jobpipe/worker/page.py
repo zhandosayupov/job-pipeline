@@ -65,8 +65,8 @@ def quiet_profile(profile_dir: Path) -> None:
 
 
 def human_pause(rng: random.Random, lo: float = 0.4, hi: float = 1.6) -> float:
-    """A pause in seconds, skewed towards the short end like a person's."""
-    return round(lo + (hi - lo) * rng.random() ** 2, 2)
+    """A random pause in seconds, anywhere between lo and hi (the owner's call, 2026-12-05: 0-2 s)."""
+    return round(rng.uniform(lo, hi), 2)
 
 
 class PlaywrightPage:
@@ -148,7 +148,7 @@ class PlaywrightPage:
             if self.rng.random() < 0.15:
                 self._page.wait_for_timeout(self.rng.randint(120, 400))
 
-    def _pause(self, lo: float = 0.3, hi: float = 1.0) -> None:
+    def _pause(self, lo: float = 0.0, hi: float = 2.0) -> None:
         self._page.wait_for_timeout(int(human_pause(self.rng, lo, hi) * 1000))
 
     def _approach(self, loc) -> None:

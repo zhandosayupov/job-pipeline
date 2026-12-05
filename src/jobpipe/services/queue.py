@@ -143,6 +143,18 @@ class Queue:
                     returned += 1
         return ReclaimResult(returned, dead)
 
+    def lease_key(self, key: str, owner: str) -> Task | None:
+        """Lease one pending task by its idempotency key (a submit handed to the worker that holds the
+        filled form, ADR 0035), or None when it is not pending."""
+        now = self.clock.now()
+        until = iso(now + timedelta(seconds=self.cfg.lease_seconds))
+        with tx(self.conn):
+            row = self.conn.execute(
+                "UPDATE tasks SET status = 'running', lease_owner = ?, lease_until = ?, updated_at = ? "
+                "WHERE idempotency_key = ? AND status = 'pending' RETURNING *",
+                (owner, until, iso(now), key)).fetchone()
+        return Task.from_row(row) if row else None
+
     def lease(self, owner: str, types: list[str] | None = None, platforms: list[str] | None = None,
               single: list[str] | None = None, single_except: list[str] | None = None) -> Task | None:
         """Atomically take the next due task, or None. `platforms`: only tasks whose payload names one of

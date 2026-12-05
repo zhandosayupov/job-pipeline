@@ -100,8 +100,10 @@ class Core:
         except httpx.HTTPError:
             return None
 
-    def result(self, task: dict, kind: str, result: dict, screenshot: Path | None) -> dict:
+    def result(self, task: dict, kind: str, result: dict, screenshot: Path | None, inline: bool = False) -> dict:
         payload = {"task_id": task["task_id"], "kind": kind, "app_id": task["app_id"], "result": result}
+        if inline:          # ADR 0035: the form stays open; an automatic submit comes back in the answer
+            payload |= {"inline": True, "worker": getattr(getattr(self, "cfg", None), "worker_id", "inline")}
         files = [("json", (None, json.dumps(payload), "application/json"))]
         if screenshot and screenshot.exists():
             files.append(("screenshot", ("shot.png", screenshot.read_bytes(), "image/png")))
@@ -303,7 +305,25 @@ class Worker:
         except ApplyError as e:
             _safe_shot(page, shot)
             result = {"ok": False, "error": str(e), "captcha": "captcha" in str(e), **_kind(e)}
-        return self.core.result(task, "fill", result, shot)
+        if not result["ok"]:
+            return self.core.result(task, "fill", result, shot)
+        out = self.core.result(task, "fill", result, shot, inline=True)
+        sub = out.get("submit") if isinstance(out, dict) else None
+        if not sub:
+            return out          # the owner decides, or the submit waits in the queue: as before
+        # ADR 0035: decide_apply() said submit and the VM handed this worker the submit task: click in
+        # the page that is already filled, instead of opening and filling the form again.
+        log.info("task %s %s (same page)", sub["type"], sub.get("app_id"))
+        self._clicking = False
+        try:
+            return self._click(sub, applier, page, shot)
+        except Exception as e:   # during or after the click the outcome is unknown; before it nothing went out
+            log.exception("submit failed")
+            _safe_shot(page, shot)
+            err = f"{type(e).__name__}: {str(e)[:200]}"
+            res = ({"clicked": True, "confirmed": False, "error": err} if self._clicking
+                   else {"clicked": False, "error": err})
+            return self.core.result(sub, "submit", res, shot)
 
     def _submit(self, task, applier, page, tmp, shot) -> dict:
         try:
@@ -317,7 +337,11 @@ class Worker:
             # Never click with a different form or an empty required field: back to the owner.
             return self.core.result(task, "submit", {"clicked": False, "changed": True,
                                                      "new_fields": [f.model_dump() for f in fields]}, shot)
-        self.sleep(human_pause(self.rng, 2, 8))     # a last look at the form before sending
+        return self._click(task, applier, page, shot)
+
+    def _click(self, task, applier, page, shot) -> dict:
+        """The form is filled and checked: a last look, the pause flag, the click, the outcome."""
+        self.sleep(human_pause(self.rng, 0, 2))     # a last look at the form before sending
         if self.core.heartbeat({"state": "about to submit"}).get("paused"):
             return self.core.result(task, "submit", {"clicked": False, "error": "paused before the click"}, shot)
         self._clicking = True
@@ -436,7 +460,7 @@ class Worker:
                     continue
                 task = self.core.lease(wait=25)
                 if task:
-                    self.sleep(human_pause(self.rng, 5, 40))   # not back-to-back like a script
+                    self.sleep(human_pause(self.rng, 0, 2))   # a random breath between tasks
                     log.info("task %s %s", task["type"], task.get("app_id") or task.get("source"))
                     self.handle(task)
             except httpx.HTTPError as e:
