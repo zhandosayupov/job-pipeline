@@ -331,3 +331,21 @@ def test_skipped_question_is_asked_again_for_a_new_application(app_cfg, clock):
     conn.execute("UPDATE questions SET state = 'skipped' WHERE id = ?", (qid,))
     assert questions.record(conn, clock, "app:b", "Sentry", [f]) == [qid]
     assert conn.execute("SELECT state FROM questions WHERE id = ?", (qid,)).fetchone()[0] == "open"
+
+
+def test_answer_that_fits_no_option_is_asked_again_and_device_assignment_is_not_a_test_task(app_cfg, clock):
+    from jobpipe.adapters.storage.db import open_db
+    from jobpipe.services import questions
+
+    conn = open_db(app_cfg.paths.db_path, clock)
+    heard = {"key": "#h", "label": "Where did you first hear about this role?", "kind": "combobox",
+             "required": True, "options": ["LinkedIn", "Other job boards", "Referral"]}
+    [qid] = questions.record(conn, clock, "app:a", "Acme", [heard])
+    conn.execute("UPDATE questions SET state = 'answered', answer = 'Parsed from web' WHERE id = ?", (qid,))
+    assert questions.record(conn, clock, "app:a", "Acme", [heard]) == [qid]       # same app, still unfit
+    row = conn.execute("SELECT state, options_json FROM questions WHERE id = ?", (qid,)).fetchone()
+    assert row["state"] == "open" and "Other job boards" in row["options_json"]
+    assert not questions.WORK_ITEM.search("How much hands-on experience do you have owning IT asset management "
+                                          "for a device fleet (inventory, assignment, refresh, disposal)?")
+    assert questions.WORK_ITEM.search("Exercise Submission (Shared URL)")
+    assert questions.WORK_ITEM.search("Please complete the take-home assignment")
