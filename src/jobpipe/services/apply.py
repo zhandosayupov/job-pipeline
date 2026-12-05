@@ -96,7 +96,10 @@ def form_url(job) -> str:
     if job["source"] == "greenhouse":
         board, _, jid = job["id"].split(":", 1)[-1].partition(":")
         if board and jid.isdigit():
-            return f"https://job-boards.greenhouse.io/{board}/jobs/{jid}"
+            # The embed form, not /<board>/jobs/<id>: boards with their own careers site redirect that
+            # page to it (elastic, optiver: "no form fields found", 28 failed on 2026-12-05); the embed
+            # always serves the form itself.
+            return f"https://job-boards.greenhouse.io/embed/job_app?for={board}&token={jid}"
     return url
 
 

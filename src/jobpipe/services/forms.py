@@ -305,6 +305,10 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                     if langs and any(o.lower() in ("c++", "python", "rust", "java", "go") for o in f.options):
                         value, source = "; ".join(langs), "profile"
 
+        if (value is not None and topic == "notice_period" and f.kind == "text"
+                and re.search(r"\b(?:months?|weeks?|days?)\b", label, re.I)
+                and re.search(r"immediately|no notice period|right away|asap", value, re.I)):
+            value = "0"      # "Notice Period (months)" with "Immediately..." saved (Ashby, 7 failed 2026-12-05)
         if value is not None and f.kind == "date":
             value = start_date_from(value)          # "Two weeks after..." -> a date; else asked
         elif value is not None and f.kind == "checkboxes":

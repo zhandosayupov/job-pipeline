@@ -1477,3 +1477,11 @@ def test_first_and_last_name_is_the_full_name_and_pronouns_text_declines():
     assert [a.value for a in res.answers] == [KB.profile.name]
     # the question queue answers it by rule (derive), no owner needed
     assert derive("Pronouns", "text", [], KB, PolicyCfg()) == "Prefer not to say"
+
+
+def test_notice_period_in_months_is_a_number():
+    kb2 = KB.model_copy(update={"answers": [kbmod.Answer(topic="notice_period", question_patterns=["notice period"],
+                                                         answer="Immediately. I have no notice period.")]})
+    f = FormField(key="#n", label="Notice Period (months)", kind="text", required=True)
+    res = resolve([f], kb2, PolicyCfg(sensitive_answers={"notice_period": "preapproved"}), job_country="US")
+    assert [a.value for a in res.answers] == ["0"]

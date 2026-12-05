@@ -54,7 +54,7 @@ def test_list_answers_pick_an_option_never_type_a_sentence():
 def test_greenhouse_jobs_open_the_hosted_form():
     job = {"id": "greenhouse:coinbase:8031260", "source": "greenhouse",
            "url": "https://www.coinbase.com/careers/positions/8031260?gh_jid=8031260"}
-    assert ap.form_url(job) == "https://job-boards.greenhouse.io/coinbase/jobs/8031260"
+    assert ap.form_url(job) == "https://job-boards.greenhouse.io/embed/job_app?for=coinbase&token=8031260"
     assert ap.form_url({"id": "lever:acme:x", "source": "lever", "url": "https://jobs.lever.co/acme/x"}) == \
         "https://jobs.lever.co/acme/x"
 
