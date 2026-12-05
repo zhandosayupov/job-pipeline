@@ -137,11 +137,12 @@ class KnowledgeBase(_M):
 
     def answer_for(self, question: str, lang: str = "en") -> Answer | None:
         """The answer whose matching pattern is the most specific (longest): an owner's answer to
-        this exact question beats a broad pattern like 'relocat'."""
+        this exact question beats a broad pattern like 'relocat'. Equal length: the later one."""
         best, best_len = None, -1
         for a in self.answers:
             for p in a.question_patterns:
-                if len(p) > best_len and re.search(p, " ".join(question.split()), re.I):
+                # >=: of two equally specific answers the later one wins (a re-asked question, 2026-12-06)
+                if len(p) >= best_len and re.search(p, " ".join(question.split()), re.I):
                     best, best_len = a, len(p)
         return best
 

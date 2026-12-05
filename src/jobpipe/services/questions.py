@@ -29,7 +29,10 @@ from .events import transition
 TEXT_FLAG = "questions.awaiting_text"
 NOT_ASKED_TOPICS = {"compensation"}
 # Work the owner has to do, not a fact to state: a take-home exercise, a test task, a code sample.
-WORK_ITEM = re.compile(r"exercise|assignment|take[- ]?home|coding (?:challenge|test)|test task|code sample|"
+# A piece of work the owner must do (a take-home, an exercise to submit), not a question. "Assignment" alone
+# is not one: "inventory, assignment, refresh, disposal" of devices was taken for a test task (2026-12-06).
+WORK_ITEM = re.compile(r"exercise|take[- ]?home|(?:coding|technical|home) (?:assignment|challenge|test)|"
+                       r"(?:complete|submit)\w* (?:the|this|an?|your) assignment|test task|code sample|"
                        r"тестов\w* задани", re.I)
 MAX_BUTTONS = 8
 
@@ -71,6 +74,14 @@ def record(conn: sqlite3.Connection, clock: Clock, app_id: str, company: str | N
             new.append(cur.lastrowid)
             continue
         apps = json.loads(row["app_ids_json"] or "[]")
+        if row["state"] == "answered":
+            # Answered, yet the form still has it unanswered: the saved answer fits none of this form's
+            # options ("Parsed from web" vs a list of sources, 2026-12-06). Asked again with these options:
+            # the LLM batch first, then the owner. The new answer wins over the old (kb.answer_for).
+            conn.execute("UPDATE questions SET state = 'open', kind = ?, options_json = ?, llm_fails = 0, "
+                         "auto_tried_at = NULL, llm_queued_at = NULL WHERE id = ?",
+                         (f.get("kind") or "text", json.dumps(f.get("options") or [], ensure_ascii=False), row["id"]))
+            new.append(row["id"])
         if app_id not in apps:
             apps.append(app_id)
             conn.execute("UPDATE questions SET app_ids_json = ? WHERE id = ?", (json.dumps(apps), row["id"]))
