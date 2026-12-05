@@ -120,11 +120,22 @@ class Runner:
         """Tell the owner about interrupted actions. Marked notified only once delivered, so a
         Telegram outage means the next run tries again; /status always lists them too."""
         keys = side_effects.unknown(only_unnotified=True)
-        if keys and self.notifier.send(
-            "Прерванные внешние действия, исход неизвестен (повторять не буду, нужно твоё решение):\n"
-            + "\n".join(f"• {k}" for k in keys)
-            + "\nРешить: jobpipe effects resolve KEY done|failed|reset"
-        ):
+        if not keys:
+            return keys
+        # Application submits wait in /pending with «Ушла / Не ушла» buttons: one short line for all of
+        # them, not a CLI command per application.
+        apps = [k for k in keys if k.startswith("apply:")]
+        other = [k for k in keys if not k.startswith("apply:")]
+        sent = True
+        if apps:
+            sent = self.notifier.send(f"❓ Заявок с неизвестным исходом отправки: {len(apps)}. Проверь в /pending "
+                                      "(кнопки «Ушла / Не ушла»).", silent=True, buttons=[[("📨 Открыть", "p:next:0")]])
+        if other:
+            sent = self.notifier.send(
+                "Прерванные внешние действия, исход неизвестен (повторять не буду, нужно твоё решение):\n"
+                + "\n".join(f"• {k}" for k in other)
+                + "\nРешить: jobpipe effects resolve KEY done|failed|reset") and sent
+        if sent:
             side_effects.mark_notified(keys)
         return keys
 
