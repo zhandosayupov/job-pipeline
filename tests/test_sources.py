@@ -82,7 +82,7 @@ def test_every_source_parses_its_fixture(name):
     for p in out.postings:
         assert p.source == name and p.id.startswith(f"{name}:")
         assert p.url.startswith("https://"), p.url
-        assert p.title and p.description
+        assert p.title and (p.description or p.description_html)      # greenhouse: HTML, converted when new
         assert p.posted_at is None or p.posted_at.endswith("Z")
         assert p.country is None or len(p.country) == 2
 
