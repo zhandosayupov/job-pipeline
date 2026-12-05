@@ -42,13 +42,22 @@ class Resolution:
     unanswered: list[FormField] = field(default_factory=list)
     topics_asked: set[str] = field(default_factory=set)
     topics_preapproved: set[str] = field(default_factory=set)
+    fields: list[FormField] = field(default_factory=list)
 
     def manifest(self) -> list[dict]:
         return sorted(({"key": a.key, "value": a.value} for a in self.answers), key=lambda d: d["key"])
 
     def manifest_hash(self) -> str:
-        """Covers answered AND unanswered fields: a new question on the form must change the hash."""
-        return manifest_hash(self.manifest() + [{"key": f.key, "value": None} for f in self.unanswered])
+        """What the submit compares with the approved fill: every REQUIRED question, by its label (field ids
+        are regenerated on each load by React forms) and its value; a new required question changes it.
+        Optional fields are left out: one answered between fill and submit sent 46 submits back for nothing
+        (2026-12-04). Without the field list (old callers), every key counts as before."""
+        if not self.fields:
+            return manifest_hash(self.manifest() + [{"key": f.key, "value": None} for f in self.unanswered])
+        values = {a.key: a.value for a in self.answers}
+        required = [{"key": " ".join(f.label.lower().split()), "value": values.get(f.key)}
+                    for f in self.fields if f.required and f.kind != "file"]
+        return manifest_hash(required)
 
 
 def manifest_hash(manifest: list[dict]) -> str:
@@ -234,7 +243,7 @@ def _work_auth_answer(label: str, policy: PolicyCfg, job_country: str | None, kb
 def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, job_country: str | None,
             lang: str = "en", cv_path: str | None = None, letter: str | None = None,
             posting_salary: str | None = None) -> Resolution:
-    res = Resolution()
+    res = Resolution(fields=list(fields))
     for f in fields:
         label = " ".join(f.label.split())
         value, source, topic = None, None, None
