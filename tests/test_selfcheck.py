@@ -125,3 +125,14 @@ def test_digest_counts_rejections_by_platform(app_cfg, clock):
     transition(conn, clock, "application", "app:gh:acme:1", "rejected")
     d = digest.build(conn, clock, "Asia/Almaty", 40)
     assert "Отказы по площадкам: gh 1" in d.messages[0]
+
+
+def test_worker_backlog_is_not_an_overdue_queue(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    q = Queue(conn, clock, app_cfg.settings.queue)
+    q.enqueue("apply.fill", {"app_id": "a"})
+    clock.advance(3600 * 3)
+    assert "queue" in names(selfcheck.gather(conn, clock, app_cfg), ok=True)
+    q.enqueue("collect.source", {})
+    clock.advance(3600)
+    assert "queue" in names(selfcheck.gather(conn, clock, app_cfg), ok=False)
