@@ -24,7 +24,7 @@ from pathlib import Path
 import httpx
 
 from . import system
-from .appliers import Applier, ApplierCfg, ApplyError, GoneError, LoginRequired
+from .appliers import Applier, ApplierCfg, ApplyError, BlockedError, GoneError, LoginRequired
 from .page import Page, human_pause
 
 log = logging.getLogger("jobpipe.worker")
@@ -274,7 +274,7 @@ class Worker:
             confirmed = applier.submit()
         except ApplyError as e:
             _safe_shot(page, shot)
-            if (isinstance(e, (GoneError, LoginRequired)) or getattr(applier, "rejected", False)
+            if (isinstance(e, (GoneError, LoginRequired, BlockedError)) or getattr(applier, "rejected", False)
                     or not getattr(applier, "clicked", False)):
                 # refused, a sign-in page, the questions page or a popup that never sent: nothing went out
                 return self.core.result(task, "submit", {"clicked": False, "error": str(e), **_kind(e)}, shot)
@@ -401,4 +401,10 @@ def _safe_shot(page: Page, shot: Path) -> None:
 
 def _kind(e: Exception) -> dict:
     """Flags the VM routes on: a gone posting is skipped quietly, a sign-in wall calls the owner."""
-    return {"gone": True} if isinstance(e, GoneError) else {"login": True} if isinstance(e, LoginRequired) else {}
+    if isinstance(e, GoneError):
+        return {"gone": True}
+    if isinstance(e, LoginRequired):
+        return {"login": True}
+    if isinstance(e, BlockedError):
+        return {"blocked": True}
+    return {}

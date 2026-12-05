@@ -18,7 +18,18 @@ from pydantic import BaseModel, Field
 from ..services.forms import FormField
 from .page import Page
 from .scan import scan_form
-from .sitecheck import ApplyError, GoneError, LoginRequired, gone, login_wall, visible_text
+from .sitecheck import (
+    CAPTCHA_TEXT,
+    ApplyError,
+    BlockedError,
+    GoneError,
+    LoginRequired,
+    blocked,
+    gone,
+    left_the_job,
+    login_wall,
+    visible_text,
+)
 
 # Only checks a person has to solve. Invisible reCAPTCHA v3/Enterprise (Ashby, Greenhouse load it on every
 # form) and Cloudflare's background script are not challenges: matching the word "captcha" stopped every
@@ -174,9 +185,13 @@ class Applier:
 
     def check_page(self) -> None:
         """A gone posting or a sign-in wall stops here, before anything is filled or clicked."""
-        why = gone(getattr(self.page, "last_status", None), self.text())
+        status = getattr(self.page, "last_status", None)
+        why = gone(status, self.text())
+        if why or left_the_job(getattr(self, "_opened_url", None), self.page.url()):
+            raise GoneError(f"the posting is gone ({why or 'the site shows its job board instead'})")
+        why = blocked(status, self.text())
         if why:
-            raise GoneError(f"the posting is gone ({why})")
+            raise BlockedError(f"the site refuses us ({why})")
         if any(self.page.exists(s) for s in self.cfg.login_selectors):
             raise LoginRequired(f"sign in needed on {urlsplit(self.page.url()).hostname}")
         html = self.page.html()
@@ -290,6 +305,7 @@ class Applier:
         if self.cfg.click_on_submit:
             return self._submit_by_reveal()
         if not self.page.exists(self.cfg.submit):
+            self.check_page()                    # a closed job sent to the board, a block: say which
             raise ApplyError(f"submit selector not found: {self.cfg.submit}")
         self._cookies()
         before = self.page.url()
@@ -297,17 +313,44 @@ class Applier:
                              if re.search(p, self.text(), re.I)}            # e.g. in the job's own text
         self.clicked = True                     # from here on the outcome is unknown, whatever raises
         self.page.click(self.cfg.submit)
-        for _ in range(8):                      # a confirmation, a code prompt or field errors: up to ~20 s
+        for _ in range(12):                     # one of the outcomes below, up to ~30 s
             self.page.wait(self.cfg.settle_s + 0.5)
-            if self.confirmed(before):
+            outcome = self.outcome(before)
+            if outcome == "confirmed":
                 return True
-            if self.asks_for_code():
+            if outcome == "code":
                 return False
-            errors = self.form_errors()
-            if errors:
-                self.rejected = True            # the site refused the form: nothing went out
-                raise ApplyError("the form was refused: " + "; ".join(errors[:4]))
+            if outcome == "unknown":
+                continue
+            self.rejected = True                # every other outcome: the site did not take it
+            raise self._last_error
         return False
+
+    def outcome(self, before: str | None = None) -> str:
+        """After the click: confirmed | code | form_error | captcha | blocked | gone | unknown. Each platform's
+        own success signs come from appliers.yaml (confirm_patterns / confirm_selectors); the rest is common."""
+        if self.confirmed(before):
+            return "confirmed"
+        if self.asks_for_code():
+            return "code"
+        text = self.text()
+        why = blocked(getattr(self.page, "last_status", None), text)
+        if why:
+            self._last_error = BlockedError(f"the site refused the application ({why})")
+            return "blocked"
+        why = gone(None, text)
+        if why or left_the_job(getattr(self, "_opened_url", None), self.page.url()):
+            self._last_error = GoneError(f"the posting is gone ({why or 'the site shows its job board instead'})")
+            return "gone"
+        visible = getattr(self.page, "challenge_visible", None)
+        if CAPTCHA_TEXT.search(text) or (visible is not None and visible()):
+            self._last_error = ApplyError("captcha or bot check after the click: nothing went out")
+            return "captcha"
+        errors = self.form_errors()
+        if errors:
+            self._last_error = ApplyError("the form was refused: " + "; ".join(errors[:4]))
+            return "form_error"
+        return "unknown"
 
     def _submit_by_reveal(self) -> bool:
         """hh: «Откликнуться» opens a popup (resume choice, letter) or, with one resume, may send at once.

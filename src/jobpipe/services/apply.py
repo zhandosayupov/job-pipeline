@@ -47,6 +47,7 @@ class FillResult(BaseModel):
     captcha: bool = False
     gone: bool = False                      # the posting is closed/expired/404: skipped without a message
     login: bool = False                     # the site wants the owner signed in
+    blocked: bool = False                   # the service refuses us (403/429, rate limit, spam filter)
     infra: bool = False                     # the worker could not start its browser: retried later
     manifest_hash: str | None = None
     screenshot: str | None = None          # path on the VM after upload
@@ -59,6 +60,7 @@ class SubmitResult(BaseModel):
     error: str | None = None
     gone: bool = False
     login: bool = False
+    blocked: bool = False
     infra: bool = False
     screenshot: str | None = None
     new_fields: list[FormField] = Field(default_factory=list)
@@ -249,7 +251,7 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     if not r.ok and r.infra:
         worker_broken(conn, clock, notifier, app_id, r.error or "", expected="filling")
         return None
-    if not r.ok and (r.gone or r.login):
+    if not r.ok and (r.gone or r.login or r.blocked):
         _gone_or_login(conn, clock, notifier, app_id, job, r, expected="filling")
         return None
     if not r.ok and r.captcha and data.captcha_retries < CAPTCHA_RETRIES:
@@ -472,10 +474,10 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
         se.resolve(key, "reset", actor="apply")  # the browser never opened: nothing went out
         worker_broken(conn, clock, notifier, app_id, r.error or "", expected="submitting")
         return "infra"
-    if not r.clicked and (r.gone or r.login):
+    if not r.clicked and (r.gone or r.login or r.blocked):
         se.resolve(key, "reset", actor="apply")  # nothing went out
         _gone_or_login(conn, clock, notifier, app_id, job, r, expected="submitting")
-        return "gone" if r.gone else "login"
+        return "gone" if r.gone else "blocked" if r.blocked else "login"
     if not r.clicked:
         se.resolve(key, "reset", actor="apply")  # failed before the click: nothing went out, may retry
         transition(conn, clock, "application", app_id, "apply_failed", expected="submitting", actor="worker",
@@ -537,9 +539,27 @@ def _gone_or_login(conn, clock, notifier, app_id: str, job, r, expected: str) ->
         if job["state"] not in ("closed",):
             transition(conn, clock, "job", job["id"], "closed", actor="worker", data={"gone": (r.error or "")[:200]})
         return
+    host = urlsplit(job["url"]).hostname or "сайт"
+    if r.blocked:
+        # No bypassing defences (CLAUDE.md): this site waits a day, the owner hears once a day.
+        data = _app_data(conn, app_id)
+        data.deferred_until = iso(clock.now() + timedelta(hours=24))
+        _save(conn, app_id, data)
+        if expected == "submitting":
+            transition(conn, clock, "application", app_id, "awaiting_approval", expected=expected, actor="worker",
+                       data={"reason": "blocked"})
+            expected = "awaiting_approval"
+        transition(conn, clock, "application", app_id, "ready", expected=expected, actor="worker",
+                   data={"deferred": ["blocked"], "error": (r.error or "")[:200]})
+        flag = f"blocked.noted.{host}"
+        last = control.get_flag(conn, flag) or ""
+        if not last or last < iso(clock.now() - timedelta(hours=LOGIN_NOTE_H)):
+            control.set_flag(conn, clock, flag, iso(clock.now()), actor="apply")
+            _send(notifier, f"⛔ {host} отказывает в подаче ({(r.error or '')[:120]}). Обходить не буду: "
+                  "заявки туда подождут сутки и попробую снова.", r.screenshot)
+        return
     data = _app_data(conn, app_id)
     data.login_retries += 1
-    host = urlsplit(job["url"]).hostname or "сайт"
     if data.login_retries > LOGIN_RETRIES:
         _save(conn, app_id, data)
         transition(conn, clock, "application", app_id, "apply_failed", expected=expected, actor="worker",

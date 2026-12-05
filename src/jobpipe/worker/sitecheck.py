@@ -24,6 +24,36 @@ class LoginRequired(ApplyError):
     """The site wants the owner signed in before applying."""
 
 
+class BlockedError(ApplyError):
+    """The service refuses us (403/429, rate limit, spam filter): stop this site and tell the owner."""
+
+
+BLOCKED_STATUS = {403, 429}
+BLOCKED_TEXT = re.compile(
+    r"too many (?:requests|applications|attempts)|rate limit|access (?:is )?denied|"
+    r"(?:flagged|marked) as spam|suspicious activity|you have been blocked|request (?:was )?blocked|"
+    r"слишком много (?:запросов|откликов|попыток)|доступ (?:запрещ|ограничен)|превышен лимит", re.I)
+CAPTCHA_TEXT = re.compile(r"complete the (?:verification|captcha|security) challenge|"
+                          r"verify (?:that )?you are (?:a )?human|подтвердите, что вы не робот", re.I)
+
+
+def blocked(status: int | None, text: str) -> str | None:
+    if status in BLOCKED_STATUS:
+        return f"HTTP {status}"
+    m = BLOCKED_TEXT.search(text[:20000])
+    return f"«{m.group(0)[:80]}»" if m else None
+
+
+def left_the_job(opened: str | None, now: str) -> bool:
+    """An ATS that sends a closed job to the company's board (Greenhouse, seen live 2026-12-05): the page
+    opened at /jobs/<id> and now shows the board itself, on the same host."""
+    if not opened or not now:
+        return False
+    a, b = urlsplit(opened), urlsplit(now)
+    return (a.hostname == b.hostname and re.search(r"/jobs?/[\w-]+", a.path) is not None
+            and re.search(r"/jobs?/[\w-]+", b.path) is None and "confirm" not in b.path)
+
+
 GONE_STATUS = {400, 404, 410}
 GONE_NET = re.compile(r"ERR_NAME_NOT_RESOLVED|ERR_ADDRESS_UNREACHABLE|ERR_CONNECTION_REFUSED|"
                       r"ERR_SSL_PROTOCOL_ERROR|ERR_CERT_COMMON_NAME_INVALID")
