@@ -1452,3 +1452,16 @@ def test_arbeitnow_job_on_a_company_page_goes_to_the_greenhouse_form():
                                              "&token=8693151002")
     assert greenhouse_embed(opened, "https://www.optiver.com/join-us/jobs/x/") is None
     assert greenhouse_embed("https://example.com/job/1", now) is None
+
+
+def test_owner_answer_wins_when_a_profile_rule_does_not_fit_the_options():
+    # Seen live 2026-12-05: "Do you have 8+ years of experience in a ... customer facing role?" (Yes/No)
+    # matched the years-of-experience rule ("12"), which fit no option, and the owner's saved "No" was
+    # never used.
+    label = "Do you have 8+ years of experience in a technical, customer facing role?"
+    f = FormField(key="#q", label=label, kind="combobox", required=True, options=["Yes", "No"])
+    kb2 = KB.model_copy(update={"answers": [*KB.answers, kbmod.Answer(
+        topic="form", question_patterns=[r"^do\s+you\s+have\s+8\+\s+years\s+of\s+experience\s+in\s+a\s+technical"],
+        answer="No")]})
+    res = resolve([f], kb2, PolicyCfg(), job_country="US")
+    assert [a.value for a in res.answers] == ["No"] and not res.unanswered
