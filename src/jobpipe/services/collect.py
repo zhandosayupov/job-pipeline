@@ -31,6 +31,7 @@ LIVE_STATES = ("prefiltered", "labeled", "shortlisted")
 DESCRIPTION_CHARS = 8000
 WEB_SCAN = "scan.web"                      # leased by the laptop worker only (no VM handler)
 HH_RAISE = "hh.raise"                      # «Поднять в поиске» on the owner's hh resumes (every 4 h at most)
+HH_CHATS = "hh.chats"                      # read new employer messages in the owner's hh chats (ADR 0034)
 RAISE_EVERY_H = 4
 WEB_SCAN_URLS = {"hh": hh_search_urls}
 WEB_SCAN_PARSERS = {"hh": parse_hh_search}
@@ -162,6 +163,10 @@ class Collector:
                 (iso(self.clock.now()), WEB_SCAN, name))
             if name == "hh" and params.get("raise_resumes", True):
                 self._queue_raise()
+            if name == "hh" and params.get("read_chats", True):
+                hour = self.clock.now().strftime("%Y-%m-%dT%H")
+                Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
+                    HH_CHATS, {"platform": "hh"}, idempotency_key=f"{HH_CHATS}:{hour}", max_attempts=1)
             hour = self.clock.now().strftime("%Y-%m-%dT%H")
             Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
                 WEB_SCAN, {"source": name, "platform": name, "urls": urls},

@@ -149,6 +149,39 @@ class Worker:
         r.raise_for_status()
         return r.json()
 
+    def read_hh_chats(self, task: dict) -> dict:
+        """ADR 0034, phase 1: the hh chats with unread employer messages (10 at most), each message with its
+        id, author and text, handed to the VM inbox. Read only: nothing is typed or sent here."""
+        messages: list[dict] = []
+        chats, err, page = 0, "", None
+        try:
+            page = self.page_factory("hh")
+            page.goto("https://hh.kz/chat")
+            page.wait(3)
+            if page.exists("[data-qa=mainmenu_loginButton]") or "/account/login" in page.url():
+                err = "sign in to hh needed"
+            else:
+                for chat_id in (page.eval_json(HH_UNREAD_CHATS_JS) or [])[:10]:
+                    page.goto(f"https://hh.kz/chat/{chat_id}")
+                    page.wait(3)
+                    data = page.eval_json(HH_CHAT_JS) or {}
+                    if not data.get("vacancy"):
+                        continue                 # hh's own chats («Подсказки и советы»): not about a job
+                    chats += 1
+                    for m in data.get("messages", [])[-10:]:
+                        messages.append({"channel": "hh", "chat_id": str(chat_id), "msg_id": str(m["id"]),
+                                         "from_name": m.get("author") or "", "company": data.get("company") or "",
+                                         "text": m.get("text") or "", "out": bool(m.get("out"))})
+                    self.sleep(human_pause(self.rng, 1, 3))
+        except Exception as e:  # report, keep what was read
+            log.exception("hh chats failed")
+            err = f"{type(e).__name__}: {str(e)[:200]}"
+        finally:
+            if page is not None:
+                page.close()
+        return self.core.result({**task, "app_id": "hh:chats"}, "chats",
+                                {"chats": chats, "messages": messages, "error": err}, None)
+
     def raise_resumes(self, task: dict) -> dict:
         """hh «Поднять в поиске» on every resume where hh offers it now (once in 4 hours per resume).
         A sign-in page or a check stops it; nothing else on the account is touched."""
@@ -184,6 +217,8 @@ class Worker:
             return self.scan(task)
         if task["type"] == "hh.raise":
             return self.raise_resumes(task)
+        if task["type"] == "hh.chats":
+            return self.read_hh_chats(task)
         platform = task["platform"]
         acfg = self.appliers.get(platform)
         tmp = Path(tempfile.mkdtemp(prefix="jobpipe-"))
@@ -408,3 +443,25 @@ def _kind(e: Exception) -> dict:
     if isinstance(e, BlockedError):
         return {"blocked": True}
     return {}
+
+
+# Seen live on almaty.hh.kz (2026-12-05): the chat list items are chatik-open-chat-<id>, a number badge marks
+# unread messages; in a chat each message is chatik-chat-message-<id>, the employer's carry an author label
+# (chat-bubble-label), the owner's a read mark (chat-bubble-icon-read).
+HH_UNREAD_CHATS_JS = r"""
+[...document.querySelectorAll('[data-qa^="chatik-open-chat-"]')]
+  .filter(e => /\d/.test((e.querySelector('[data-qa=chatik-info-badges]') || {}).innerText || ''))
+  .map(e => e.getAttribute('data-qa').replace('chatik-open-chat-', ''))
+"""
+HH_CHAT_JS = r"""
+({company: (document.querySelector('[data-qa=participant-info-title]') || {}).innerText || '',
+  vacancy: !!document.querySelector('[data-qa=chatik-header-vacancy-link]'),
+  messages: [...document.querySelectorAll('[data-qa^="chatik-chat-message-"]')]
+    .filter(m => /^chatik-chat-message-\d+$/.test(m.getAttribute('data-qa')))
+    .map(m => ({id: m.getAttribute('data-qa').replace('chatik-chat-message-', ''),
+                author: ((m.querySelector('[data-qa=chat-bubble-label]') || {}).innerText || '').trim(),
+                text: ((m.querySelector('[data-qa=chat-bubble-text]') || {}).innerText || '').trim(),
+                out: !!m.querySelector('[data-qa=chat-bubble-icon-read], ' +
+                                       '[data-qa=chatik-chat-message-applicant-action]')}))
+    .filter(m => m.text)})
+"""

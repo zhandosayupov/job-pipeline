@@ -526,7 +526,8 @@ def card_buttons(conn, conv_id: str) -> list[list[tuple[str, str]]]:
     rid = conv["rowid"]
     rows = []
     if d["ok"] and not d["web_only"]:
-        label = {"telegram": "📝 Черновиком в Telegram", "whatsapp": "💬 Ссылка для WhatsApp"}.get(
+        label = {"telegram": "📝 Черновиком в Telegram", "whatsapp": "💬 Ссылка для WhatsApp",
+                 "hh": "📋 Текст для чата hh"}.get(
             conv["channel"], "📥 В черновики Gmail")
         rows.append([(label, f"m:ok:{rid}")])
     if d.get("placeholders"):
@@ -552,6 +553,11 @@ def approve(conn, clock, queue: Queue, conv_id: str, actor: str = "owner") -> st
         _walk(conn, clock, conv_id, ["sent", "waiting"], data={"via": "wa.me link"}, actor=actor)
         return "Открой ссылку — WhatsApp подставит текст, отправишь сам:\n" + wa_link(
             d["reply_to"].get("thread_key"), d["text"])
+    if conv["channel"] == "hh":
+        # hh chat (ADR 0034, phase 1): the owner pastes and sends; code sends nothing to a person.
+        chat = str(d["reply_to"].get("thread_key") or "").removeprefix("hh:")
+        _walk(conn, clock, conv_id, ["sent", "waiting"], data={"via": "hh chat, by the owner"}, actor=actor)
+        return f"Скопируй и отправь в чат hh: https://hh.kz/chat/{chat}\n\n{d['text']}"
     task_type = TG_DRAFT if conv["channel"] == "telegram" else DRAFT
     queue.enqueue(task_type, {"conv_id": conv_id, "key": key}, idempotency_key=key, max_attempts=3)
     if conv["channel"] == "telegram":

@@ -1266,3 +1266,45 @@ def test_form_hash_ignores_optional_fields_and_regenerated_ids():
                                     '<input id="q_new" name="q_new" required></form>')
     changed = resolve(scan_form(more), KB, PolicyCfg(), job_country="NL", cv_path="artifact:a:tex", letter="Hi")
     assert changed.manifest_hash() != first.manifest_hash()                  # a new required question counts
+
+
+def test_hh_chats_are_read_into_the_inbox(env, app_cfg, clock):
+    from jobpipe.services.collect import Collector
+
+    conn, _q, api, notifier, _ = env
+
+    class Chats(FakePage):
+        def __init__(self):
+            super().__init__("")
+            self.at = ""
+
+        def goto(self, url):
+            self.at = url
+
+        def exists(self, selector):
+            return False
+
+        def eval_json(self, script):
+            if "chatik-open-chat" in script:
+                return ["111", "222"]
+            if self.at.endswith("/222"):                          # hh's own tips chat: no vacancy
+                return {"company": "Только польза для вас", "vacancy": False, "messages": [{"id": "9", "text": "x"}]}
+            return {"company": "Acme", "vacancy": True, "messages": [
+                {"id": "1", "author": "", "text": "Без сопроводительного письма", "out": True},
+                {"id": "2", "author": "Диана", "text": "Сколько лет опыта на C++?", "out": False}]}
+
+    Collector(conn, clock, app_cfg, None, notifier)._queue_web_scan("hh", {"queries": ["c++"], "areas": ["kz"]},
+                                                                    "2026-12-05T00:00:00Z")
+    core = FakeCore(api)
+    worker = Worker(WorkerCfg(core_url="x", token="t"), load_appliers(REPO / "config.example" / "appliers.yaml")
+                    .platforms, core, lambda p: Chats(), sleep=lambda s: None)
+    for _ in range(5):
+        task = core.lease()
+        if task is None:
+            break
+        if task["type"] == "hh.chats":
+            worker.handle(task)
+            break
+    rows = conn.execute("SELECT channel, direction, body FROM messages ORDER BY ext_id").fetchall()
+    assert [(r[0], r[1]) for r in rows] == [("hh", "in")]             # the employer's; the owner's own are not
+    assert "C++" in rows[0][2]
