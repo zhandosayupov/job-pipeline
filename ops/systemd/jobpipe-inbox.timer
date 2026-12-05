@@ -1,8 +1,8 @@
 [Unit]
-Description=jobpipe: read the mailbox every 15 minutes, 08-23 Almaty time
+Description=jobpipe: read the mailbox every 15 minutes, round the clock
 
 [Timer]
-OnCalendar=*-*-* 08..23:05/15:00 Asia/Almaty
+OnCalendar=*:05/15
 Persistent=true
 
 [Install]
