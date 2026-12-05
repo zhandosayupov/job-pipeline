@@ -16,6 +16,7 @@ between fields, the field scrolled into view and the mouse moved onto it before 
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import random
 from pathlib import Path
@@ -87,11 +88,19 @@ class PlaywrightPage:
         args.append("--disable-features=Translate,TranslateUI,msEdgeTranslate")   # no translate bubble
         # localhost-only DevTools endpoint: the captcha solver's async agent attaches over CDP (ADR 0031)
         args.append("--remote-debugging-port=0")
-        self._ctx = self._pw.chromium.launch_persistent_context(
-            str(profile_dir), headless=self.mode == "headless", channel=channel, args=args,
-            viewport={"width": 1280, "height": 860}, no_viewport=False)
-        self._ctx.set_default_timeout(timeout_ms)
-        self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+        try:
+            self._ctx = self._pw.chromium.launch_persistent_context(
+                str(profile_dir), headless=self.mode == "headless", channel=channel, args=args,
+                viewport={"width": 1280, "height": 860}, no_viewport=False)
+            self._ctx.set_default_timeout(timeout_ms)
+            self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+        except BaseException:
+            # A browser that does not start (the profile is open elsewhere, e.g. a `worker --login`) must not
+            # leave Playwright running: its loop made every later start fail with "Sync API inside the
+            # asyncio loop" until the worker was restarted (seen 2026-12-05: 167 failures from one).
+            with contextlib.suppress(Exception):
+                self._pw.stop()
+            raise
 
     # --- solver hooks (ADR 0031) -------------------------------------------------------------
 
