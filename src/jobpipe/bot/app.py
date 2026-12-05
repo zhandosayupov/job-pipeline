@@ -329,10 +329,17 @@ class BotService:
         return text, buttons
 
     def code_pending(self) -> bool:
-        from ..api.worker import CODE_PENDING
+        """A code prompt counts for 10 minutes after the submit click (the worker waits 5): an old one
+        must not swallow the owner's next text (seen: «C++» for a question taken as a code)."""
+        from datetime import timedelta
+
+        from ..api.worker import CODE_PENDING, CODE_SINCE
+        from ..clock import iso
 
         with self._conn() as conn:
-            return bool(control.get_flag(conn, CODE_PENDING))
+            since = control.get_flag(conn, CODE_SINCE) or ""
+            return bool(control.get_flag(conn, CODE_PENDING)) and since >= iso(
+                self.clock.now() - timedelta(minutes=10))
 
     def take_owner_code(self, text: str) -> str:
         import re as _re
@@ -679,11 +686,12 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     @dp.message(F.text)
     async def _plain(message: Message) -> None:
         """Plain text: the answer to a form question, the value for a pending «✍️ Заполнить», else a hint."""
-        if await asyncio.to_thread(service.code_pending):
-            await message.answer(await asyncio.to_thread(service.take_owner_code, message.text or ""))
-        elif await asyncio.to_thread(service.question_text_pending):
+        # «✍️ Текстом» on a question is an explicit request: it wins over a code prompt.
+        if await asyncio.to_thread(service.question_text_pending):
             text, buttons = await asyncio.to_thread(service.question_text, message.text or "")
             await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None)
+        elif await asyncio.to_thread(service.code_pending):
+            await message.answer(await asyncio.to_thread(service.take_owner_code, message.text or ""))
         elif await asyncio.to_thread(service.fill_pending):
             text, buttons = await asyncio.to_thread(service.fill, message.text or "")
             await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None,

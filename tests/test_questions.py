@@ -278,3 +278,20 @@ def test_llm_tap_moves_on_at_once_and_stops_after_failures(app_cfg, clock, monke
     svc.question("x", q2)                                                       # q1 is first again
     _text, buttons = questions.next_card(conn, clock, app_cfg)
     assert not any("LLM" in t for row in buttons for t, _ in row)               # no third try
+
+
+def test_text_for_a_question_wins_over_an_old_code_prompt(app_cfg, clock):
+    from datetime import timedelta
+
+    from jobpipe.api.worker import CODE_PENDING, CODE_SINCE
+    from jobpipe.clock import iso
+    from jobpipe.services import control
+
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    svc = BotService(app_cfg, clock)
+    control.set_flag(conn, clock, CODE_PENDING, "https://x/job", actor="worker")
+    control.set_flag(conn, clock, CODE_SINCE, iso(clock.now() - timedelta(minutes=40)), actor="worker")
+    assert not svc.code_pending()                                     # 40 minutes old: not a live prompt
+    control.set_flag(conn, clock, CODE_SINCE, iso(clock.now()), actor="worker")
+    assert svc.code_pending()

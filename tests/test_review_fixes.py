@@ -43,7 +43,7 @@ class FlakyNotifier(RecordingNotifier):
         super().__init__()
         self.fail_times = fail_times
 
-    def send(self, text, *, silent=False):
+    def send(self, text, *, silent=False, buttons=None):
         if self.fail_times:
             self.fail_times -= 1
             return False
@@ -65,7 +65,7 @@ def test_unknown_alert_retried_until_delivered(app_cfg, clock):
     runner.run(max_seconds=5)
     assert notifier.messages == []  # Telegram down
     runner.run(max_seconds=5)
-    assert len(notifier.messages) == 1 and "apply:x:1" in notifier.messages[0]
+    assert len(notifier.messages) == 1 and "/pending" in notifier.messages[0]
     runner.run(max_seconds=5)
     assert len(notifier.messages) == 1  # not repeated once delivered
 

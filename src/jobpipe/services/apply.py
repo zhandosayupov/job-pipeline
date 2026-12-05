@@ -228,7 +228,9 @@ def facts_for(conn, clock, cfg, app_id) -> ApplyFacts:
         platform=platform, protected=bool(job["protected"]) or data.manual,
         dry_run=control.is_dry_run(conn, platform), paused=control.is_paused(conn),
         already_applied=status in ("done", "unknown", "planned"), truth_ok=not data.blocked,
-        unanswered_questions=len(form.get("unanswered", [])), similar_role_warning=_similar(conn, app_id, job),
+        # Only required questions hold an application: an optional one left empty is sent as it is.
+        unanswered_questions=sum(1 for f in form.get("unanswered", []) if f.get("required")),
+        similar_role_warning=_similar(conn, app_id, job),
         applied_today=_applied_today(conn, clock, cfg, platform),
         topics_asked=frozenset(form.get("topics_asked", [])),
         topics_preapproved=frozenset(form.get("topics_preapproved", [])),
@@ -656,6 +658,6 @@ def refill_answerable(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb
         required = [FormField(**f) for f in data.form.get("unanswered", []) if f.get("required")]
         job = _job(conn, row["id"])
         res = resolve(required, kb, cfg.policy, job_country=job["country"])
-        if required and not res.unanswered:
+        if not res.unanswered:                       # none required left (or the KB answers them now)
             n += refill(conn, clock, [row["id"]])
     return n

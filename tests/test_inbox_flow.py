@@ -224,7 +224,7 @@ def test_truth_gate_failure_removes_the_approve_button(env, app_cfg, clock):
     mb.add("inbox", "screening.eml", "T2")
     run(conn, clock, app_cfg, mb, notifier, q, router=Liar())
     card = next(m for m, b in zip(notifier.messages, notifier.buttons, strict=True) if b)
-    buttons = next(b for b in notifier.buttons if b)
+    buttons = next(b for b in notifier.buttons if b and not b[0][0][1].startswith("p:"))   # not the /pending note
     assert "⛔ Проверка правды" in card
     assert all(not d.startswith("m:ok") for row in buttons for _, d in row)
     conv = conn.execute("SELECT rowid FROM conversations").fetchone()
@@ -236,7 +236,7 @@ def test_noreply_sender_gets_a_copyable_draft_without_gmail_button(env, app_cfg,
     m = raw("screening.eml").replace(b"jane@acme.example", b"no-reply@acme.example")
     mb.add("inbox", m, "T9")
     run(conn, clock, app_cfg, mb, notifier, q)
-    buttons = next(b for b in notifier.buttons if b)
+    buttons = next(b for b in notifier.buttons if b and not b[0][0][1].startswith("p:"))   # not the /pending note
     assert [d for row in buttons for _, d in row if d.startswith("m:ok")] == []
     assert any("no-reply" in x for x in notifier.messages)
 
@@ -291,7 +291,7 @@ def test_telegram_userbot_path(env, app_cfg, clock):
     r.run(max_seconds=5)                                        # inbox.process task -> triage + draft
     conv = conn.execute("SELECT rowid, id, state, channel FROM conversations").fetchone()
     assert conv["channel"] == "telegram" and conv["state"] == "draft_ready"
-    buttons = next(b for b in notifier.buttons if b)
+    buttons = next(b for b in notifier.buttons if b and not b[0][0][1].startswith("p:"))   # not the /pending note
     assert buttons[0][0][0] == "📝 Черновиком в Telegram"
     ib.message_decision(conn, clock, q, "ok", conv["rowid"])
     r.run(max_seconds=5)                                        # tg.draft is not the VM's: stays pending

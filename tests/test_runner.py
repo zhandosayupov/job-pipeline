@@ -118,7 +118,7 @@ def test_interrupted_side_effect_becomes_unknown_and_is_reported(app_cfg, clock)
     summary = runner.run(max_seconds=5)
     assert summary.unknown_side_effects == ["apply:imc:123"]
     assert control.SideEffects(conn, clock).status("apply:imc:123") == "unknown"
-    assert "apply:imc:123" in notifier.messages[0]
+    assert "/pending" in notifier.messages[0] and "1" in notifier.messages[0]   # submits: the /pending queue
 
 
 def test_paused_exception_type_is_domain_error():
