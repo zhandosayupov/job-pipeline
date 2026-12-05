@@ -81,6 +81,7 @@ class FakeCore:
     def __init__(self, api: WorkerAPI):
         self.api = api
         self.paused_before_click = False
+        self.inline = False          # ADR 0035 tests turn it on; the rest test the queued submit
 
     def heartbeat(self, info):
         out = self.api.heartbeat("laptop", info)
@@ -98,13 +99,13 @@ class FakeCore:
         shutil.copy(self.api.artifact_path(app_id, name), dest)
         return dest
 
-    def result(self, task, kind, result, screenshot):
+    def result(self, task, kind, result, screenshot, inline=False):
         shot = None
         if screenshot is not None and Path(screenshot).exists():
             shot = self.api.screenshot_dir(task["app_id"]) / f"{kind}.png"
             shutil.copy(screenshot, shot)
         return self.api.result({"task_id": task["task_id"], "kind": kind, "app_id": task["app_id"],
-                                "result": result}, shot)
+                                "result": result, "inline": inline and self.inline, "worker": "test"}, shot)
 
 
 @pytest.fixture
@@ -234,6 +235,23 @@ def test_auto_submit_when_every_check_passes(env, app_cfg, clock):
     assert ("click", "#submit_app, button[type=submit]") in page.actions
     assert state(conn) == "applied" and "✅ Отправлено" in notifier.messages[-1]
     assert control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") == "done"
+
+
+def test_auto_submit_clicks_in_the_filled_page(env, app_cfg, clock):
+    # ADR 0035: decide_apply() says submit, the VM hands the submit task back in the fill's answer and
+    # the worker clicks in the page it filled: the form is opened and filled once.
+    conn, q, api, notifier, _ = env
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    core = FakeCore(api)
+    core.inline = True
+    page = FakePage(FORM)
+    assert run_next(env, page, core)["outcome"] == "applied"
+    assert sum(1 for a in page.actions if a[0] == "goto") == 1                  # one visit, not two
+    assert ("click", "#submit_app, button[type=submit]") in page.actions
+    assert state(conn) == "applied"
+    assert control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") == "done"
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE status != 'done'").fetchone()[0] == 0
 
 
 def test_salary_question_asks_owner_and_waits_for_an_answer(env, app_cfg, clock):
@@ -520,14 +538,14 @@ def test_captcha_brings_the_offscreen_window_on_screen_and_back(env, app_cfg, cl
     assert events == ["waiting for the owner to solve a captcha", "show", "hide"]
 
 
-def test_human_pause_stays_in_range_and_leans_short():
+def test_human_pause_stays_in_range_and_is_uniform():
     import random
 
     from jobpipe.worker.page import human_pause
 
     rng = random.Random(1)
     xs = [human_pause(rng, 0.4, 1.6) for _ in range(500)]
-    assert min(xs) >= 0.4 and max(xs) <= 1.6 and sum(x < 1.0 for x in xs) > 300
+    assert min(xs) >= 0.4 and max(xs) <= 1.6 and 200 < sum(x < 1.0 for x in xs) < 300   # uniform
 
 
 def test_worker_profiles_have_the_translate_bubble_off(tmp_path):

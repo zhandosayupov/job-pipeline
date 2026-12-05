@@ -353,6 +353,12 @@ class WorkerAPI:
                     q.complete(task_id)
                     return {"outcome": "stale"}
                 outcome = route.value if route else "failed"
+                if route is ap.Route.SUBMIT and payload.get("inline"):
+                    # ADR 0035: the worker still holds the filled form; it gets the submit task now and
+                    # clicks in the same page instead of opening and filling the form a second time.
+                    q.complete(task_id)
+                    sub = self._inline_submit(conn, q, app_id, str(payload.get("worker") or "inline"))
+                    return {"outcome": outcome, **({"submit": sub} if sub else {})}
             else:
                 r = ap.SubmitResult.model_validate({**payload["result"], "screenshot": str(screenshot) if screenshot
                                                     else None})
@@ -360,6 +366,23 @@ class WorkerAPI:
                 outcome = ap.on_submit_result(conn, self.clock, self.cfg, kb, self.notifier, app_id, r)
             q.complete(task_id)
         return {"outcome": outcome}
+
+    def _inline_submit(self, conn, q: Queue, app_id: str, worker: str) -> dict | None:
+        """The submit task just queued for `app_id`, leased to the worker that filled it, or None when
+        another one-at-a-time submit is running (then it waits in the queue as before)."""
+        row = conn.execute("SELECT idempotency_key, payload_json FROM tasks WHERE type = ? AND status = 'pending' "
+                           "AND json_extract(payload_json, '$.app_id') = ? ORDER BY id DESC LIMIT 1",
+                           (ap.SUBMIT, app_id)).fetchone()
+        if row is None:
+            return None
+        platform = json.loads(row["payload_json"]).get("platform") or ""
+        if platform not in NO_CODE_PLATFORMS and conn.execute(
+                "SELECT 1 FROM tasks WHERE status = 'running' AND type = ? AND COALESCE(json_extract(payload_json, "
+                f"'$.platform'), '') NOT IN ({', '.join('?' for _ in NO_CODE_PLATFORMS)}) LIMIT 1",
+                (ap.SUBMIT, *NO_CODE_PLATFORMS)).fetchone():
+            return None
+        t = q.lease_key(row["idempotency_key"], f"worker:{worker[:64]}")
+        return {"task_id": t.id, "type": t.type, **t.payload} if t else None
 
     def screenshot_dir(self, app_id: str) -> Path:
         d = Path(self.cfg.paths.data_dir) / "artifacts" / _safe_name(app_id)
