@@ -86,6 +86,7 @@ class LabelCfg(_Model):
     shortlist_threshold: int = 60        # score at or above, and action != skip -> shortlisted
     alert_threshold: int = 80            # instant Telegram card (legacy; the bot now sends one summary)
     todo_min_score: int = 60             # /todo: shortlisted jobs from this score wait for the owner
+    protected_min_score: int = 35        # /protected: below this a protected company's job is noise (owner)
     max_cards_per_run: int = 10          # the rest stay on the shortlist (/shortlist, digest)
     # Who the labels are for. Keep personal details here only, never in the repo.
     profile: str = ("Software engineer, about 3 years of C++ and backend experience. Prefers low-latency, "

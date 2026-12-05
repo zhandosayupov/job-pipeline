@@ -272,3 +272,12 @@ def test_telegram_edit_tells_unchanged_from_gone():
     client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=next(replies))))
     t = TelegramNotifier("t", 1, client=client)
     assert t.edit(5, "x") is True and t.edit(5, "x") is False and t.edit(5, "x") is None
+
+
+def test_protected_queue_skips_noise_below_its_threshold(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    gh = "https://boards.greenhouse.io/acme/jobs/"
+    job(conn, clock, "hi", score=50, company="IMC", protected=1, url=gh + "1")
+    job(conn, clock, "lo", score=20, company="Optiver", protected=1, url=gh + "2")
+    assert app_cfg.settings.label.protected_min_score == 35
+    assert [r["id"] for r in cards.todo_rows(conn, app_cfg, protected=True)] == ["hi"]
