@@ -192,7 +192,8 @@ class WorkerAPI:
                 return found
         return None
 
-    def lease_once(self, worker: str, types: list[str] | None = None) -> dict | None:
+    def lease_once(self, worker: str, types: list[str] | None = None,
+                   platforms: list[str] | None = None) -> dict | None:
         types = [t for t in (types or TASK_TYPES) if t in WORKER_TYPES] or TASK_TYPES
         with self._conn() as conn:
             if control.is_paused(conn):
@@ -207,7 +208,7 @@ class WorkerAPI:
                 if row is not None and row["state"] == "filling":
                     ap.worker_broken(conn, self.clock, self.notifier, app_id, dead.last_error or "", "filling")
             while True:
-                t = q.lease(f"worker:{worker[:64]}", types)
+                t = q.lease(f"worker:{worker[:64]}", types, platforms)
                 if t is None:
                     return None
                 if t.type == ap.SUBMIT and conn.execute("SELECT reclaims FROM tasks WHERE id = ?",
@@ -380,9 +381,10 @@ class WorkerAPI:
             worker = request.query.get("worker", "?")
             wait = min(float(request.query.get("wait", 25)), 25.0)
             types = [t for t in request.query.get("types", "").split(",") if t] or None
+            platforms = [p for p in request.query.get("platforms", "").split(",") if p] or None
             deadline = time.monotonic() + wait
             while True:
-                task = await asyncio.to_thread(self.lease_once, worker, types)
+                task = await asyncio.to_thread(self.lease_once, worker, types, platforms)
                 if task or time.monotonic() >= deadline:
                     return web.json_response({"task": task})
                 await asyncio.sleep(1.0)

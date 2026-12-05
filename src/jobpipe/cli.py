@@ -282,16 +282,18 @@ def cmd_worker(cfg: AppConfig, args) -> int:
         return 1
     wcfg = WorkerCfg(core_url=core_url, token=token, worker_id=args.id, profiles_dir=wdir / "profiles",
                      mode=args.browser, min_idle_s=args.min_idle, require_ac=args.ac_only,
-                     solver=(env.get("JOBPIPE_SOLVER") or args.solver).strip().lower())
+                     solver=(env.get("JOBPIPE_SOLVER") or args.solver).strip().lower(),
+                     platforms=[p.strip() for p in (args.platforms or "").split(",") if p.strip()])
     if wcfg.solver not in ("challenger", "none"):
         print("JOBPIPE_SOLVER in worker.env must be challenger or none", file=sys.stderr)
         return 1
     appliers = load_appliers(wdir / "appliers.yaml" if (wdir / "appliers.yaml").exists()
                              else REPO_ROOT / "config.example" / "appliers.yaml").platforms
     worker = Worker(wcfg, appliers, Core(wcfg),
-                    lambda platform: PlaywrightPage(wcfg.profiles_dir / platform, mode=wcfg.mode))
+                    lambda platform: PlaywrightPage(wcfg.profiles_dir / (platform + args.profile_suffix),
+                                                    mode=wcfg.mode))
     if args.login:
-        page = PlaywrightPage(wcfg.profiles_dir / args.login, mode="visible")
+        page = PlaywrightPage(wcfg.profiles_dir / (args.login + args.profile_suffix), mode="visible")
         page.goto(args.login_url or "about:blank")
         input(f"Log in to {args.login} in the opened window, then press Enter here to save the profile...")
         page.close()
@@ -554,6 +556,9 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--ac-only", action="store_true", help="work only on AC power (default: also on battery)")
     wk.add_argument("--solver", choices=["challenger", "none"], default="challenger",
                     help="captcha: try the free local solver first (default) or never")
+    wk.add_argument("--platforms", help="only these platforms' tasks, e.g. greenhouse,lever,ashby,generic "
+                                        "(a second worker; empty: all)")
+    wk.add_argument("--profile-suffix", default="", help="own browser profiles for a second worker, e.g. @2")
     wk.add_argument("--login", metavar="PLATFORM", help="open a visible browser to log in once (e.g. hh)")
     wk.add_argument("--login-url", help="page to open for --login, e.g. https://hh.kz/account/login")
     wk.set_defaults(fn=cmd_worker)
@@ -637,7 +642,8 @@ def _windowless_output(command: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    _windowless_output(args.cmd)
+    # a second worker (--id laptop-2) logs to worker-laptop-2.log, not into the first one's file
+    _windowless_output(args.cmd if getattr(args, "id", "laptop") in (None, "laptop") else f"{args.cmd}-{args.id}")
     cfg = load_config(Path(args.home) if args.home else None)
     setup_logging(cfg.settings.log_level, cfg.secrets.values())
     return args.fn(cfg, args)
