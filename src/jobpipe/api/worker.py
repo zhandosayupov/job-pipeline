@@ -48,6 +48,7 @@ CODE_SKEW_S = 30                                          # laptop clock vs. the
 # Subjects the security-code mail arrives with (Greenhouse sends "Security code"); the body regex and
 # the timestamp decide, so a wider net here only costs an extra IMAP search.
 CODE_SUBJECTS = ["Security code", "verification code", "код подтверждения"]
+NO_CODE_PLATFORMS = ("ashby", "lever")                     # never mail a security code (seen so far)
 TASK_TYPES = [ap.FILL, ap.SUBMIT, WEB_SCAN, HH_RAISE, HH_CHATS]
 WORKER_TYPES = {ap.FILL, ap.SUBMIT, WEB_SCAN, HH_RAISE, HH_CHATS, "tg.draft"}
 
@@ -208,8 +209,10 @@ class WorkerAPI:
                 if row is not None and row["state"] == "filling":
                     ap.worker_broken(conn, self.clock, self.notifier, app_id, dead.last_error or "", "filling")
             while True:
-                # One submit at a time: the security-code prompt and the mailbox lookup serve one submit.
-                t = q.lease(f"worker:{worker[:64]}", types, platforms, single=[ap.SUBMIT])
+                # One submit at a time where a code may be mailed: the code prompt and the mailbox lookup
+                # serve one submit. Ashby and Lever mail no code: their submits run alongside.
+                t = q.lease(f"worker:{worker[:64]}", types, platforms, single=[ap.SUBMIT],
+                            single_except=list(NO_CODE_PLATFORMS))
                 if t is None:
                     return None
                 if t.type == ap.SUBMIT and conn.execute("SELECT reclaims FROM tasks WHERE id = ?",

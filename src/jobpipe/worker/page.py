@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import os
 import random
+import re
 from pathlib import Path
 from typing import Protocol
 
@@ -138,7 +139,16 @@ class PlaywrightPage:
 
     # --- pace ---------------------------------------------------------------------------------
 
-    def _pause(self, lo: float = 0.4, hi: float = 1.6) -> None:
+    def _type(self, loc, text: str) -> None:
+        """A fast typist: a word per call at 45-80 ms a key (130-220 wpm, uneven from word to word),
+        a short breath between words now and then. One browser call per word, not two per character:
+        over CDP the per-character round trips cost more than the typing itself."""
+        for word in re.findall(r"\S+\s*|\s+", text):
+            loc.press_sequentially(word, delay=self.rng.randint(45, 80))
+            if self.rng.random() < 0.15:
+                self._page.wait_for_timeout(self.rng.randint(120, 400))
+
+    def _pause(self, lo: float = 0.3, hi: float = 1.0) -> None:
         self._page.wait_for_timeout(int(human_pause(self.rng, lo, hi) * 1000))
 
     def _approach(self, loc) -> None:
@@ -265,9 +275,7 @@ class PlaywrightPage:
         if len(value) > TYPE_MAX:
             loc.fill(value)                         # pasted
         else:
-            for ch in value:                        # typed, at an uneven pace
-                loc.press_sequentially(ch, delay=0)
-                self._page.wait_for_timeout(int(35 + 110 * self.rng.random() ** 2))
+            self._type(loc, value)
         self._pause()
 
     def _open_options(self, key: str):
@@ -316,9 +324,7 @@ class PlaywrightPage:
             for query in queries:
                 loc = self._open_options(key)
                 loc.fill("")
-                for ch in query:                     # type to filter, as a person would
-                    loc.press_sequentially(ch, delay=0)
-                    self._page.wait_for_timeout(int(40 + 90 * self.rng.random()))
+                loc.press_sequentially(query, delay=self.rng.randint(50, 90))   # type to filter
                 for _ in range(4):                   # remote search lists arrive late
                     self._page.wait_for_timeout(700)
                     opts = self._visible_options(key)
