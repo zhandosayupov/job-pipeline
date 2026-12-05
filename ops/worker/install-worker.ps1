@@ -1,6 +1,6 @@
 # Registers the jobpipe laptop processes to start at logon and every 5 minutes (one instance each,
 # hidden, low priority). Run in PowerShell from the repository folder on the laptop:
-#   powershell -ExecutionPolicy Bypass -File ops\worker\install-worker.ps1 [-Tunnel jobpipe] [-Userbot] [-SecondWorker]
+#   powershell -ExecutionPolicy Bypass -File ops\worker\install-worker.ps1 [-Tunnel jobpipe] [-Userbot]
 # Before: uv sync --group worker
 #         create %USERPROFILE%\.jobpipe-worker\worker.env with JOBPIPE_CORE_URL, WORKER_TOKEN and
 #         JOBPIPE_BROWSER_CHANNEL=msedge (the installed Edge; without it run
@@ -24,7 +24,6 @@
 # Remove everything: Unregister-ScheduledTask jobpipe-tunnel,jobpipe-worker,jobpipe-userbot -Confirm:$false
 param(
     [switch]$Userbot,
-    [switch]$SecondWorker,
     [string]$Tunnel = "",
     [int]$TunnelPort = 18080
 )
@@ -66,17 +65,8 @@ if ($Tunnel) {
 
 $workerExe = Join-Path $repo ".venv\Scripts\jobpipe-worker.exe"
 Copy-Item $launcher $workerExe -Force
-Register-Jobpipe "jobpipe-worker" $workerExe "-m jobpipe.cli worker" "jobpipe browser worker (headless, one task at a time)"
-
-if ($SecondWorker) {
-    # A second browser for the ATS forms only (no sign-in needed there), with its own profiles (@2): two
-    # browsers cannot open one profile. hh, scans, resume raises and chats stay with the first worker.
-    $worker2Exe = Join-Path $repo ".venv\Scripts\jobpipe-worker2.exe"
-    Copy-Item $launcher $worker2Exe -Force
-    Register-Jobpipe "jobpipe-worker-2" $worker2Exe `
-        "-m jobpipe.cli worker --id laptop-2 --platforms greenhouse,lever,ashby,generic --profile-suffix @2" `
-        "jobpipe second browser worker (ATS forms only)"
-}
+Register-Jobpipe "jobpipe-worker" $workerExe "-m jobpipe.cli worker --parallel 2" `
+    "jobpipe browser worker (one browser per profile, 2 tasks at once in tabs)"
 
 if ($Userbot) {
     if (-not (Test-Path (Join-Path $wdir "userbot.session"))) {

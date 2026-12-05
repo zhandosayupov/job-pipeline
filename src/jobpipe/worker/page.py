@@ -491,3 +491,148 @@ def is_negative(answer: str) -> bool:
     """A checkbox answer that means "no". Anything else ("Yes", "I agree", "I've read it 👍") ticks it:
     a consent answered in words used to leave the box empty and stop the submit."""
     return answer.strip().lower() in ("no", "false", "off", "нет", "0", "")
+
+
+# --- one browser per profile, tasks in tabs (several at once) ----------------------------------------------
+
+
+def _launch_args(mode: str) -> list[str]:
+    args = [f"--window-position={OFFSCREEN[0]},{OFFSCREEN[1]}"] if mode == "offscreen" else []
+    args.append("--disable-features=Translate,TranslateUI,msEdgeTranslate")   # no translate bubble
+    args.append("--remote-debugging-port=0")      # localhost DevTools: tasks and the solver attach here
+    return args
+
+
+def _devtools_url(profile_dir: Path) -> str | None:
+    try:
+        port = (profile_dir / "DevToolsActivePort").read_text(encoding="utf-8").splitlines()[0].strip()
+        return f"http://127.0.0.1:{port}" if port else None
+    except (OSError, IndexError):
+        return None
+
+
+class BrowserHosts:
+    """One live browser per profile, opened once and kept between tasks; every task attaches to it over CDP
+    in its own tab, so several tasks run at once with the same profile and the same sign-ins. (Two
+    processes cannot both launch one profile: that is what broke the worker on 2026-12-05.) A browser idle
+    for `idle_close_s` is closed; the next task opens it again."""
+
+    def __init__(self, profiles_dir: Path, mode: str = "offscreen", idle_close_s: float = 600):
+        import threading
+
+        self.profiles_dir, self.mode, self.idle_close_s = profiles_dir, mode, idle_close_s
+        self._lock = threading.Lock()
+        self._hosts: dict[str, dict] = {}
+
+    def acquire(self, name: str) -> tuple[str, Path]:
+        """The DevTools URL of the browser for profile `name` (started if needed) and its profile dir."""
+        import queue
+        import threading
+        import time
+
+        self.close_idle()
+        with self._lock:
+            h = self._hosts.get(name)
+            if h is None or not h["thread"].is_alive():
+                ready: queue.Queue = queue.Queue()
+                stop = threading.Event()
+                profile = self.profiles_dir / name
+                t = threading.Thread(target=self._host, args=(profile, ready, stop), daemon=True,
+                                     name=f"browser-{name}")
+                t.start()
+                got = ready.get(timeout=120)
+                if isinstance(got, BaseException):
+                    raise got
+                h = {"thread": t, "stop": stop, "url": got, "profile": profile, "users": 0, "last": time.time()}
+                self._hosts[name] = h
+            h["users"] += 1
+            h["last"] = time.time()
+            return h["url"], h["profile"]
+
+    def release(self, name: str) -> None:
+        import time
+
+        with self._lock:
+            h = self._hosts.get(name)
+            if h is not None:
+                h["users"] = max(0, h["users"] - 1)
+                h["last"] = time.time()
+
+    def close_idle(self) -> None:
+        import time
+
+        with self._lock:
+            for name, h in list(self._hosts.items()):
+                if h["users"] == 0 and time.time() - h["last"] > self.idle_close_s:
+                    h["stop"].set()
+                    del self._hosts[name]
+
+    def close_all(self) -> None:
+        with self._lock:
+            for h in self._hosts.values():
+                h["stop"].set()
+            self._hosts.clear()
+
+    def _host(self, profile: Path, ready, stop) -> None:
+        """The thread that owns the browser: Playwright's sync objects live in the thread that made them."""
+        from playwright.sync_api import sync_playwright
+
+        pw = None
+        try:
+            pw = sync_playwright().start()
+            profile.mkdir(parents=True, exist_ok=True)
+            quiet_profile(profile)
+            ctx = pw.chromium.launch_persistent_context(
+                str(profile), headless=self.mode == "headless",
+                channel=os.environ.get("JOBPIPE_BROWSER_CHANNEL") or None,
+                args=_launch_args(self.mode), viewport={"width": 1280, "height": 860}, no_viewport=False)
+            url = None
+            for _ in range(50):
+                url = _devtools_url(profile)
+                if url:
+                    break
+                stop.wait(0.2)
+            if not url:
+                raise RuntimeError("the browser gave no DevTools port")
+            ready.put(url)
+            while not stop.wait(1.0):
+                pass
+            with contextlib.suppress(Exception):
+                ctx.close()
+        except BaseException as e:   # the caller is waiting on `ready`: never leave it hanging
+            ready.put(e)
+        finally:
+            if pw is not None:
+                with contextlib.suppress(Exception):
+                    pw.stop()
+
+
+class CdpPage(PlaywrightPage):
+    """A task's own tab in the shared browser of its platform (BrowserHosts). Closing it closes the tab only."""
+
+    def __init__(self, hosts: BrowserHosts, platform: str, timeout_ms: int = 30000,
+                 rng: random.Random | None = None):
+        from playwright.sync_api import sync_playwright
+
+        self.mode = hosts.mode
+        self.rng = rng or random.Random()
+        self._hosts, self._name = hosts, platform
+        url, self.profile_dir = hosts.acquire(platform)
+        self._pw = sync_playwright().start()
+        try:
+            self._browser = self._pw.chromium.connect_over_cdp(url)
+            self._ctx = self._browser.contexts[0]           # the persistent profile: its cookies and sign-ins
+            self._page = self._ctx.new_page()
+            self._page.set_default_timeout(timeout_ms)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                self._pw.stop()
+            hosts.release(platform)
+            raise
+
+    def close(self) -> None:
+        with contextlib.suppress(Exception):
+            self._page.close()
+        with contextlib.suppress(Exception):
+            self._pw.stop()                                  # disconnects; the browser stays for the next task
+        self._hosts.release(self._name)

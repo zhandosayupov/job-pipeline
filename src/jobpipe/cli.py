@@ -269,7 +269,7 @@ def cmd_worker(cfg: AppConfig, args) -> int:
     from .config.settings import parse_env_file
     from .worker.agent import Core, Worker, WorkerCfg
     from .worker.appliers import load_appliers
-    from .worker.page import PlaywrightPage
+    from .worker.page import BrowserHosts, CdpPage, PlaywrightPage
 
     wdir = Path(args.dir).expanduser()
     env = parse_env_file((wdir / "worker.env").read_text(encoding="utf-8")) if (wdir / "worker.env").exists() else {}
@@ -289,16 +289,30 @@ def cmd_worker(cfg: AppConfig, args) -> int:
         return 1
     appliers = load_appliers(wdir / "appliers.yaml" if (wdir / "appliers.yaml").exists()
                              else REPO_ROOT / "config.example" / "appliers.yaml").platforms
-    worker = Worker(wcfg, appliers, Core(wcfg),
-                    lambda platform: PlaywrightPage(wcfg.profiles_dir / (platform + args.profile_suffix),
-                                                    mode=wcfg.mode))
     if args.login:
         page = PlaywrightPage(wcfg.profiles_dir / (args.login + args.profile_suffix), mode="visible")
         page.goto(args.login_url or "about:blank")
         input(f"Log in to {args.login} in the opened window, then press Enter here to save the profile...")
         page.close()
         return 0
-    worker.run_forever()
+    # One browser per profile, kept open; each task in its own tab, `--parallel` of them at once (the owner:
+    # "any browser opens as many windows as you like on one profile").
+    hosts = BrowserHosts(wcfg.profiles_dir, mode=wcfg.mode)
+    workers = [Worker(wcfg, appliers, Core(wcfg),
+                      lambda platform: CdpPage(hosts, platform + args.profile_suffix))
+               for _ in range(max(1, args.parallel))]
+    if len(workers) == 1:
+        workers[0].run_forever()
+        return 0
+    import threading
+    import time
+
+    threads = [threading.Thread(target=w.run_forever, daemon=True, name=f"task-{i}") for i, w in enumerate(workers)]
+    for i, t in enumerate(threads):
+        t.start()
+        time.sleep(5 * i + 1)            # staggered: not two first leases in the same second
+    for t in threads:
+        t.join()
     return 0
 
 
@@ -556,6 +570,8 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--ac-only", action="store_true", help="work only on AC power (default: also on battery)")
     wk.add_argument("--solver", choices=["challenger", "none"], default="challenger",
                     help="captcha: try the free local solver first (default) or never")
+    wk.add_argument("--parallel", type=int, default=2,
+                    help="tasks at once, each in its own tab of the platform's browser (default 2)")
     wk.add_argument("--platforms", help="only these platforms' tasks, e.g. greenhouse,lever,ashby,generic "
                                         "(a second worker; empty: all)")
     wk.add_argument("--profile-suffix", default="", help="own browser profiles for a second worker, e.g. @2")
