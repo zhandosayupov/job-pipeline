@@ -198,7 +198,8 @@ def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, val
     return f"✅ Запомнил: «{value[:80]}». Заявок отправлено на перезаполнение: {refilled}."
 
 
-def llm_answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, router, kb) -> str:
+def llm_answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, router, kb,
+               raise_unavailable: bool = False) -> str:
     """«🤖 LLM»: an answer written from the KB facts only, checked by the truth gate; saved like the
     owner's own answer when every claim is backed, otherwise the question stays open."""
     from pydantic import BaseModel
@@ -224,13 +225,16 @@ def llm_answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int,
                                               "facts": json.dumps(facts, ensure_ascii=False)},
                               schema=FormAnswer, personal=True)
     except LLMUnavailable as e:
+        if raise_unavailable:
+            raise                        # the queue retries it later, with backoff
         return f"LLM сейчас недоступен ({str(e)[:80]}). Ответь текстом или нажми позже."
     text = " ".join(out.data.answer.split())
     rep = TruthGate(kb, allowed_extra=[company]).check(text)
     if not rep.ok:
         bad = ", ".join(c.text for c in rep.unmatched)[:200]
         return f"LLM написал то, чего нет в базе знаний ({bad}) — не сохраняю. Ответь текстом."
-    return answer(conn, clock, cfg, qid, text)
+    # by_owner=False: a background answer must not cancel the text the owner is typing for another question
+    return answer(conn, clock, cfg, qid, text, by_owner=False)
 
 
 def skip(conn: sqlite3.Connection, clock: Clock, qid: int) -> str:
@@ -490,23 +494,24 @@ def queue_llm(conn: sqlite3.Connection, clock: Clock, qid: int) -> str:
     return "🤖 Отдал LLM, отвечу в фоне. Не получится — вопрос тихо вернётся в очередь."
 
 
-def llm_background(db_path, cfg: AppConfig, qid: int) -> None:
-    """Runs in a thread of the bot: the LLM answer for one queued question. A failure counts in
-    llm_fails and leaves the question open; nothing is sent to the owner either way."""
-    from contextlib import closing
+QUESTION_LLM = "question.llm"
 
-    from ..adapters.storage.db import connect
-    from ..clock import SystemClock
-    from . import kb as kbmod
-    from .llm_router import router_factory
 
-    clock = SystemClock()
-    with closing(connect(db_path)) as conn:
-        try:
-            kb = kbmod.load(Path(cfg.paths.home) / "kb")
-            note = llm_answer(conn, clock, cfg, qid, router_factory(cfg, conn, kb)(), kb)
-        except Exception as e:          # a background failure must only count
-            note = f"error: {type(e).__name__}"
-        ok = note.startswith("✅")
-        conn.execute("UPDATE questions SET llm_queued_at = NULL, llm_fails = llm_fails + ? WHERE id = ?",
-                     (0 if ok else 1, qid))
+def queue_llm_task(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int) -> None:
+    """«🤖 LLM» tap: a task for the queue runner (VM timer, every minute). It survives a bot restart and is
+    retried with backoff on a provider failure (settings.queue.types["question.llm"].max_attempts)."""
+    from .queue import Queue
+
+    row = conn.execute("SELECT llm_fails FROM questions WHERE id = ?", (qid,)).fetchone()
+    Queue(conn, clock, cfg.settings.queue).enqueue(
+        QUESTION_LLM, {"qid": qid}, idempotency_key=f"{QUESTION_LLM}:{qid}:{row[0] if row else 0}")
+
+
+def run_llm_task(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, router, kb) -> str:
+    """The queue handler: an answer that passes the truth gate is saved; one that does not counts in
+    llm_fails (no retry: the same facts give the same answer). A provider failure raises: retried."""
+    note = llm_answer(conn, clock, cfg, qid, router, kb, raise_unavailable=True)
+    ok = note.startswith("✅")
+    conn.execute("UPDATE questions SET llm_queued_at = NULL, llm_fails = llm_fails + ? WHERE id = ?",
+                 (0 if ok else 1, qid))
+    return note

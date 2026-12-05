@@ -268,11 +268,11 @@ def test_llm_tap_moves_on_at_once_and_stops_after_failures(app_cfg, clock, monke
     svc = BotService(app_cfg, clock)
     q1, q2 = (questions.record(conn, clock, "app:1", "Acme", [{"label": lbl, "kind": "textarea", "required": True}])[0]
               for lbl in ("Tell us about a hard bug", "Why Acme?"))
-    started = []
-    monkeypatch.setattr("threading.Thread.start", lambda self: started.append(self))
+    monkeypatch.setattr("threading.Thread.start", lambda self: None)            # no dashboard thread
     text, _ = svc.question("l", q1)
     assert "в фоне" in text and "Why Acme" in text                              # the next one, at once
-    assert any(getattr(t, "_target", None) is questions.llm_background for t in started)
+    task = conn.execute("SELECT type, payload_json FROM tasks WHERE type = 'question.llm'").fetchone()
+    assert task and json.loads(task[1]) == {"qid": q1}                         # a queue task: survives a restart
     conn.execute("UPDATE questions SET llm_queued_at = NULL, llm_fails = ? WHERE id = ?",
                  (app_cfg.policy.question_llm_max_fails, q1))
     svc.question("x", q2)                                                       # q1 is first again
@@ -295,3 +295,27 @@ def test_text_for_a_question_wins_over_an_old_code_prompt(app_cfg, clock):
     assert not svc.code_pending()                                     # 40 minutes old: not a live prompt
     control.set_flag(conn, clock, CODE_SINCE, iso(clock.now()), actor="worker")
     assert svc.code_pending()
+
+
+def test_llm_queue_task_retries_provider_failures_and_counts_bad_answers(app_cfg, clock):
+    from jobpipe.services.llm_router import LLMUnavailable
+
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    kb = kbmod.load(app_cfg.paths.home / "kb")
+    [qid] = questions.record(conn, clock, "app:1", "Acme", [{"label": "Why Acme?", "kind": "textarea",
+                                                             "required": True}])
+
+    class Down:
+        def complete(self, *a, **k):
+            raise LLMUnavailable("form_answer", ["groq: 503"])
+
+    class Liar:
+        def complete(self, task, variables, schema=None, personal=False):
+            return type("C", (), {"data": schema(answer="I spent 9 years at Google.")})()
+
+    import pytest as _pytest
+    with _pytest.raises(LLMUnavailable):                                       # the runner retries it
+        questions.run_llm_task(conn, clock, app_cfg, qid, Down(), kb)
+    questions.run_llm_task(conn, clock, app_cfg, qid, Liar(), kb)              # truth gate: counted, no retry
+    assert tuple(conn.execute("SELECT llm_fails, state FROM questions WHERE id = ?", (qid,)).fetchone()) == (1, "open")
