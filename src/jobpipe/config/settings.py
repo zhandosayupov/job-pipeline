@@ -62,6 +62,7 @@ class RetentionCfg(_Model):
     applications_compact_days: int = 180
     side_effects_compact_days: int = 90   # keys are kept forever (idempotency); payload dropped
     messages_compact_days: int = 120      # recruiter mail keeps headers and category; the text goes
+    screenshots_days: int = 14            # form screenshots on disk; Telegram keeps the ones it was sent
     keep_fields: dict[str, list[str]] = Field(default_factory=lambda: {
         "job": ["company", "title", "url", "fingerprint", "source"],
         "application": ["company", "title", "url", "platform"],

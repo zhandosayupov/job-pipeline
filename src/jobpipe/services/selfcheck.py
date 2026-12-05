@@ -54,12 +54,20 @@ def gather(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> list[Check
     except sqlite3.Error as e:
         out.append(Check("database", False, f"{type(e).__name__}: {e}"))
 
-    overdue = conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'pending' AND next_run_at < ?",
-                           (iso(now - timedelta(minutes=sc.task_overdue_min)),)).fetchone()[0]
+    # The laptop worker's tasks wait for the laptop: a backlog there is normal (a stale worker is its own
+    # check below). Only the VM's own tasks count as overdue.
+    from ..api.worker import WORKER_TYPES
+
+    marks = ", ".join("?" for _ in WORKER_TYPES)
+    overdue = conn.execute(f"SELECT COUNT(*) FROM tasks WHERE status = 'pending' AND next_run_at < ? "
+                           f"AND type NOT IN ({marks})",
+                           (iso(now - timedelta(minutes=sc.task_overdue_min)), *WORKER_TYPES)).fetchone()[0]
     out.append(Check("queue", overdue == 0, f"{overdue} task(s) overdue > {sc.task_overdue_min} min" if overdue
                      else ""))
-    dead = conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'dead'").fetchone()[0]
-    out.append(Check("dead_tasks", dead == 0, f"{dead} dead task(s): jobpipe task list --status dead" if dead
+    # New dead tasks only (a day): old ones were reported already and would keep the check red forever.
+    dead = conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'dead' AND updated_at >= ?",
+                        (iso(now - timedelta(hours=24)),)).fetchone()[0]
+    out.append(Check("dead_tasks", dead == 0, f"{dead} dead task(s) today: jobpipe task list --status dead" if dead
                      else ""))
     unknown = len(control.SideEffects(conn, clock).unknown())
     out.append(Check("side_effects", unknown == 0, f"{unknown} unknown outcome(s): jobpipe effects list"
@@ -79,7 +87,15 @@ def gather(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> list[Check
         else:
             b = backups[-1]
             age = (now.timestamp() - b.stat().st_mtime) / 3600
-            good = _integrity(b)
+            # quick_check reads the whole file (44 s on the VM): once per backup file, then remembered
+            seen = control.get_flag(conn, "selfcheck.backup_checked") or ""
+            ident = f"{b.name}:{b.stat().st_size}:{int(b.stat().st_mtime)}"
+            if seen.startswith(ident + " "):
+                good = seen.endswith(" ok")
+            else:
+                good = _integrity(b)
+                control.set_flag(conn, clock, "selfcheck.backup_checked", f"{ident} {'ok' if good else 'bad'}",
+                                 actor="selfcheck")
             out.append(Check("backup", age <= 26 and good,
                              "" if age <= 26 and good else f"{b.name}: {age:.0f} h old, integrity {good}"))
 

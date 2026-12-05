@@ -133,3 +133,21 @@ def _compact_table(conn: sqlite3.Connection, table: str, final_states: frozenset
         compacted = _compact(r["data_json"], keep, r["state"])
         conn.execute(f"UPDATE {table} SET data_json = ? WHERE id = ?", (compacted, r["id"]))
     return len(rows)
+
+
+def prune_screenshots(data_dir, clock: Clock, days: int, *, dry_run: bool = False) -> int:
+    """Form screenshots older than `days` are deleted from disk (895 MB on the VM on 2026-12-06). The
+    ones sent to the owner stay in Telegram; the paths in application data simply stop resolving."""
+    from pathlib import Path
+
+    cut = clock.now().timestamp() - days * 86400
+    n = 0
+    for png in Path(data_dir, "artifacts").glob("*/*.png"):
+        try:
+            if png.stat().st_mtime < cut:
+                if not dry_run:
+                    png.unlink()
+                n += 1
+        except OSError:
+            continue
+    return n

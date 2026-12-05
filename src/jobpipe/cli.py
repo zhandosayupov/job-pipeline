@@ -133,9 +133,11 @@ def _run(cfg: AppConfig, conn, args) -> int:
         log.info("queue run finished", extra={"data": summary.__dict__})
         return 0 if summary.status in {"ok", "paused", "stopped"} else 1
     if args.what == "retention":
-        from .services.retention import run_retention
+        from .services.retention import prune_screenshots, run_retention
 
         counts = run_retention(conn, SystemClock(), cfg.settings.retention, dry_run=args.dry_run)
+        counts["screenshots"] = prune_screenshots(cfg.paths.data_dir, SystemClock(),
+                                                  cfg.settings.retention.screenshots_days, dry_run=args.dry_run)
         print(("dry run, nothing changed: " if args.dry_run else "") +
               ", ".join(f"{k} {v}" for k, v in counts.items()))
         log.info("retention finished", extra={"data": {"dry_run": args.dry_run, **counts}})

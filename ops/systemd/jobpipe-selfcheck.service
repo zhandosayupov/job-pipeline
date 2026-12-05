@@ -11,7 +11,7 @@ Environment=JOBPIPE_SECRETS=/etc/jobpipe/secrets.env
 Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/opt/jobpipe
 ExecStart=/opt/jobpipe/.venv/bin/jobpipe selfcheck
-TimeoutStartSec=120
+TimeoutStartSec=300
 MemoryMax=150M
 NoNewPrivileges=true
 ProtectSystem=strict
