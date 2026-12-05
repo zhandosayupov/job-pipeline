@@ -254,32 +254,32 @@ def test_auto_submit_clicks_in_the_filled_page(env, app_cfg, clock):
     assert conn.execute("SELECT COUNT(*) FROM tasks WHERE status != 'done'").fetchone()[0] == 0
 
 
-def test_salary_question_asks_owner_and_waits_for_an_answer(env, app_cfg, clock):
-    """Approve with an unanswered required question: the worker re-reads the form and refuses to click;
-    once the owner adds the answer to the KB (and the policy allows it), the next Approve submits."""
+def test_unanswered_question_on_approve_goes_to_questions_then_sends(env, app_cfg, clock):
+    """Approve with an unanswered required question: nothing is queued to bounce; the question goes to
+    /questions (the owner, 2026-12-05: never "edit kb/answers.yaml"). Once the KB answers it (and the
+    policy allows it), the application is filled again and sent."""
     conn, q, api, notifier, _ = env
     control.set_flag(conn, clock, "dry_run.greenhouse", "0")
-    form = FORM.replace("</form>", SALARY_FIELD + "</form>")
+    pet = ('<div><label for="q_fde">Do you have 8+ years in a customer facing role? *</label>'
+           '<input type="text" id="q_fde" name="answers[8]" required></div>')
+    form = FORM.replace("</form>", pet + "</form>")
     ap.schedule(conn, clock, app_cfg, q, notifier)
     assert run_next(env, FakePage(form))["outcome"] == "ask"
-    assert state(conn) == "awaiting_approval" and "salary" in notifier.messages[-1].lower()
+    assert state(conn) == "awaiting_approval"
     rowid = conn.execute("SELECT rowid FROM applications").fetchone()[0]
-    assert "без ответа" in ap.owner_decision(conn, clock, q, "ok", rowid)
-    page = FakePage(form)
-    assert run_next(env, page)["outcome"] == "changed"
-    assert not any(a[0] == "click" for a in page.actions) and state(conn) == "awaiting_approval"
-    # the owner adds a salary answer and lets the policy use it
-    kb2 = KB.model_copy(update={"answers": [*KB.answers, kbmod.Answer(topic="compensation",
-                                                                     question_patterns=["salary"],
-                                                                     answer="Open to discussion")]})
+    reply = ap.owner_decision(conn, clock, q, "ok", rowid)
+    assert "/questions" in reply and "answers.yaml" not in reply
+    assert state(conn) == "awaiting_approval"
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE type = 'apply.submit'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM questions WHERE label LIKE '%customer facing%'").fetchone()[0] == 1
+    # the owner answers in /questions, the answer lands in the KB: filled again, then sent
+    kb2 = KB.model_copy(update={"answers": [*KB.answers, kbmod.Answer(topic="experience",
+                                                                     question_patterns=["customer facing"],
+                                                                     answer="No")]})
     api.kb_loader = lambda: kb2
-    app_cfg.policy.sensitive_answers["compensation"] = "preapproved"
-    # the card text still lists the old unanswered question (it is re-read only by the worker)
-    assert "очеред" in ap.owner_decision(conn, clock, q, "ok", rowid)
-    # the answer changes what would be sent, so the owner sees the final form once more
-    assert run_next(env, FakePage(form))["outcome"] == "changed"
-    assert "Open to discussion" in notifier.messages[-1]
-    assert "очередь" in ap.owner_decision(conn, clock, q, "ok", rowid)
+    assert ap.refill_answerable(conn, clock, app_cfg, kb2) == 1 and state(conn) == "ready"
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    assert run_next(env, FakePage(form))["outcome"] == "submit"
     assert run_next(env, FakePage(form))["outcome"] == "applied"
 
 

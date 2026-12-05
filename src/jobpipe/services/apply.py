@@ -370,16 +370,26 @@ def owner_decision(conn: sqlite3.Connection, clock: Clock, queue: Queue, action:
     if action == "ok":
         if control.is_paused(conn):
             return "Пауза включена: сначала /resume."
+        data = ApplicationData.from_json(app["data_json"])
+        required = [f for f in data.form.get("unanswered", []) if f.get("required")]
+        if required:
+            # The click would only bounce back. The questions go to /questions in the bot; once they are
+            # answered, refill_answerable() fills the form again and it goes out by itself (the owner,
+            # 2026-12-05: never "edit kb/answers.yaml on the VM").
+            from . import questions
+
+            job = _job(conn, app["id"])
+            questions.record(conn, clock, app["id"], job["company"], data.form.get("unanswered", []))
+            data.decision = {"route": Route.ASK.value,
+                             "reasons": [f"{len(required)} question(s) without an answer in the KB"]}
+            _save(conn, app["id"], data)
+            return ("❓ В форме есть обязательные вопросы без ответа — они в /questions: "
+                    + "; ".join(f["label"] for f in required)[:300]
+                    + ". Ответишь — заявка заполнится заново и уйдёт сама.")
         if not _start_submit(conn, clock, queue, app["id"], expected="awaiting_approval"):
             return "Эта вакансия уже подавалась (ключ занят): второй раз не отправляю."
         record_event(conn, clock, entity="application", entity_id=app["id"], kind="approved", actor="owner",
                      data={"what": "submit"})
-        unanswered = [f["label"] for f in ApplicationData.from_json(app["data_json"]).form.get("unanswered", [])
-                      if f.get("required")]
-        if unanswered:
-            return ("🚀 В очереди, но в форме есть обязательные вопросы без ответа: " + "; ".join(unanswered)[:300]
-                    + ". Добавь ответы в kb/answers.yaml: воркер перечитает форму перед кликом и без ответов "
-                    "не отправит, а вернёт заявку тебе.")
         return "🚀 Отправка поставлена в очередь воркера."
     if action == "dry":
         data = _app_data(conn, app["id"])
