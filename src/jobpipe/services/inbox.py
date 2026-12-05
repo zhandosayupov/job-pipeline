@@ -395,7 +395,8 @@ def _process_one(conn, clock, cfg, kb, router, notifier, queue, row, m: InMessag
         state = "triaged"
     if t.category == "rejection":
         _walk_to_waiting(conn, clock, conv_id)
-        notifier.send(f"❌ {title}: отказ.\n«{_snippet(m.text)}»", silent=True)
+        # No message per rejection (the owner, 2026-12-05: "do not rub it in"): the daily digest counts
+        # them by platform.
     elif t.category in tr.NEEDS_REPLY:
         if state == "approved":
             notifier.send(f"✉️ {title}: новое письмо, а черновик на прошлое уже в черновиках — посмотри тред.\n"

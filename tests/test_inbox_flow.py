@@ -136,7 +136,7 @@ def test_full_inbox_round(env, app_cfg, clock):
     assert "I would need visa sponsorship" in screening_card            # DE job: sponsorship needed
     gamma_card = next(m for m, _ in cards if "Gamma" in m)
     assert "Здравствуйте, Мария!" in gamma_card and "[[ВПИШИ: удобное время для звонка]]" in gamma_card
-    assert any("отказ" in m for m in notifier.messages)
+    assert not any("отказ" in m for m in notifier.messages)       # rejections go to the digest, not one by one
 
     conv = conn.execute("SELECT rowid, id, state, application_id FROM conversations WHERE id = "
                         "(SELECT conversation_id FROM messages WHERE thread_key = 'T2')").fetchone()
