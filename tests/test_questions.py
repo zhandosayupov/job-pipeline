@@ -319,3 +319,15 @@ def test_llm_queue_task_retries_provider_failures_and_counts_bad_answers(app_cfg
         questions.run_llm_task(conn, clock, app_cfg, qid, Down(), kb)
     questions.run_llm_task(conn, clock, app_cfg, qid, Liar(), kb)              # truth gate: counted, no retry
     assert tuple(conn.execute("SELECT llm_fails, state FROM questions WHERE id = ?", (qid,)).fetchone()) == (1, "open")
+
+
+def test_skipped_question_is_asked_again_for_a_new_application(app_cfg, clock):
+    from jobpipe.adapters.storage.db import open_db
+    from jobpipe.services import questions
+
+    conn = open_db(app_cfg.paths.db_path, clock)
+    f = {"key": "#p", "label": "Pronouns", "kind": "text", "required": True, "options": []}
+    [qid] = questions.record(conn, clock, "app:a", "Acme", [f])
+    conn.execute("UPDATE questions SET state = 'skipped' WHERE id = ?", (qid,))
+    assert questions.record(conn, clock, "app:b", "Sentry", [f]) == [qid]
+    assert conn.execute("SELECT state FROM questions WHERE id = ?", (qid,)).fetchone()[0] == "open"

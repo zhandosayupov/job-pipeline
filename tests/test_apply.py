@@ -1465,3 +1465,15 @@ def test_owner_answer_wins_when_a_profile_rule_does_not_fit_the_options():
         answer="No")]})
     res = resolve([f], kb2, PolicyCfg(), job_country="US")
     assert [a.value for a in res.answers] == ["No"] and not res.unanswered
+
+
+def test_first_and_last_name_is_the_full_name_and_pronouns_text_declines():
+    # Seen live 2026-12-05 (Sentry, Ashby): "First and Last Name" got the surname only, and a free-text
+    # "Pronouns" field held the application.
+    from jobpipe.services.derive import derive
+
+    res = resolve([FormField(key="#n", label="First and Last Name", kind="text", required=True)], KB, PolicyCfg(),
+                  job_country="US")
+    assert [a.value for a in res.answers] == [KB.profile.name]
+    # the question queue answers it by rule (derive), no owner needed
+    assert derive("Pronouns", "text", [], KB, PolicyCfg()) == "Prefer not to say"
