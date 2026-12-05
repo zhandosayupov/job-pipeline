@@ -1251,3 +1251,18 @@ def test_blocked_site_waits_a_day_and_tells_the_owner_once(env, app_cfg, clock):
     transition(conn, clock, "application", app_id, "filling")
     ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id, ap.FillResult(ok=False, blocked=True, error="x"))
     assert len(notifier.messages) == 1 and "Обходить не буду" in notifier.messages[0]
+
+
+def test_form_hash_ignores_optional_fields_and_regenerated_ids():
+    """46 submits were sent back as 'form changed' on 2026-12-04: an optional field answered meanwhile, or
+    React ids regenerated on the second load. Only required questions (by label) and their values count."""
+    from jobpipe.worker.scan import scan_form
+
+    first = resolve(scan_form(FORM), KB, PolicyCfg(), job_country="NL", cv_path="artifact:a:tex", letter="Hi")
+    renamed = FORM.replace('id="first_name"', 'id="input-17"').replace('for="first_name"', 'for="input-17"')
+    again = resolve(scan_form(renamed), KB, PolicyCfg(), job_country="NL", cv_path="artifact:a:tex", letter="Hi")
+    assert first.manifest_hash() == again.manifest_hash()
+    more = FORM.replace("</form>", '<label for="q_new">Favourite colour *</label>'
+                                    '<input id="q_new" name="q_new" required></form>')
+    changed = resolve(scan_form(more), KB, PolicyCfg(), job_country="NL", cv_path="artifact:a:tex", letter="Hi")
+    assert changed.manifest_hash() != first.manifest_hash()                  # a new required question counts
