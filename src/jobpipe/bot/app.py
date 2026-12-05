@@ -47,6 +47,8 @@ COMMANDS = [
     BotCommand(command="rate", description="Оценить разметку"),
     BotCommand(command="inbox", description="Переписка с рекрутерами"),
     BotCommand(command="wa", description="Сообщение из WhatsApp: /wa номер, дальше текст"),
+    BotCommand(command="view", description="Показать окна браузера воркера на ноуте"),
+    BotCommand(command="hide", description="Спрятать окна браузера воркера"),
     BotCommand(command="pause", description="Стоп всех внешних действий"),
     BotCommand(command="resume", description="Снять паузу"),
     BotCommand(command="help", description="Список команд"),
@@ -69,6 +71,7 @@ HELP = (
     "/protect <компания> · /unprotect <компания> — protected pool\n"
     "/dryrun <платформа> on|off — DRY_RUN для подачи\n"
     "/reload — перечитать конфиг\n"
+    "/view, /hide — показать или спрятать окна браузера воркера на ноуте\n"
     "/pause — остановить все внешние действия и текущие задачи (≤10 с)\n"
     "/resume — снять паузу\n"
 )
@@ -112,6 +115,14 @@ class BotService:
             q = Queue(conn, self.clock, self.cfg.settings.queue)
             snap = status_mod.gather(conn, self.clock, q, self.cfg.settings.timezone, str(self.cfg.paths.db_path))
             return status_mod.render(snap)
+
+    def view(self, on: bool) -> str:
+        from ..api.worker import VIEW_FLAG
+
+        with self._conn() as conn:
+            control.set_flag(conn, self.clock, VIEW_FLAG, "1" if on else "0", actor="owner")
+        return ("👀 Окна браузера воркера появятся на экране ноута в течение минуты (после текущей задачи). "
+                "Спрятать: /hide" if on else "🙈 Окна браузера воркера уйдут с экрана в течение минуты.")
 
     def pause(self) -> str:
         with self._conn() as conn:
@@ -488,6 +499,14 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     @dp.message(Command("status"))
     async def _status(message: Message) -> None:
         await message.answer(await asyncio.to_thread(service.status_text))
+
+    @dp.message(Command("view"))
+    async def _view(message: Message) -> None:
+        await message.answer(await asyncio.to_thread(service.view, True))
+
+    @dp.message(Command("hide"))
+    async def _hide(message: Message) -> None:
+        await message.answer(await asyncio.to_thread(service.view, False))
 
     @dp.message(Command("pause"))
     async def _pause(message: Message) -> None:

@@ -3,7 +3,7 @@
 All routes need `Authorization: Bearer <WORKER_TOKEN>` (secrets.env). Reach it over Tailscale only:
 set settings.yaml `http.host` to the VM's Tailscale address (never open the port publicly).
 
-  POST /worker/heartbeat           {"worker": id, "info": {...}} -> {"paused": bool}
+  POST /worker/heartbeat           {"worker": id, "info": {...}} -> {"paused": bool, "view": bool}
   GET  /worker/lease?worker=&wait= long-poll up to `wait` s (<= 25) -> {"task": {...}} or {"task": null}
   POST /worker/resolve             {"app_id", "fields": [FormField]} -> {"answers": [...], "unanswered": [...]}
   GET  /worker/artifact/{app}/{name}  CV (pdf|tex) or letter file of an application
@@ -44,6 +44,7 @@ log = logging.getLogger("jobpipe.api.worker")
 CODE_PENDING, CODE_VALUE = "code.pending", "code.value"   # an e-mailed code the owner sends in Telegram
 CODE_OFFERED, CODE_CHECKED = "code.offered", "code.checked_at"   # found in the mailbox, shown to the owner
 CODE_SINCE = "code.since"                                 # the submit click: only mail newer than this counts
+VIEW_FLAG = "worker.view"                                  # /view, /hide: the worker's windows on screen
 CODE_SKEW_S = 30                                          # laptop clock vs. the mail server's
 # Subjects the security-code mail arrives with (Greenhouse sends "Security code"); the body regex and
 # the timestamp decide, so a wider net here only costs an extra IMAP search.
@@ -121,7 +122,7 @@ class WorkerAPI:
             conn.execute("INSERT INTO workers(id, last_seen, info_json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE "
                          "SET last_seen = excluded.last_seen, info_json = excluded.info_json",
                          (worker[:64], iso(self.clock.now()), json.dumps(info, ensure_ascii=False)[:4000]))
-            return {"paused": control.is_paused(conn)}
+            return {"paused": control.is_paused(conn), "view": control.get_flag(conn, VIEW_FLAG) == "1"}
 
     def _new_code_prompt(self, url: str, clicked: str) -> None:
         """A new submit click waits for a code: the flags of the last prompt (the code offered then, the

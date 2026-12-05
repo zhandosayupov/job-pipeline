@@ -517,6 +517,13 @@ def _devtools_url(profile_dir: Path) -> str | None:
         return None
 
 
+def _window_bounds(ctx, page, bounds: dict) -> None:
+    cdp = ctx.new_cdp_session(page)
+    win = cdp.send("Browser.getWindowForTarget")["windowId"]
+    cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"windowState": "normal"}})
+    cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": bounds})
+
+
 class BrowserHosts:
     """One live browser per profile, opened once and kept between tasks; every task attaches to it over CDP
     in its own tab, so several tasks run at once with the same profile and the same sign-ins. (Two
@@ -527,6 +534,7 @@ class BrowserHosts:
         import threading
 
         self.profiles_dir, self.mode, self.idle_close_s = profiles_dir, mode, idle_close_s
+        self.visible = False                 # /view in Telegram: the windows on the screen (owner watches)
         self._lock = threading.Lock()
         self._hosts: dict[str, dict] = {}
 
@@ -605,7 +613,13 @@ class BrowserHosts:
             # while it is called, and a new tab opened by a task waited for it forever (every task after
             # the host went idle timed out in goto, 2026-12-05). wait_for_timeout runs its event loop.
             keeper = ctx.pages[0] if ctx.pages else ctx.new_page()
+            shown = False
             while not stop.is_set():
+                if self.mode == "offscreen" and self.visible != shown:   # /view, /hide from Telegram
+                    shown = self.visible
+                    with contextlib.suppress(Exception):
+                        _window_bounds(ctx, keeper, ONSCREEN if shown else {"left": OFFSCREEN[0],
+                                                                             "top": OFFSCREEN[1]})
                 keeper.wait_for_timeout(500)
             with contextlib.suppress(Exception):
                 ctx.close()
@@ -639,6 +653,10 @@ class CdpPage(PlaywrightPage):
                 self._pw.stop()
             hosts.release(platform)
             raise
+
+    def hide(self) -> None:
+        if not self._hosts.visible:      # the owner asked to watch (/view): the window stays on the screen
+            super().hide()
 
     def close(self) -> None:
         with contextlib.suppress(Exception):
