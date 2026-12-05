@@ -104,3 +104,18 @@ Ideas and decisions parked on purpose. Each item becomes an ADR or a sprint task
   examples).
 - **Stricter review for risky paths** (`pr-review-filtered-paths.yml`) on `adapters/appliers/` and
   `adapters/inbox/`.
+
+## v1.0: self-install for a non-programmer (week of 2026-12-07; full plan: `docs/plan-v1.md`)
+- **One machine mode**: collect, LLM, bot and browser worker in one process on the user's computer;
+  the VM stays optional for 24/7. Needs an ADR before any code.
+- **Installer**: Windows `.exe` (and maybe macOS `.dmg`) that brings Python, Playwright and a browser;
+  tray icon (start / pause / settings); self-update.
+- **First-run wizard** (local web page, a "Check" button per step): Telegram bot token from
+  BotFather, LLM key, Gmail app password, CV upload -> KB draft the user reviews, search
+  preferences, signing in to hh / LinkedIn by hand.
+- **Settings UI** instead of YAML (policy, filters, sources, answers) and a dashboard of outcomes.
+- **Secrets** in the OS store (Credential Manager / Keychain), not a text file. The first N
+  applications need Approve; the truth gate, autonomy gate and "no captcha bypass" cannot be
+  switched off from the UI.
+- **No personal data anywhere in the repo**: audit code, tests, prompts and docs; `config.example/`
+  holds empty templates only (no sample CV facts that look like a real person).
