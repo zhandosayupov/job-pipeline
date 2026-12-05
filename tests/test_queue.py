@@ -130,3 +130,19 @@ def test_worker_scan_goes_before_older_fills(app_cfg, clock):
     q.enqueue("scan.web", {"source": "hh"}, idempotency_key="s1")
     clock.advance(1)
     assert q.lease("worker:x", ["apply.fill", "apply.submit", "scan.web"]).type == "scan.web"
+
+
+def test_a_worker_can_take_only_its_platforms(app_cfg, clock):
+    from jobpipe.adapters.storage.db import open_db
+    from jobpipe.services.queue import Queue
+
+    conn = open_db(app_cfg.paths.db_path, clock)
+    q = Queue(conn, clock, app_cfg.settings.queue)
+    q.enqueue("apply.fill", {"app_id": "a", "platform": "hh"}, idempotency_key="f1")
+    q.enqueue("scan.web", {"source": "hh", "platform": "hh"}, idempotency_key="s1")
+    q.enqueue("apply.fill", {"app_id": "b", "platform": "greenhouse"}, idempotency_key="f2")
+    clock.advance(1)
+    t = q.lease("worker:laptop-2", ["apply.fill", "scan.web"], ["greenhouse", "lever", "ashby", "generic"])
+    assert t.payload["app_id"] == "b"
+    assert q.lease("worker:laptop-2", ["apply.fill", "scan.web"], ["greenhouse"]) is None   # hh is not its
+    assert q.lease("worker:laptop", ["apply.fill", "scan.web"]).type == "scan.web"         # the first takes all

@@ -43,6 +43,7 @@ class WorkerCfg:
     require_ac: bool = False            # True (--ac-only): never on battery
     captcha_wait_s: float = 300         # then on to other sites; the VM retries this one in 30 min
     solver: str = "challenger"          # none | challenger: the free local solver of ADR 0031
+    platforms: list[str] = field(default_factory=list)   # only these platforms' tasks (empty: all)
 
 
 class Core:
@@ -57,8 +58,10 @@ class Core:
         return self.client.post("/worker/heartbeat", json={"worker": self.cfg.worker_id, "info": info}).json()
 
     def lease(self, wait: float = 25) -> dict | None:
-        r = self.client.get("/worker/lease", params={"worker": self.cfg.worker_id, "wait": wait},
-                            timeout=wait + 15)
+        params = {"worker": self.cfg.worker_id, "wait": wait}
+        if self.cfg.platforms:
+            params["platforms"] = ",".join(self.cfg.platforms)
+        r = self.client.get("/worker/lease", params=params, timeout=wait + 15)
         r.raise_for_status()
         return r.json().get("task")
 

@@ -143,14 +143,18 @@ class Queue:
                     returned += 1
         return ReclaimResult(returned, dead)
 
-    def lease(self, owner: str, types: list[str] | None = None) -> Task | None:
-        """Atomically take the next due task, or None."""
+    def lease(self, owner: str, types: list[str] | None = None, platforms: list[str] | None = None) -> Task | None:
+        """Atomically take the next due task, or None. `platforms`: only tasks whose payload names one of
+        them (a second browser worker takes the ATS forms, the first keeps hh and its logged-in profile)."""
         now = self.clock.now()
         until = iso(now + timedelta(seconds=self.cfg.lease_seconds))
         type_clause, params = "", []
         if types:
             type_clause = f" AND type IN ({', '.join('?' for _ in types)})"
             params = list(types)
+        if platforms:
+            type_clause += f" AND json_extract(payload_json, '$.platform') IN ({', '.join('?' for _ in platforms)})"
+            params += list(platforms)
         with tx(self.conn):
             row = self.conn.execute(
                 "UPDATE tasks SET status = 'running', lease_owner = ?, lease_until = ?, updated_at = ? "
