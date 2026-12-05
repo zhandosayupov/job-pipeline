@@ -1211,3 +1211,43 @@ def test_hh_resumes_raised_once_per_window(env, app_cfg, clock):
     run_next(env, page)
     assert sum(1 for x in page.actions if x[0] == "click") == 3
     assert conn.execute("SELECT status FROM side_effects WHERE key LIKE 'hh.raise:%'").fetchone()[0] == "done"
+
+
+@pytest.mark.parametrize("after, url, outcome", [
+    ("<p>Success</p><p>Your application was successfully submitted.</p>", "https://jobs.ashbyhq.com/x/1/application",
+     "confirmed"),                                                                  # Ashby, seen live
+    ('<form><span class="helper-text--error">This field is required.</span><button type=submit>Submit</button></form>',
+     "https://job-boards.greenhouse.io/acme/jobs/1", "form_error"),
+    ("<p>Please complete the verification challenge</p>", "https://job-boards.greenhouse.io/acme/jobs/1", "captcha"),
+    ("<h1>Too many requests</h1>", "https://job-boards.greenhouse.io/acme/jobs/1", "blocked"),
+    ("<h1>Current openings at Acme</h1><p>137 jobs</p>", "https://job-boards.greenhouse.io/acme",
+     "gone"),                                                                       # Greenhouse closed job, seen live
+    ("<p>Submitting…</p>", "https://job-boards.greenhouse.io/acme/jobs/1", "unknown"),
+])
+def test_submit_outcome_by_platform_signs(after, url, outcome):
+    from jobpipe.worker.appliers import Applier
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms[
+        "ashby" if "ashby" in url else "greenhouse"]
+
+    class After(FakePage):
+        def url(self):
+            return url
+
+    page = After(after)
+    a = Applier(cfg, page)
+    a._opened_url = "https://job-boards.greenhouse.io/acme/jobs/1" if "greenhouse" in url else url
+    assert a.outcome("https://before") == outcome
+
+
+def test_blocked_site_waits_a_day_and_tells_the_owner_once(env, app_cfg, clock):
+    from jobpipe.services import apply as ap
+
+    conn, notifier, app_id = _filling_app(env, app_cfg, clock)
+    q = ap.Queue(conn, clock, app_cfg.settings.queue)
+    ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id,
+                      ap.FillResult(ok=False, blocked=True, error="the site refuses us (HTTP 429)"))
+    assert state(conn) == "ready" and data(conn)["deferred_until"]
+    transition(conn, clock, "application", app_id, "filling")
+    ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id, ap.FillResult(ok=False, blocked=True, error="x"))
+    assert len(notifier.messages) == 1 and "Обходить не буду" in notifier.messages[0]
