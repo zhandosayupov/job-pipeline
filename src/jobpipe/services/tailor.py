@@ -148,6 +148,9 @@ def tailor_one(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: Knowl
     job_data = json.loads(job["data_json"] or "{}")
     lang = "ru" if job_data.get("lang") == "ru" else "en"
     gate = TruthGate(kb, allowed_extra=[job["company"] or "", job["title"] or ""])
+    # The letter may name the posting's own stack and numbers in a sentence about the employer; the CV
+    # speaks only of the owner (its lines have no "I"), so it keeps the strict gate.
+    letter_gate = TruthGate(kb, allowed_extra=[job["company"] or "", job["title"] or ""], job_text=job_text)
 
     # 1. plan
     if not cfg.settings.tailor.llm_plan:
@@ -180,7 +183,7 @@ def tailor_one(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: Knowl
     # 3. letter
     bullets = [(b.fact_id, kb.fact(b.fact_id).wordings()[b.phrasing]) for b in plan.bullets]
     used = {fid for fid, _ in bullets} | {fid for r in plan.requirements for fid in r.fact_ids}
-    letter, letter_rep = _letter(router, kb, gate, job_text, plan, used, lang)
+    letter, letter_rep = _letter(router, kb, letter_gate, job_text, plan, used, lang)
     if letter_rep is not None and not letter_rep.ok:
         res.blocked = [f"{c.kind}: {c.text}" for c in letter_rep.unmatched]
     if letter is None and letter_rep is None:

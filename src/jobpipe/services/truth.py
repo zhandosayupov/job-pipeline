@@ -29,6 +29,31 @@ TECH = [
     "Pandas", "NumPy", "React", "Angular", "Vue", "Django", "Flask", "FastAPI", "Spring", "Node.js", "perf",
     "Valgrind", "GDB", "Boost", "STL", "Qt", "Solidity", "Nginx",
 ]
+# One technology, several names: a KB that says "Go" backs "Golang", and the other way round.
+ALIASES = {"golang": "go", "postgres": "postgresql", "k8s": "kubernetes", "js": "javascript",
+           "ts": "typescript", "node": "node.js", "nodejs": "node.js", "tf": "terraform", "gcloud": "gcp",
+           "google cloud": "gcp", "amazon web services": "aws", "elastic": "elasticsearch", "torch": "pytorch",
+           "c plus plus": "c++", "cpp": "c++"}
+
+
+def canon(tech: str) -> str:
+    t = tech.strip().lower()
+    return ALIASES.get(t, t)
+
+
+# A sentence about the owner: first person. A technology right after "your"/"ваш" names the employer's.
+_FIRST_PERSON = re.compile(r"\b(?:I|I'm|I've|I'd|my|me|mine)\b|(?<!\w)(?:я|мой|моя|моё|мои|мне|меня)(?!\w)",
+                           re.I)
+_THEIRS = re.compile(r"(?:\byour|\btheir|\bthe team'?s|\bthe role'?s|\bваш\w*)\W+(?:[\w+#.-]+\W+){0,2}$",
+                     re.I)
+
+
+def _about_them(sent: str, start: int) -> bool:
+    """The claim at `start` is about the employer, not the owner: the sentence has no first person, or the
+    word sits right after a possessive that names them ("your Terraform setup")."""
+    return not _FIRST_PERSON.search(sent) or bool(_THEIRS.search(sent[:start]))
+
+
 _TECH_RX = [(t, re.compile(rf"(?<![\w+#.]){re.escape(t)}(?![\w+#])", re.I if len(t) > 2 else 0)) for t in TECH]
 # An honest gap is a negation OF USING the technology, right before it ("I have not used Rust",
 # "no production experience with Go"). A negation elsewhere in the sentence ("never doubted my Rust",
@@ -119,7 +144,7 @@ def _sentences(text: str) -> list[str]:
 
 
 class TruthGate:
-    def __init__(self, kb: KnowledgeBase, allowed_extra: list[str] | None = None):
+    def __init__(self, kb: KnowledgeBase, allowed_extra: list[str] | None = None, job_text: str = ""):
         """allowed_extra: text the generated item may also quote freely, e.g. the target company's
         name and the job title (a letter says "the C++ role at IMC" without claiming anything)."""
         self.kb = kb
@@ -133,7 +158,9 @@ class TruthGate:
             self.numbers.setdefault(_num_key(m.group(1), m.group(2)), "profile.education")
         self.years = {r.start[:4] for r in kb.roles} | {(r.end or "")[:4] for r in kb.roles}
         self.years |= set(_YEAR.findall(edu)) | {y for _, w in self.fact_texts for y in _YEAR.findall(w)}
-        self.tech = {t.lower() for t in kb.technologies()}
+        self.tech = {canon(t) for t in kb.technologies()}
+        # The posting itself: its stack and numbers may be named in a sentence about the employer.
+        self.job = (job_text or "").lower()
         self.employers = {e.lower() for e in kb.employers()}
         self.titles = [r.title.lower() for r in kb.roles] + [kb.profile.headline.lower()]
         self.education = edu.lower()
@@ -155,12 +182,15 @@ class TruthGate:
                 if not m.group(2) and len(m.group(1)) == 1:
                     continue  # "one", "2 teams": bare single digits are too noisy to gate on
                 fid = self.numbers.get(key)
-                ok = fid is not None or m.group(0).strip().lower() in self.extra
+                ok = (fid is not None or m.group(0).strip().lower() in self.extra
+                      or (m.group(1) in self.job and _about_them(sent_wo_years, m.start())))
                 rep.claims.append(Claim("number", m.group(0).strip(), ok, fid))
             for name, rx in _TECH_RX:
-                if rx.search(sent):
-                    known = name.lower() in self.tech or (name.lower() == "go" and "golang" in self.tech)
-                    rep.claims.append(Claim("tech", name, known or _gap_before(sent, rx)))
+                m = rx.search(sent)
+                if m:
+                    known = canon(name) in self.tech
+                    theirs = name.lower() in self.job and _about_them(sent, m.start())
+                    rep.claims.append(Claim("tech", name, known or theirs or _gap_before(sent, rx)))
             for m in _EMPLOYER.finditer(sent):
                 org = m.group(1).strip().rstrip(".,")
                 ok = any(org.lower().startswith(e) or e.startswith(org.lower()) for e in self.employers)

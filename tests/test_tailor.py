@@ -321,3 +321,27 @@ def test_llm_plan_can_be_switched_off_to_save_quota(env, app_cfg, clock, kb):
     router = FakeRouter(GOOD_PLAN, [GOOD_LETTER])
     [r] = tailor.run(env, clock, app_cfg, kb, router, RecordingNotifier())
     assert r.ok and [c[0] for c in router.calls] == ["cover_letter"]      # only the letter costs tokens
+
+
+JOB = "We run Go services on Kubernetes with Grafana and Terraform. Rated 4.5 by our customers."
+
+
+@pytest.mark.parametrize("text, ok", [
+    ("Your team runs Grafana and Terraform at scale.", True),               # the posting's stack, theirs
+    ("I would like to improve your Terraform setup.", True),                # "your" right before it
+    ("I have used Terraform in production.", False),                        # a claim about the owner
+    ("I used Terraform, which your team uses.", False),                      # still the owner's claim
+    ("Your product is rated 4.5 by customers.", True),                       # the posting's number
+    ("I improved latency 4.5x.", False),                                     # a number about the owner
+])
+def test_truth_gate_lets_the_posting_speak_but_not_for_the_owner(kb, text, ok):
+    assert TruthGate(kb, job_text=JOB).check(text).ok is ok
+
+
+def test_truth_gate_aliases(kb):
+    from jobpipe.services.truth import canon
+
+    assert canon("Golang") == canon("go") and canon("K8s") == canon("Kubernetes") and canon("Postgres") == "postgresql"
+    tech = {t.lower() for t in kb.technologies()}
+    if "go" in tech or "golang" in tech:
+        assert TruthGate(kb).check("I built services in Golang.").ok and TruthGate(kb).check("I built it in Go.").ok
