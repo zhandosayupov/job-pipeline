@@ -339,6 +339,17 @@ class PlaywrightPage:
                     pick = next((i for i, t in enumerate(texts) if words and all(w in t for w in words)), None)
                 if pick is not None:
                     break
+            if pick is None and re.search(r"school|university|college|institution|degree", key + option, re.I):
+                # A school missing from a fixed list (Greenhouse, 6 failed on 2026-12-05): its "Other"
+                # entry is the true answer.
+                loc = self._open_options(key)
+                loc.fill("")
+                loc.press_sequentially("Other", delay=self.rng.randint(50, 90))
+                self._page.wait_for_timeout(1200)
+                opts = self._visible_options(key)
+                texts = [" ".join(o.inner_text().split()).lower() for o in opts]
+                pick = next((i for i, t in enumerate(texts) if t in ("other", "other - not listed", "not listed")
+                             or t.startswith("other ")), None)
             if pick is None:
                 self._page.keyboard.press("Escape")
                 raise LookupError(f"no option {option!r} in the list (saw: {texts[:5]})")
