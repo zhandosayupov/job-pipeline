@@ -6,6 +6,7 @@ test_worker_api.py), so the full fill -> decide -> submit flow runs against the 
 import json
 import re
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -1485,3 +1486,20 @@ def test_notice_period_in_months_is_a_number():
     f = FormField(key="#n", label="Notice Period (months)", kind="text", required=True)
     res = resolve([f], kb2, PolicyCfg(sensitive_answers={"notice_period": "preapproved"}), job_country="US")
     assert [a.value for a in res.answers] == ["0"]
+
+
+def test_failed_applications_go_back_once_a_day_from_six(env, app_cfg, clock):
+    # The owner, 2026-12-06: every failed application back to the worker each morning at 06:00 Almaty.
+    conn, q, _api, notifier, _ = env
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    t = q.lease("w")
+    transition(conn, clock, "application", "app:gh:acme:1", "apply_failed", expected="filling")
+    q.complete(t.id)
+    app_cfg.settings.timezone = "Asia/Almaty"
+    clock.set(datetime(2026, 11, 26, 0, 30, tzinfo=UTC))            # 05:30 in Almaty: not yet
+    assert ap.requeue_failed(conn, clock, app_cfg) == 0 and state(conn) == "apply_failed"
+    clock.set(datetime(2026, 11, 26, 1, 5, tzinfo=UTC))             # 06:05
+    assert ap.requeue_failed(conn, clock, app_cfg) == 1 and state(conn) == "filling"
+    assert q.lease("w").payload["app_id"] == "app:gh:acme:1"
+    transition(conn, clock, "application", "app:gh:acme:1", "apply_failed", expected="filling")
+    assert ap.requeue_failed(conn, clock, app_cfg) == 0             # once a day
