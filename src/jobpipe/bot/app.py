@@ -313,11 +313,8 @@ class BotService:
             elif action == "n":
                 questions.later(conn, self.clock, qid)
             elif action == "l":
-                import threading
-
                 note = questions.queue_llm(conn, self.clock, qid)
-                threading.Thread(target=questions.llm_background, args=(self.cfg.paths.db_path, self.cfg, qid),
-                                 daemon=True).start()
+                questions.queue_llm_task(conn, self.clock, self.cfg, qid)
             elif action == "x":
                 note = questions.skip(conn, self.clock, qid)
             elif action == "u":
@@ -541,7 +538,7 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
         except Exception:
             await cb.message.edit_reply_markup(reply_markup=None)
             await cb.message.answer(result)
-        await asyncio.to_thread(service.refresh_dashboard)
+        service.refresh_dashboard_soon()          # in the background: the tap answers at once
 
     @dp.message(Command("questions"))
     async def _questions(message: Message) -> None:
@@ -621,7 +618,7 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
 
     @dp.callback_query(F.data.startswith("d:"))
     async def _dashboard_button(cb: CallbackQuery) -> None:
-        await asyncio.to_thread(service.refresh_dashboard)
+        service.refresh_dashboard_soon()          # in the background: the tap answers at once
         await cb.answer("Обновлено")
 
     @dp.callback_query(F.data.startswith("j:"))
@@ -638,7 +635,7 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
                                            disable_web_page_preview=True)
             except Exception:
                 await cb.message.answer(result, disable_web_page_preview=True)
-        await asyncio.to_thread(service.refresh_dashboard)
+        service.refresh_dashboard_soon()          # in the background: the tap answers at once
 
     @dp.callback_query(F.data.startswith("a:"))
     async def _app_button(cb: CallbackQuery) -> None:

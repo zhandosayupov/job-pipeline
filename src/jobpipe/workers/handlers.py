@@ -92,6 +92,14 @@ def inbox_process(task: Task, ctx: HandlerContext) -> None:
                   Queue(ctx.conn, ctx.clock, ctx.cfg.settings.queue), collector=None, limit=50)
 
 
+def question_llm(task: Task, ctx: HandlerContext) -> None:
+    """«🤖 LLM» on a form question, run here instead of in the bot: a provider failure is retried."""
+    from ..services import questions
+
+    questions.run_llm_task(ctx.conn, ctx.clock, ctx.cfg, int(task.payload["qid"]), ctx.services["router"](),
+                           ctx.services["kb"]())
+
+
 HANDLERS: dict[str, Handler] = {
     "selftest.ok": selftest_ok,
     "selftest.fail": selftest_fail,
@@ -100,4 +108,5 @@ HANDLERS: dict[str, Handler] = {
     "inbox.draft": inbox_draft,
     "inbox.reply": inbox_reply,
     "inbox.process": inbox_process,
+    "question.llm": question_llm,
 }
