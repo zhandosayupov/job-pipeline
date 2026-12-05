@@ -23,7 +23,8 @@ def test_every_state_reachable_from_initial(entity):
 
 
 def test_job_terminal_states():
-    assert states.terminal_states(states.JOB) == {"dropped", "closed"}
+    # dropped can go back to prefiltered when the filters are widened (refilter, 2026-12-06)
+    assert states.terminal_states(states.JOB) == {"closed"}
 
 
 def test_application_terminal_states():

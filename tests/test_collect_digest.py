@@ -342,3 +342,17 @@ def test_known_jobs_are_touched_in_one_go_and_html_converted_only_when_new(setup
     assert len(calls) == 1 and r.new == 0
     data = json.loads(conn.execute("SELECT data_json FROM jobs").fetchone()[0])
     assert "Low latency C++" in data["description"]
+
+
+def test_widened_filters_bring_dropped_jobs_back(setup, app_cfg):
+    # The owner, 2026-12-06: "вернуть можно же" — jobs dropped before a filter change are run again.
+    conn, _, make = setup
+    Script.outcomes = {"fake": [FetchOutcome(postings=[posting(jid="1", title="Research Scientist, LLM"),
+                                                       posting(jid="2", title="Sales Manager")])]}
+    c = make("fake")
+    c.run()
+    assert states(conn)["fake:1"][0] == "dropped"
+    app_cfg.filters.title_include.append("research scientist")
+    assert c.refilter_dropped() == 1
+    assert states(conn)["fake:1"][0] == "prefiltered" and states(conn)["fake:2"][0] == "dropped"
+    assert c.refilter_dropped() == 0                     # once back, not counted again

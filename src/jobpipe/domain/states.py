@@ -27,6 +27,7 @@ JOB = _table(
     {
         "discovered": {"prefiltered", "dropped"},
         "prefiltered": {"labeled", "dropped"},
+        "dropped": {"prefiltered"},             # re-filtered after the filters were widened (owner)
         "labeled": {"shortlisted", "skipped"},
         "shortlisted": {"skipped"},
         "skipped": {"closed", "shortlisted"},   # shortlisted: the owner pressed «Вернуть» (undo)
