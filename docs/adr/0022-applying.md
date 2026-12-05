@@ -37,6 +37,8 @@ Date: 2026-11-27 · Status: accepted (S4) · Implements ADR 0006, 0007, 0016
   * Started at logon by Windows Task Scheduler (`ops/worker/install-worker.ps1`).
   * Playwright is an optional dependency group (`worker`), so the VM never installs it.
 * **Timer.** `jobpipe run apply` every 20 minutes, weekdays 10–19 Almaty, with jitter.
+  *Amended 2026-12-05 by the owner:* every 15 minutes, every day 08–23 Almaty (ATS forms take
+  applications at any hour; weekends left 280 ready applications idle).
 
 ## Consequences
 * Selectors in `appliers.yaml` are written from public markup, not verified against live forms; every
