@@ -1184,3 +1184,30 @@ def test_salary_rule_floor_abroad_and_posting_top_in_kz():
     assert salary_answer(pol, "NL", "$90,000") == "200,000 USD per year"          # never under the floor
     assert salary_answer(pol, "KZ", "до 1 500 000 ₸") == "до 1 500 000 ₸"          # the posting's own top
     assert salary_answer(pol, "KZ", None) is None                                # no range: the owner
+
+
+def test_hh_resumes_raised_once_per_window(env, app_cfg, clock):
+    from jobpipe.services.collect import Collector
+
+    conn, _q, _api, notifier, _ = env
+
+    class Resumes(FakePage):
+        def __init__(self):
+            super().__init__("")
+            self.left = 3
+
+        def exists(self, selector):
+            return "resume-update-button" in selector and self.left > 0
+
+        def click(self, selector):
+            self.actions.append(("click", selector))
+            self.left -= 1                                   # live hh: the button turns into «Поднять в 18:41»
+
+    col = Collector(conn, clock, app_cfg, None, notifier)
+    col._queue_raise()
+    col._queue_raise()                                       # the same 4-hour window: one task
+    assert conn.execute("SELECT count(*) FROM tasks WHERE type = 'hh.raise'").fetchone()[0] == 1
+    page = Resumes()
+    run_next(env, page)
+    assert sum(1 for x in page.actions if x[0] == "click") == 3
+    assert conn.execute("SELECT status FROM side_effects WHERE key LIKE 'hh.raise:%'").fetchone()[0] == "done"

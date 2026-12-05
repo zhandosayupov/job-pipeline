@@ -30,6 +30,8 @@ log = logging.getLogger(__name__)
 LIVE_STATES = ("prefiltered", "labeled", "shortlisted")
 DESCRIPTION_CHARS = 8000
 WEB_SCAN = "scan.web"                      # leased by the laptop worker only (no VM handler)
+HH_RAISE = "hh.raise"                      # «Поднять в поиске» on the owner's hh resumes (every 4 h at most)
+RAISE_EVERY_H = 4
 WEB_SCAN_URLS = {"hh": hh_search_urls}
 WEB_SCAN_PARSERS = {"hh": parse_hh_search}
 
@@ -150,12 +152,28 @@ class Collector:
                 "UPDATE tasks SET status = 'dead', last_error = 'superseded by a newer scan', updated_at = ? "
                 "WHERE type = ? AND status = 'pending' AND json_extract(payload_json, '$.source') = ?",
                 (iso(self.clock.now()), WEB_SCAN, name))
+            if name == "hh" and params.get("raise_resumes", True):
+                self._queue_raise()
             hour = self.clock.now().strftime("%Y-%m-%dT%H")
             Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
                 WEB_SCAN, {"source": name, "platform": name, "urls": urls},
                 idempotency_key=f"{WEB_SCAN}:{name}:{hour}", max_attempts=1)
         self._record_run(res, started)
         return res
+
+    def _queue_raise(self) -> None:
+        """hh lets a resume be raised in search once every 4 hours: one task per 4-hour window, its key
+        reserved in side_effects first (an external action, at most once)."""
+        from . import control
+        from .queue import Queue
+
+        now = self.clock.now()
+        window = f"{now:%Y-%m-%d}T{now.hour // RAISE_EVERY_H * RAISE_EVERY_H:02d}"
+        key = f"hh.raise:{window}"
+        if not control.SideEffects(self.conn, self.clock).plan(key, "hh_raise", {"window": window}):
+            return
+        Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
+            HH_RAISE, {"platform": "hh", "key": key}, idempotency_key=key, max_attempts=1)
 
     def ingest_web_scan(self, source: str, pages: list[dict]) -> SourceResult:
         """Search pages the worker read: parse each, then the usual prefilter and dedupe."""

@@ -149,9 +149,41 @@ class Worker:
         r.raise_for_status()
         return r.json()
 
+    def raise_resumes(self, task: dict) -> dict:
+        """hh «Поднять в поиске» on every resume where hh offers it now (once in 4 hours per resume).
+        A sign-in page or a check stops it; nothing else on the account is touched."""
+        raised, err, page = None, "", None
+        try:
+            page = self.page_factory("hh")
+            page.goto("https://hh.kz/applicant/resumes")
+            page.wait(2)
+            if page.exists("[data-qa=mainmenu_loginButton]") or "/account/login" in page.url():
+                err = "sign in to hh needed"
+            else:
+                # Seen live (2026-12-05): a raised resume's button is replaced by «Поднять в HH:MM», so
+                # the first button left is always the next one to raise.
+                raised = 0
+                for _ in range(10):
+                    if not page.exists("[data-qa=resume-update-button]"):
+                        break
+                    page.click("[data-qa=resume-update-button]")
+                    raised += 1
+                    self.sleep(human_pause(self.rng, 2, 5))
+                    page.wait(1)
+        except Exception as e:  # report, never retry an external action blindly
+            log.exception("hh raise failed")
+            err = f"{type(e).__name__}: {str(e)[:200]}"
+        finally:
+            if page is not None:
+                page.close()
+        return self.core.result({**task, "app_id": "hh:resumes"}, "raise",
+                                {"key": task.get("key"), "raised": raised, "error": err}, None)
+
     def handle(self, task: dict) -> dict:
         if task["type"] == "scan.web":
             return self.scan(task)
+        if task["type"] == "hh.raise":
+            return self.raise_resumes(task)
         platform = task["platform"]
         acfg = self.appliers.get(platform)
         tmp = Path(tempfile.mkdtemp(prefix="jobpipe-"))

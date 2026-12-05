@@ -35,7 +35,7 @@ from ..domain.errors import StaleState
 from ..services import apply as ap
 from ..services import control
 from ..services.app_data import ApplicationData
-from ..services.collect import WEB_SCAN
+from ..services.collect import HH_RAISE, WEB_SCAN
 from ..services.forms import FormField
 from ..services.queue import Queue
 
@@ -48,8 +48,8 @@ CODE_SKEW_S = 30                                          # laptop clock vs. the
 # Subjects the security-code mail arrives with (Greenhouse sends "Security code"); the body regex and
 # the timestamp decide, so a wider net here only costs an extra IMAP search.
 CODE_SUBJECTS = ["Security code", "verification code", "код подтверждения"]
-TASK_TYPES = [ap.FILL, ap.SUBMIT, WEB_SCAN]
-WORKER_TYPES = {ap.FILL, ap.SUBMIT, WEB_SCAN, "tg.draft"}
+TASK_TYPES = [ap.FILL, ap.SUBMIT, WEB_SCAN, HH_RAISE]
+WORKER_TYPES = {ap.FILL, ap.SUBMIT, WEB_SCAN, HH_RAISE, "tg.draft"}
 
 
 
@@ -294,6 +294,16 @@ class WorkerAPI:
                     str(r.get("source")), list(r.get("pages") or [])[:50])
                 q.complete(task_id)
                 return {"outcome": res.status, "new": res.new}
+            if kind == "raise":
+                r = payload["result"]
+                control.SideEffects(conn, self.clock).mark(str(r.get("key")), "done" if r.get("raised") is not None
+                                                           else "unknown")
+                from ..services.events import record_event
+
+                record_event(conn, self.clock, entity="hh", entity_id="resumes", kind="raised", actor="worker",
+                             data={"raised": r.get("raised"), "error": (r.get("error") or "")[:200]})
+                q.complete(task_id)
+                return {"outcome": "ok"}
             if kind == "tg_draft":
                 se = control.SideEffects(conn, self.clock)
                 ok = bool(payload["result"].get("ok"))
