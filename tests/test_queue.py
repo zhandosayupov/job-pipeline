@@ -157,3 +157,17 @@ def test_lease_single_type_runs_one_at_a_time(q):
     assert q.lease("w2", single=["apply.submit"]) is None
     q.complete(a)
     assert q.lease("w2", single=["apply.submit"]).id == b
+
+
+def test_lease_single_exempts_platforms_without_a_mailed_code(q):
+    g1, _ = q.enqueue("apply.submit", {"platform": "greenhouse"})
+    g2, _ = q.enqueue("apply.submit", {"platform": "greenhouse"})
+    a1, _ = q.enqueue("apply.submit", {"platform": "ashby"})
+    lv, _ = q.enqueue("apply.submit", {"platform": "lever"})
+    lease = lambda: q.lease("w", single=["apply.submit"], single_except=["ashby", "lever"])  # noqa: E731
+    assert lease().id == g1
+    assert lease().id == a1                  # greenhouse g2 waits; ashby and lever do not
+    assert lease().id == lv
+    assert lease() is None
+    q.complete(g1)
+    assert lease().id == g2

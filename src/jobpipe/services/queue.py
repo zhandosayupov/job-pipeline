@@ -144,11 +144,12 @@ class Queue:
         return ReclaimResult(returned, dead)
 
     def lease(self, owner: str, types: list[str] | None = None, platforms: list[str] | None = None,
-              single: list[str] | None = None) -> Task | None:
+              single: list[str] | None = None, single_except: list[str] | None = None) -> Task | None:
         """Atomically take the next due task, or None. `platforms`: only tasks whose payload names one of
         them (a second browser worker takes the ATS forms, the first keeps hh and its logged-in profile).
         `single`: types of which at most one runs at a time (submits: an e-mailed code is matched to the
-        one submit waiting for it)."""
+        one submit waiting for it). `single_except`: platforms exempt from that rule, which neither wait
+        nor block (Ashby and Lever mail no code)."""
         now = self.clock.now()
         until = iso(now + timedelta(seconds=self.cfg.lease_seconds))
         type_clause, params = "", []
@@ -158,10 +159,14 @@ class Queue:
         if platforms:
             type_clause += f" AND json_extract(payload_json, '$.platform') IN ({', '.join('?' for _ in platforms)})"
             params += list(platforms)
+        free = list(single_except or []) or ["-"]          # NOT IN () is not SQL: a value no task has
+        marks = ", ".join("?" for _ in free)
         for t in single or []:
-            type_clause += (" AND NOT (type = ? AND EXISTS (SELECT 1 FROM tasks r "
-                            "WHERE r.status = 'running' AND r.type = ?))")
-            params += [t, t]
+            type_clause += (f" AND NOT (type = ? AND COALESCE(json_extract(payload_json, '$.platform'), '') "
+                            f"NOT IN ({marks}) AND EXISTS (SELECT 1 FROM tasks r WHERE r.status = 'running' "
+                            f"AND r.type = ? AND COALESCE(json_extract(r.payload_json, '$.platform'), '') "
+                            f"NOT IN ({marks})))")
+            params += [t, *free, t, *free]
         with tx(self.conn):
             row = self.conn.execute(
                 "UPDATE tasks SET status = 'running', lease_owner = ?, lease_until = ?, updated_at = ? "
