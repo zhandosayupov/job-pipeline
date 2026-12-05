@@ -1140,3 +1140,20 @@ def test_waiting_application_goes_back_once_the_kb_answers_it(env, app_cfg, cloc
     d.form = {"unanswered": [{"key": "#n", "label": "What is your notice period?", "kind": "text", "required": True}]}
     conn.execute("UPDATE applications SET data_json = ?", (d.to_json(),))
     assert ap.refill_answerable(conn, clock, app_cfg, KB) == 1 and state(conn) == "ready"
+
+
+def test_optional_question_left_empty_does_not_hold_the_application(env, app_cfg, clock):
+    from jobpipe.services import apply as ap
+    from jobpipe.services.app_data import ApplicationData
+
+    conn, *_ = env
+    transition(conn, clock, "application", "app:gh:acme:1", "filling")
+    d = ApplicationData.from_json(conn.execute("SELECT data_json FROM applications").fetchone()[0])
+    d.form = {"unanswered": [{"key": "#a", "label": "What is the address from which you plan on working?",
+                              "kind": "text", "required": False}]}
+    conn.execute("UPDATE applications SET data_json = ?", (d.to_json(),))
+    assert ap.facts_for(conn, clock, app_cfg, "app:gh:acme:1").unanswered_questions == 0
+    transition(conn, clock, "application", "app:gh:acme:1", "awaiting_approval")
+    d.decision = {"route": "ask", "reasons": ["1 question(s) without an answer in the KB"]}
+    conn.execute("UPDATE applications SET data_json = ?", (d.to_json(),))
+    assert ap.refill_answerable(conn, clock, app_cfg, KB) == 1 and state(conn) == "ready"
