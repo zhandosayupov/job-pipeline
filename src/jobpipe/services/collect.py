@@ -10,6 +10,7 @@ import json
 import logging
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from ..adapters.http import Http
 from ..adapters.sources import ATS_SOURCES, SOURCES, FetchOutcome, SourceContext
@@ -298,6 +299,36 @@ class Collector:
             self._dedupe(p, r["fingerprint"])
         return len(rows)
 
+    REFILTER_RULES = ("title_not_eng", "title_excluded", "text_excluded", "location_ru_by", "no_sponsorship")
+
+    def refilter_dropped(self, days: int = 30) -> int:
+        """Run the current filters again over jobs the prefilter dropped in the last `days` (the owner,
+        2026-12-06: widened filters must reach jobs already dropped). A job they now keep goes back to
+        `prefiltered` and on to labeling; duplicates and closed jobs are left alone."""
+        since = iso(self.clock.now() - timedelta(days=days))
+        rows = self.conn.execute(
+            "SELECT j.id, j.source, j.kind, j.company, j.title, j.url, j.location, j.country, j.posted_at, "
+            "j.fingerprint, j.data_json, (SELECT json_extract(e.data_json, '$.rule') FROM events e "
+            "WHERE e.entity = 'job' AND e.entity_id = j.id AND e.to_state = 'dropped' ORDER BY e.id DESC LIMIT 1) "
+            "rule FROM jobs j WHERE j.state = 'dropped' AND j.created_at >= ?", (since,)).fetchall()
+        back = 0
+        for r in rows:
+            if r["rule"] not in self.REFILTER_RULES:
+                continue
+            data = json.loads(r["data_json"] or "{}")
+            src, _, sid = r["id"].partition(":")
+            p = Posting(source=r["source"] or src, kind=r["kind"] or "ats", source_job_id=sid,
+                        company=r["company"] or "", title=r["title"] or "", url=r["url"] or "",
+                        description=data.get("description") or "", location=r["location"], country=r["country"],
+                        remote=data.get("remote_text"), posted_at=r["posted_at"])
+            if not decide(p, self.cfg.filters, self.cfg.policy.work_authorized_countries).keep:
+                continue
+            transition(self.conn, self.clock, "job", r["id"], "prefiltered", expected="dropped", actor="collect",
+                       data={"refilter": True})
+            if not self._dedupe(p, r["fingerprint"] or T.fingerprint(p.company, p.title, p.location)):
+                back += 1
+        return back
+
     def _drop(
         self, job_id: str, expected: str, rule: str, matched: str | None, duplicate_of: str | None = None
     ) -> None:
@@ -350,7 +381,8 @@ class Collector:
     def _close_missing(self, unit: str, present: set[str]) -> int:
         """A complete board no longer lists these jobs: they closed."""
         prefix = unit + ":"
-        terminal = states.terminal_states(states.JOB)
+        # dropped stays dropped (it can only go back through refilter_dropped), never closed per run
+        terminal = states.terminal_states(states.JOB) | {"dropped"}
         # substr, not LIKE: "_" and "%" in a unit name (acme_inc) must not match other units' ids
         rows = self.conn.execute("SELECT id, state FROM jobs WHERE substr(id, 1, ?) = ?",
                                  (len(prefix), prefix)).fetchall()

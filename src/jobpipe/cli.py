@@ -418,6 +418,12 @@ def cmd_kb(cfg: AppConfig, args) -> int:
 def cmd_jobs(cfg: AppConfig, args) -> int:
     """Inspect jobs: `jobs list --state prefiltered`, `jobs dropped` (audit the filters)."""
     conn = open_db(cfg.paths.db_path)
+    if args.action == "refilter":
+        from .services.collect import Collector
+
+        back = Collector(conn, SystemClock(), cfg, None, None).refilter_dropped(days=args.days)
+        print(f"{back} dropped job(s) pass the current filters and go on to labeling")
+        return 0
     if args.action == "dropped":
         rows = conn.execute(
             "SELECT id, title, company, drop_rule, data_json FROM jobs WHERE state = 'dropped' "
@@ -614,7 +620,8 @@ def build_parser() -> argparse.ArgumentParser:
     kbp.set_defaults(fn=cmd_kb)
 
     jobs = sub.add_parser("jobs", help="inspect collected jobs")
-    jobs.add_argument("action", choices=["list", "dropped"])
+    jobs.add_argument("action", choices=["list", "dropped", "refilter"])
+    jobs.add_argument("--days", type=int, default=30, help="refilter: jobs dropped in the last N days")
     jobs.add_argument("--state")
     jobs.add_argument("--limit", type=int, default=30)
     jobs.set_defaults(fn=cmd_jobs)
