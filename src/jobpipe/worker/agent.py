@@ -65,15 +65,30 @@ class Core:
         r.raise_for_status()
         return r.json().get("task")
 
+    def _call(self, method: str, url: str, **kw) -> httpx.Response:
+        """A read call to the VM, retried for ~2 minutes: a deploy or a dropped tunnel used to fail the
+        application with ReadError/ReadTimeout (7 on 2026-12-05). Nothing external happens here."""
+        last: Exception | None = None
+        for attempt in range(8):
+            try:
+                r = self.client.request(method, url, **kw)
+                if r.status_code >= 500:
+                    raise httpx.HTTPStatusError("server error", request=r.request, response=r)
+                r.raise_for_status()
+                return r
+            except (httpx.TransportError, httpx.HTTPStatusError) as e:
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
+                    raise
+                last = e
+                time.sleep(min(5 * (attempt + 1), 20))
+        raise last  # type: ignore[misc]
+
     def resolve(self, app_id: str, fields: list) -> dict:
-        r = self.client.post("/worker/resolve", json={"app_id": app_id, "fields": [f.model_dump() for f in fields]})
-        r.raise_for_status()
-        return r.json()
+        return self._call("POST", "/worker/resolve",
+                          json={"app_id": app_id, "fields": [f.model_dump() for f in fields]}).json()
 
     def artifact(self, app_id: str, name: str, dest: Path) -> Path:
-        r = self.client.get(f"/worker/artifact/{app_id}/{name}")
-        r.raise_for_status()
-        dest.write_bytes(r.content)
+        dest.write_bytes(self._call("GET", f"/worker/artifact/{app_id}/{name}").content)
         return dest
 
     def code(self) -> str | None:

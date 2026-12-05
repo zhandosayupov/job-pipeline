@@ -107,6 +107,9 @@ class _Scanner(HTMLParser):
             typ = (a.get("type") or default).lower()
             if typ in _SKIP_TYPES or _SERVICE.search(a.get("id", "") + " " + a.get("name", "")):
                 return
+            if typ == "text" and (re.search(r"input-date\b|datepicker", cls, re.I)
+                                  or re.search(r"^pick date", a.get("placeholder") or "", re.I)):
+                typ = "date"         # Ashby's date picker: a text input that takes MM/DD/YYYY (seen live)
             if typ == "text" and (a.get("role") == "combobox" or re.search(r"\blocation-input\b", cls)):
                 typ = "combobox"     # a list to pick from (Lever's location suggests cities as you type)
             el = {
@@ -223,11 +226,14 @@ def scan_form(html: str) -> list[FormField]:
             key = f'[name="{_q(el["name"])}"]'
         elif path and el["type"] == "combobox":
             key = f'[data-field-path="{_q(path)}"] input[role="combobox"]'
+        elif path and el["type"] == "date":
+            key = f'[data-field-path="{_q(path)}"] input'
         else:
             key = None
         if key is None or not label:
             continue
         kind = {"select": "select", "textarea": "textarea", "file": "file", "checkbox": "checkbox",
-                "email": "email", "tel": "tel", "url": "url", "combobox": "combobox"}.get(el["type"], "text")
+                "email": "email", "tel": "tel", "url": "url", "combobox": "combobox",
+                "date": "date"}.get(el["type"], "text")
         fields.append(FormField(key=key, label=label, kind=kind, required=required, options=el["options"]))
     return fields

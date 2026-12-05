@@ -24,7 +24,7 @@ class FormField(BaseModel):
     key: str                                   # selector or name the worker can fill again
     label: str
     kind: Literal["text", "textarea", "email", "tel", "url", "select", "radio", "checkbox", "checkboxes", "file",
-                  "combobox", "buttons"] = "text"
+                  "combobox", "buttons", "date"] = "text"
     required: bool = False
     options: list[str] = Field(default_factory=list)
 
@@ -302,7 +302,9 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                     if langs and any(o.lower() in ("c++", "python", "rust", "java", "go") for o in f.options):
                         value, source = "; ".join(langs), "profile"
 
-        if value is not None and f.kind == "checkboxes":
+        if value is not None and f.kind == "date":
+            value = start_date_from(value)          # "Two weeks after..." -> a date; else asked
+        elif value is not None and f.kind == "checkboxes":
             value = _pick_many(f.options, value)
         elif value is not None and f.kind in ("select", "radio", "checkbox", "combobox", "buttons"):
             value = _pick_option(f.options, value)
@@ -332,3 +334,23 @@ def salary_answer(policy: PolicyCfg, job_country: str | None, posting_salary: st
     if top and top >= policy.salary_floor_usd_year and posting_salary and "$" in posting_salary:
         return f"{top:,} USD per year"
     return f"{policy.salary_floor_usd_year:,} USD per year"
+
+
+_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "six": 6, "eight": 8, "a": 1, "an": 1,
+          "одну": 1, "один": 1, "две": 2, "два": 2, "три": 3, "четыре": 4}
+
+
+def start_date_from(answer: str, today=None) -> str | None:
+    """A date picker asks when the owner can start: the date their own saved notice answer gives
+    ("Two weeks after signing the offer" -> today + 14 days), as MM/DD/YYYY. None when it names no span."""
+    from datetime import date, timedelta
+
+    m = re.search(r"(\d+|[a-zа-я]+)\s+(day|week|month|дн|недел|месяц)", answer or "", re.I)
+    if not m:
+        return None
+    n = int(m.group(1)) if m.group(1).isdigit() else _WORDS.get(m.group(1).lower())
+    if not n:
+        return None
+    unit = m.group(2).lower()
+    days = n * (1 if unit.startswith(("day", "дн")) else 7 if unit.startswith(("week", "недел")) else 30)
+    return ((today or date.today()) + timedelta(days=days)).strftime("%m/%d/%Y")
