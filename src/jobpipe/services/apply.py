@@ -465,6 +465,18 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
             return "refill"
         transition(conn, clock, "application", app_id, "awaiting_approval", expected="submitting", actor="worker",
                    data={"reason": "form changed"})
+        required = [f for f in data.form.get("unanswered", []) if f.get("required")]
+        if required:
+            # New required questions: they go to the question queue like a first fill's, not an
+            # Approve card the owner cannot act on (seen live 2026-12-05: "When can you start?").
+            # Answered, refill_answerable() sends the application back to be filled.
+            from . import questions
+
+            questions.record(conn, clock, app_id, job["company"], data.form.get("unanswered", []))
+            data.decision = {"route": Route.ASK.value,
+                             "reasons": [f"{len(required)} question(s) without an answer in the KB"]}
+            _save(conn, app_id, data)
+            return "changed"
         rowid = conn.execute("SELECT rowid FROM applications WHERE id = ?", (app_id,)).fetchone()[0]
         _send(notifier, "🔄 Форма изменилась с момента заполнения, проверь заново:\n"
               + _approval_text(title, job["url"], _app_data(conn, app_id), []), r.screenshot,
@@ -616,6 +628,19 @@ def pending_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         "ORDER BY COALESCE(json_extract(a.data_json, '$.later_at'), ''), a.updated_at").fetchall()
 
 
+def last_screenshot(data_json: str | None) -> str | None:
+    """The newest screenshot of an application that still exists on disk (the one after the click)."""
+    for path in reversed(ApplicationData.from_json(data_json).screenshots):
+        if Path(path).exists():
+            return path
+    return None
+
+
+def pending_screenshot(conn: sqlite3.Connection, rowid: int) -> str | None:
+    row = conn.execute("SELECT data_json FROM applications WHERE rowid = ?", (rowid,)).fetchone()
+    return last_screenshot(row["data_json"]) if row else None
+
+
 def pending_card(conn: sqlite3.Connection, note: str = "") -> tuple[str, list]:
     rows = pending_rows(conn)
     head = (note + "\n\n") if note else ""
@@ -625,9 +650,11 @@ def pending_card(conn: sqlite3.Connection, note: str = "") -> tuple[str, list]:
     title = f"{r['company']} — {r['title']}"
     if r["state"] == "submit_unknown":
         text = (f"{head}📨 Ждут тебя: {len(rows)}\n\n❓ Нажал «отправить», но подтверждения не видел:\n{title}\n"
-                f"{r['url']}\nПроверь на сайте или в почте, ушла ли заявка.")
-        return text, [[("✅ Ушла", f"p:done:{r['rowid']}"), ("❌ Не ушла", f"p:fail:{r['rowid']}")],
-                      [("➡️ Позже", f"p:later:{r['rowid']}")]]
+                f"{r['url']}\nПосмотри скрин страницы после нажатия, сайт или почту: ушла ли заявка.")
+        last = [("➡️ Позже", f"p:later:{r['rowid']}")]
+        if last_screenshot(r["data_json"]):
+            last.insert(0, ("📷 Скрин", f"p:shot:{r['rowid']}"))
+        return text, [[("✅ Ушла", f"p:done:{r['rowid']}"), ("❌ Не ушла", f"p:fail:{r['rowid']}")], last]
     data = ApplicationData.from_json(r["data_json"])
     reasons = (data.decision or {}).get("reasons") or []
     text = f"{head}📨 Ждут тебя: {len(rows)}\n\n" + _approval_text(title, r["url"], data, reasons)

@@ -121,15 +121,21 @@ class GmailImap:
 
     def recent_by_subject(self, phrases: str | list[str], since: date, limit: int = 10) -> list[bytes]:
         """Newest INBOX messages since `since` whose subject contains any of the phrases (read-only,
-        not marked read). One IMAP search per phrase: Gmail localizes subjects and a quoted Cyrillic
-        phrase works in search, so no OR gymnastics."""
+        not marked read). One IMAP search per phrase. A non-ASCII phrase (Cyrillic) goes as a UTF-8
+        literal with CHARSET UTF-8: imaplib encodes command text as ASCII, and the quoted Cyrillic
+        phrase raised UnicodeEncodeError, so every code lookup failed (seen live 2026-12-05)."""
         name = self.folders().get("inbox") or "INBOX"
         self._ok(*self.conn.select(_quote(name), readonly=True), "SELECT inbox")
         since_s = since.strftime("%d-%b-%Y")
         phrases = [phrases] if isinstance(phrases, str) else list(dict.fromkeys(phrases))
         uids: list[int] = []
         for phrase in phrases:
-            data = self._ok(*self.conn.uid("search", None, f'SINCE {since_s} SUBJECT "{phrase}"'), "SEARCH")
+            if phrase.isascii():
+                data = self._ok(*self.conn.uid("search", None, f'SINCE {since_s} SUBJECT "{phrase}"'), "SEARCH")
+            else:
+                self.conn.literal = phrase.encode("utf-8")
+                data = self._ok(*self.conn.uid("search", "CHARSET", "UTF-8", "SINCE", since_s, "SUBJECT"),
+                                "SEARCH")
             uids += (int(u) for u in (data[0] or b"").split())
         uids = sorted(set(uids), reverse=True)[:limit]
         out = []

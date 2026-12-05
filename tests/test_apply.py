@@ -1114,8 +1114,9 @@ def test_form_drawn_only_after_a_reload_is_found():
     assert a.scan() and ("reload",) in page.actions
 
 
-def test_pending_queue_approves_and_settles_unknown(env, app_cfg, clock):
+def test_pending_queue_approves_and_settles_unknown(env, app_cfg, clock, tmp_path):
     from jobpipe.services import apply as ap
+    from jobpipe.services.app_data import ApplicationData
 
     conn, q, _api, _notifier, _ = env
     transition(conn, clock, "application", "app:gh:acme:1", "filling")
@@ -1129,6 +1130,15 @@ def test_pending_queue_approves_and_settles_unknown(env, app_cfg, clock):
     transition(conn, clock, "application", "app:gh:acme:1", "submit_unknown")
     text, btns = ap.pending_card(conn)
     assert "подтверждения не видел" in text
+    assert not any(b[1].startswith("p:shot:") for row in btns for b in row)     # no screenshot yet
+    shot = tmp_path / "submit.png"
+    shot.write_bytes(b"png")
+    d = ApplicationData.from_json(conn.execute("SELECT data_json FROM applications").fetchone()[0])
+    d.screenshots = [str(tmp_path / "gone.png"), str(shot)]
+    conn.execute("UPDATE applications SET data_json = ?", (d.to_json(),))
+    btns = ap.pending_card(conn)[1]
+    assert ("📷 Скрин", f"p:shot:{rowid}") in btns[1]
+    assert ap.pending_screenshot(conn, rowid) == str(shot)
     assert "отправленная" in ap.pending_action(conn, clock, q, "done", rowid) and state(conn) == "applied"
     assert "нет" in ap.pending_card(conn)[0]
 
@@ -1336,7 +1346,9 @@ def test_ashby_date_picker_is_scanned_and_answered_from_the_notice_answer():
     assert (f.kind, f.key, f.required) == ("date", '[data-field-path="3f4e"] input', True)
     assert start_date_from("Two weeks after signing the offer.", today=date(2026, 12, 5)) == "12/19/2026"
     assert start_date_from("1 month", today=date(2026, 12, 5)) == "01/04/2027"
-    assert start_date_from("Immediately") is None
+    # 2026-12-05 is a Saturday: "immediately" means the next Monday
+    assert start_date_from("Immediately. I have no notice period.", today=date(2026, 12, 5)) == "12/07/2026"
+    assert start_date_from("Depends on the offer") is None
     res = resolve([f], KB, PolicyCfg(), job_country="US")
     assert res.answers and re.match(r"\d\d/\d\d/\d{4}$", res.answers[0].value)
 
@@ -1388,3 +1400,24 @@ def test_submit_is_never_pressed_off_the_application_page():
     with pytest.raises(ApplyError, match="not on the application form"):
         a.submit()
     assert not any(x[0] == "click" for x in page.actions)
+
+
+def test_changed_form_with_new_question_goes_to_the_question_queue_not_a_card(env, app_cfg, clock):
+    # Seen live 2026-12-05: a form changed by a new required question ("When can you start?") came back
+    # as an Approve card the owner could not act on. The question goes to the queue; no card.
+    from jobpipe.services.app_data import ApplicationData
+
+    conn, q, _api, notifier, _ = env
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, FakePage(FORM))
+    extra = ('<div><label for="q_pet">What is the name of your first pet? *</label>'
+             '<input type="text" id="q_pet" name="answers[7]" required></div>')
+    page = FakePage(FORM.replace("</form>", extra + "</form>"))
+    data = ApplicationData.from_json(conn.execute("SELECT data_json FROM applications").fetchone()[0])
+    data.changed_refills = 1                        # the quiet refill is used up
+    conn.execute("UPDATE applications SET data_json = ?", (data.to_json(),))
+    sent = len(notifier.messages)
+    assert run_next(env, page)["outcome"] == "changed" and state(conn) == "awaiting_approval"
+    assert not any("Форма изменилась" in m for m in notifier.messages[sent:])
+    assert conn.execute("SELECT COUNT(*) FROM questions WHERE label LIKE '%first pet%'").fetchone()[0] == 1

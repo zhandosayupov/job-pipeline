@@ -345,6 +345,12 @@ def start_date_from(answer: str, today=None) -> str | None:
     ("Two weeks after signing the offer" -> today + 14 days), as MM/DD/YYYY. None when it names no span."""
     from datetime import date, timedelta
 
+    if re.search(r"\b(?:immediately|right away|asap|as soon as possible|no notice period)\b|"
+                 r"сразу|немедленно|в любое время", answer or "", re.I):
+        # "Immediately" (seen live 2026-12-05: the date picker stayed unanswered): the next Monday
+        # rather than today, so the date is still in the future when the form is read.
+        d = today or date.today()
+        return (d + timedelta(days=7 - d.weekday())).strftime("%m/%d/%Y")
     m = re.search(r"(\d+|[a-zа-я]+)\s+(day|week|month|дн|недел|месяц)", answer or "", re.I)
     if not m:
         return None

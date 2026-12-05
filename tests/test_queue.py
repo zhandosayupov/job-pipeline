@@ -146,3 +146,14 @@ def test_a_worker_can_take_only_its_platforms(app_cfg, clock):
     assert t.payload["app_id"] == "b"
     assert q.lease("worker:laptop-2", ["apply.fill", "scan.web"], ["greenhouse"]) is None   # hh is not its
     assert q.lease("worker:laptop", ["apply.fill", "scan.web"]).type == "scan.web"         # the first takes all
+
+
+def test_lease_single_type_runs_one_at_a_time(q):
+    a, _ = q.enqueue("apply.submit")
+    b, _ = q.enqueue("apply.submit")
+    f, _ = q.enqueue("apply.fill")
+    assert q.lease("w1", single=["apply.submit"]).id == a
+    assert q.lease("w2", single=["apply.submit"]).id == f      # the second submit waits
+    assert q.lease("w2", single=["apply.submit"]) is None
+    q.complete(a)
+    assert q.lease("w2", single=["apply.submit"]).id == b

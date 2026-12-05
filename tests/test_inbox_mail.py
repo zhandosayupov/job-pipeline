@@ -181,3 +181,14 @@ def test_recent_by_subject_searches_each_phrase_newest_first():
     searches = [c for c in fake.calls if c[0] == "search"]
     assert [c[-1] for c in searches] == ['SINCE 26-Nov-2026 SUBJECT "b"', 'SINCE 26-Nov-2026 SUBJECT "a"']
     assert all(c[0] != "store" for c in fake.calls)         # read-only
+
+
+def test_recent_by_subject_sends_cyrillic_as_utf8_literal():
+    # imaplib encodes command text as ASCII: a quoted Cyrillic phrase raised UnicodeEncodeError and every
+    # security-code lookup failed (seen live 2026-12-05). It goes as a UTF-8 literal with CHARSET UTF-8.
+    fake = FakeIMAP({2: b"new"})
+    with GmailImap("u", "p", factory=lambda host: fake) as mb:
+        assert mb.recent_by_subject(["Security code", "код подтверждения"], date(2026, 12, 5)) == [b"new"]
+    searches = [c for c in fake.calls if c[0] == "search"]
+    assert searches[1][1:] == ("CHARSET", "UTF-8", "SINCE", "05-Dec-2026", "SUBJECT")
+    assert fake.literal == "код подтверждения".encode()
