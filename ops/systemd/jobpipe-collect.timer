@@ -1,8 +1,10 @@
 [Unit]
-Description=jobpipe: collect every 3 hours, 08-23 Almaty time
+Description=jobpipe: collect every 2 hours, 07-23 Almaty time
 
 [Timer]
-OnCalendar=*-*-* 08,11,14,17,20,23:00:00 Asia/Almaty
+# Every 2 h since the greenhouse pass dropped from ~15 to ~4 minutes (PR #81, peak 260 MB). Hourly waits
+# for tailoring to stop overlapping a collect in memory.
+OnCalendar=*-*-* 07,09,11,13,15,17,19,21,23:00:00 Asia/Almaty
 RandomizedDelaySec=300
 Persistent=true
 

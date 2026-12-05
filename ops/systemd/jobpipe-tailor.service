@@ -14,6 +14,9 @@ Environment=JOBPIPE_HOME=/var/lib/jobpipe
 Environment=JOBPIPE_SECRETS=/etc/jobpipe/secrets.env
 Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/opt/jobpipe
+# Not while a collect runs: the two peaks together (~520 MB) push the 1 GB VM into swap. Tailoring
+# starts every 5 minutes, so it only waits for the next start.
+ExecCondition=/bin/sh -c "! systemctl is-active --quiet jobpipe-collect.service"
 ExecStart=/opt/jobpipe/.venv/bin/jobpipe run tailor
 TimeoutStartSec=1800
 MemoryMax=300M
