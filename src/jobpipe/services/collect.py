@@ -298,6 +298,17 @@ class Collector:
         post. Returns True if the new posting was dropped as a duplicate."""
         if not T.norm_company(p.company):
             return False  # no company (e.g. a Telegram post): the fingerprint is too weak to merge on
+        if p.kind != "ats":
+            # An aggregator's copy of a job the company's own ATS board already gave us: the same company
+            # and title is the same job, whatever the location says (jobicy "EMEA, LATAM, Canada, USA" vs
+            # Greenhouse "Home based - EMEA") and whatever was decided about it (skipped stays skipped).
+            prefix = fp.rsplit("|", 1)[0] + "|"
+            ats = self.conn.execute(
+                "SELECT id FROM jobs WHERE kind = 'ats' AND id != ? AND substr(fingerprint, 1, ?) = ? "
+                "AND state != 'closed' ORDER BY created_at LIMIT 1", (p.id, len(prefix), prefix)).fetchone()
+            if ats is not None:
+                self._drop(p.id, "prefiltered", "duplicate", None, duplicate_of=ats["id"])
+                return True
         marks = ", ".join("?" for _ in LIVE_STATES)
         row = self.conn.execute(
             f"SELECT id, kind, state, digested_at FROM jobs WHERE fingerprint = ? AND id != ? AND state IN ({marks}) "
