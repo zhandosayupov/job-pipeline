@@ -285,3 +285,22 @@ def test_other_failures_are_not_retried(env, clock):
     slept = []
     res = label.run(conn, clock, cfg, FakeRouter(fail=True), notifier, sleep=slept.append)
     assert res.failed_batches == 1 and slept == []
+
+
+
+def test_cut_answer_is_relabeled_in_halves(env, clock):
+    """A long answer cut mid-JSON (live: 3022 tokens) must not lose the batch: each half is labeled."""
+    conn, cfg, notifier = env
+    seed(conn, clock, n=4)
+
+    class Cutting(FakeRouter):
+        def complete(self, task, variables, schema=None, personal=False):
+            if len(json.loads(variables["jobs"])) > 2:
+                self.calls.append("cut")
+                raise LLMUnavailable("label", ["gemini: invalid_output (not valid JSON)"])
+            return super().complete(task, variables, schema, personal)
+
+    router = Cutting()
+    res = label.run(conn, clock, cfg, router, notifier)
+    assert router.calls[0] == "cut" and res.failed_batches == 0
+    assert "prefiltered" not in states(conn).values()                 # all four labeled

@@ -208,20 +208,34 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, router, notifier
         try:
             labels = _label_batch(cfg, router, batch)
         except LLMUnavailable as e:
-            if not _rate_limited_only(e) or rate_waits >= MAX_RATE_WAITS:
+            if "invalid_output" in str(e) and len(batch) > 1:
+                # A long answer was cut (seen: 3022 tokens, "Expecting ':' delimiter"): label each half on
+                # its own instead of losing the whole batch.
+                labels = {}
+                half = len(batch) // 2
+                for part in (batch[:half], batch[half:]):
+                    try:
+                        labels.update(_label_batch(cfg, router, part))
+                    except LLMUnavailable as e3:
+                        log.warning("label half-batch failed", extra={"data": {"error": str(e3)[:300]}})
+                if not labels:
+                    res.failed_batches += 1
+                    continue
+            elif not _rate_limited_only(e) or rate_waits >= MAX_RATE_WAITS:
                 res.failed_batches += 1
                 log.warning("label batch failed", extra={"data": {"error": str(e)[:300]}})
                 continue
-            # Every target was only over its per-minute quota (free Gemini: 10/min): wait for the
-            # window instead of dropping the batch (live: 6 of 15 batches lost this way).
-            rate_waits += 1
-            sleep(RATE_WAIT_S)
-            try:
-                labels = _label_batch(cfg, router, batch)
-            except LLMUnavailable as e2:
-                res.failed_batches += 1
-                log.warning("label batch failed", extra={"data": {"error": str(e2)[:300]}})
-                continue
+            else:
+                # Every target was only over its per-minute quota (free Gemini: 10/min): wait for the
+                # window instead of dropping the batch (live: 6 of 15 batches lost this way).
+                rate_waits += 1
+                sleep(RATE_WAIT_S)
+                try:
+                    labels = _label_batch(cfg, router, batch)
+                except LLMUnavailable as e2:
+                    res.failed_batches += 1
+                    log.warning("label batch failed", extra={"data": {"error": str(e2)[:300]}})
+                    continue
         for row in batch:
             lab = labels.get(row["id"])
             if lab is None:

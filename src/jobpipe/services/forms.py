@@ -262,6 +262,8 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                             source = "kb_answer"
                 elif mode == "posting_range" and posting_salary:
                     value, source = posting_salary, "posting"
+                elif mode == "salary_rule":
+                    value, source = salary_answer(policy, job_country, posting_salary), "policy"
                 elif mode == "preapproved":
                     a = kb.answer_for(label)
                     if a:
@@ -303,3 +305,21 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
             continue
         res.answers.append(FieldAnswer(key=f.key, value=value, source=source, topic=topic))
     return res
+
+
+def _salary_top(posting_salary: str | None) -> int | None:
+    """The upper bound of a published salary ("$120,000 - $175,000", "до 1 500 000 ₸"): its largest number."""
+    nums = [int(n.replace(",", "").replace(" ", "").replace(" ", ""))
+            for n in re.findall(r"\d[\d,\s ]*\d|\d", posting_salary or "")]
+    return max(nums) if nums else None
+
+
+def salary_answer(policy: PolicyCfg, job_country: str | None, posting_salary: str | None) -> str | None:
+    """salary_rule: in a market country the posting's own upper bound, else None (asked); elsewhere the
+    posting's upper bound when it is at least the floor, else the floor in USD a year."""
+    top = _salary_top(posting_salary)
+    if (job_country or "").upper() in {c.upper() for c in policy.salary_market_countries}:
+        return posting_salary.strip() if top and posting_salary else None
+    if top and top >= policy.salary_floor_usd_year and posting_salary and "$" in posting_salary:
+        return f"{top:,} USD per year"
+    return f"{policy.salary_floor_usd_year:,} USD per year"
