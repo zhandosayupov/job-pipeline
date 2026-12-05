@@ -127,6 +127,38 @@ def side_effect_key(conn, app_id) -> str:
 # --- 1. schedule ---------------------------------------------------------------------------
 
 
+SENT_STATES = ("submitting", "submit_unknown", "applied", "replied", "screening", "interview", "offer",
+               "rejected", "ghosted")
+
+
+def company_cap(cfg: AppConfig, company: str | None) -> dict | None:
+    return cfg.policy.company_caps.get((company or "").strip().lower())
+
+
+def cap_allows(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, app_id: str) -> bool:
+    """A company with a per-candidate limit (policy.company_caps): False when its slots in the window are
+    used, or this job is not among the best-scored waiting ones for the slots left."""
+    job = _job(conn, app_id)
+    cap = company_cap(cfg, job["company"])
+    if not cap:
+        return True
+    since = iso(clock.now() - timedelta(days=int(cap.get("days", 180))))
+    marks = ", ".join("?" for _ in SENT_STATES)
+    used = conn.execute(
+        f"SELECT COUNT(*) FROM applications a JOIN jobs j ON j.id = a.job_id WHERE lower(trim(j.company)) = ? "
+        f"AND a.state IN ({marks}) AND a.id != ? AND a.updated_at >= ?",
+        ((job["company"] or "").strip().lower(), *SENT_STATES, app_id, since)).fetchone()[0]
+    left = int(cap.get("max", 0)) - used
+    if left <= 0:
+        return False
+    best = [r[0] for r in conn.execute(
+        "SELECT a.id FROM applications a JOIN jobs j ON j.id = a.job_id WHERE lower(trim(j.company)) = ? "
+        "AND a.state IN ('draft', 'tailoring', 'ready', 'filling', 'awaiting_approval') "
+        "ORDER BY COALESCE(json_extract(j.data_json, '$.score'), 0) DESC, a.created_at LIMIT ?",
+        ((job["company"] or "").strip().lower(), left)).fetchall()]
+    return app_id in best
+
+
 def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queue, notifier: Notifier,
              limit: int = 20) -> list[str]:
     """Send ready (and approved) applications to the worker. Returns the app ids scheduled."""
@@ -151,6 +183,8 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
                        data={"reason": "no PDF CV"})
             transition(conn, clock, "application", app["id"], "draft", expected="tailoring", actor="apply")
             continue
+        if not cap_allows(conn, clock, cfg, app["id"]):
+            continue        # the company's own application limit: only its best jobs, only while slots last
         job = _job(conn, app["id"])
         platform = platform_of(job["url"], job["source"])
         if platform not in cfg.policy.apply_platforms:
@@ -275,6 +309,11 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
             return None
         _send(notifier, ("🧩 Капча/проверка: " if r.captcha else "⚠️ Не удалось заполнить форму: ") + title
               + f"\n{r.error or ''}\n{job['url']}", r.screenshot)
+        return None
+    if not cap_allows(conn, clock, cfg, app_id):
+        # Filled while the company's slots ran out (queued before the cap): it waits, nothing goes out.
+        transition(conn, clock, "application", app_id, "ready", expected="filling", actor="apply",
+                   data={"deferred": ["company application limit"]})
         return None
     d = decide_apply(cfg.policy, facts_for(conn, clock, cfg, app_id))
     data = _app_data(conn, app_id)
