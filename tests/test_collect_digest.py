@@ -303,3 +303,19 @@ def test_job_stuck_in_discovered_is_swept(setup, clock):
     Script.outcomes = {"fake": [FetchOutcome()]}
     make("fake").run()
     assert states(conn)["fake:9"][0] == "prefiltered"
+
+
+def test_aggregator_copy_of_an_ats_job_is_a_duplicate_whatever_the_location_or_state(setup):
+    """Live: jobicy listed Canonical's jobs as 'EMEA, LATAM, Canada, USA', Greenhouse as 'Home based - EMEA',
+    and the Greenhouse copy was already skipped by labeling: the jobicy copy came in as a new job."""
+    conn, _, make = setup
+    Script.outcomes = {
+        "ats": [FetchOutcome(postings=[posting(source="ats", kind="ats", location="Home based - EMEA")])],
+        "agg": [FetchOutcome(postings=[posting(source="agg", kind="aggregator", location="EMEA, LATAM, Canada, USA")])],
+    }
+    make("ats").run()
+
+    conn.execute("UPDATE jobs SET state = 'skipped' WHERE id = 'ats:1'")      # labeled and skipped meanwhile
+    make("agg").run()
+    assert states(conn)["agg:1"] == ("dropped", "duplicate")
+    assert conn.execute("SELECT duplicate_of FROM jobs WHERE id='agg:1'").fetchone()[0] == "ats:1"
