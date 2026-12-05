@@ -189,9 +189,9 @@ class PlaywrightPage:
         self.settle()
         self.decline_cookies()
 
-    def _press(self, rx) -> bool:
+    def _press(self, rx, roles: tuple[str, ...] = ("button", "link")) -> bool:
         for frame in [self._page, *[f for f in self._page.frames if f != self._page.main_frame]]:
-            for role in ("button", "link"):
+            for role in roles:
                 try:
                     btn = frame.get_by_role(role, name=rx).first
                     if btn.count() and btn.is_visible():
@@ -208,10 +208,17 @@ class PlaywrightPage:
         off there by default). Banners appear late, so the applier calls this again before each step."""
         if self._press(COOKIE_DECLINE):
             return True
-        if self._press(COOKIE_SETTINGS):
+        # Settings only as a button: a "Cookie settings" LINK (Stripe's footer) left the job page, and the
+        # submit then pressed the newsletter's «Continue» on that page (2026-12-05).
+        if self._press(COOKIE_SETTINGS, roles=("button",)):
             self._press(COOKIE_DECLINE)             # some settings panels have "reject all" too
             return self._press(COOKIE_SAVE) or True
         return False
+
+    def escape(self) -> None:
+        """Close a picker (Ashby's calendar keeps the typed date after Escape, checked live)."""
+        self._page.keyboard.press("Escape")
+        self._pause(0.2, 0.5)
 
     def eval_json(self, script: str):
         """Run a read-only script in the page and return its JSON-able result (hh chat reading)."""
@@ -374,9 +381,14 @@ class PlaywrightPage:
             self._approach(loc)
             loc.check(force=not loc.is_visible())
         else:
+            # Ashby's consent box is a hidden <input> under a drawn square: check() needs force there
+            # (seen live on a Snowflake form, 2026-12-05).
             loc = self._page.locator(key).first
             self._approach(loc)
-            (loc.check if option.lower() in ("yes", "true", "да", "on") else loc.uncheck)()
+            if is_negative(option):
+                loc.uncheck(force=not loc.is_visible())
+            else:                       # "Yes", "I agree", "I've read it": any answer that is not a no
+                loc.check(force=not loc.is_visible())
         self._pause()
 
     def upload(self, key: str, path: str) -> None:
@@ -473,3 +485,9 @@ class PlaywrightPage:
     def close(self) -> None:
         self._ctx.close()
         self._pw.stop()
+
+
+def is_negative(answer: str) -> bool:
+    """A checkbox answer that means "no". Anything else ("Yes", "I agree", "I've read it 👍") ticks it:
+    a consent answered in words used to leave the box empty and stop the submit."""
+    return answer.strip().lower() in ("no", "false", "off", "нет", "0", "")

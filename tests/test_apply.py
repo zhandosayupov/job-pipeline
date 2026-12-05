@@ -4,6 +4,7 @@ FakeCore calls the WorkerAPI's sync methods directly (the HTTP layer is tested s
 test_worker_api.py), so the full fill -> decide -> submit flow runs against the orchestrator.
 """
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -1024,7 +1025,11 @@ def test_page_rules_gone_login_cookies():
     assert gone(200, "We are hiring! Apply now.") is None and gone(403, "") is None    # 403: a refusal, not gone
     assert login_wall("https://acme.com/account/login?next=/apply", "", "", has_form=False)
     assert login_wall("https://x/jobs/1", '<input type="password">', "Sign in to apply", has_form=False)
-    assert not login_wall("https://x/jobs/1", '<input type="password">', "Sign in", has_form=True)
+    # a password field means an account: never an application form, even with name and e-mail around it
+    assert login_wall("https://x/jobs/1", '<input type="password">', "Sign in", has_form=True)
+    assert login_wall("https://www.workatastartup.com/application", '<input name="email"><input type="password">',
+                      "Sign up to access the YC Application", has_form=True)       # seen 2026-12-05
+    assert not login_wall("https://x/jobs/1", '<input name="email">', "Apply for this job", has_form=True)
     for ok in ("Reject All Cookies", "Only necessary", "Necessary cookies only", "Allow necessary only",
                "Принять только необходимые", "Отказаться", "Continue without accepting"):
         assert COOKIE_DECLINE.search(ok), ok
@@ -1308,3 +1313,78 @@ def test_hh_chats_are_read_into_the_inbox(env, app_cfg, clock):
     rows = conn.execute("SELECT channel, direction, body FROM messages ORDER BY ext_id").fetchall()
     assert [(r[0], r[1]) for r in rows] == [("hh", "in")]             # the employer's; the owner's own are not
     assert "C++" in rows[0][2]
+
+
+def test_consent_answered_in_words_ticks_the_box():
+    from jobpipe.worker.page import is_negative
+
+    assert not is_negative("I've read it 👍") and not is_negative("Yes") and is_negative("No")
+
+
+def test_ashby_date_picker_is_scanned_and_answered_from_the_notice_answer():
+    """OpenAI's 'When can you start a new role?' is an Ashby date picker the scan did not see: 6 forms were
+    refused on 2026-12-05. Its input has no id or name; the date comes from the owner's notice answer."""
+    from datetime import date
+
+    from jobpipe.services.forms import start_date_from
+    from jobpipe.worker.scan import scan_form
+
+    html = ('<form><div data-field-path="3f4e"><label class="_required_f7cvd_91" for="3f4e">When can you start a new '
+            'role?</label><div class="react-datepicker-wrapper"><input type="text" placeholder="Pick date..." '
+            'class="ashby-application-form-input-date" required value=""></div></div></form>')
+    [f] = scan_form(html)
+    assert (f.kind, f.key, f.required) == ("date", '[data-field-path="3f4e"] input', True)
+    assert start_date_from("Two weeks after signing the offer.", today=date(2026, 12, 5)) == "12/19/2026"
+    assert start_date_from("1 month", today=date(2026, 12, 5)) == "01/04/2027"
+    assert start_date_from("Immediately") is None
+    res = resolve([f], KB, PolicyCfg(), job_country="US")
+    assert res.answers and re.match(r"\d\d/\d\d/\d{4}$", res.answers[0].value)
+
+
+def test_core_read_calls_survive_a_vm_restart(monkeypatch):
+    import httpx
+
+    from jobpipe.worker.agent import Core, WorkerCfg
+
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) < 3:
+            raise httpx.ReadError("connection reset")
+        return httpx.Response(200, json={"answers": [], "unanswered": [], "hash": "h"})
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    core = Core(WorkerCfg(core_url="http://vm", token="t"),
+                client=httpx.Client(base_url="http://vm", transport=httpx.MockTransport(handler)))
+    assert core.resolve("app:1", [])["hash"] == "h" and len(calls) == 3
+
+
+def test_submit_is_never_pressed_off_the_application_page():
+    """Stripe, 2026-12-05: a cookie link left the job page; the submit selector then matched the newsletter's
+    «Continue» on the cookie settings page. The worker now presses submit only on the page it scanned."""
+    from jobpipe.worker.appliers import Applier, ApplyError
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["generic"]
+
+    class Moved(FakePage):
+        def __init__(self):
+            super().__init__(FORM)
+            self.here = "https://stripe.com/jobs/1"
+
+        def url(self):
+            return self.here
+
+        def exists(self, selector):
+            return "submit" in selector or super().exists(selector)     # the newsletter's button is there
+
+    page = Moved()
+    a = Applier(cfg, page)
+    a.open("https://stripe.com/jobs/1")
+    a.scan()
+    page.here = "https://stripe.com/cookie-settings"
+    page.page_html = ('<h1>Cookie settings</h1><form><input name="email" placeholder="Enter work email">'
+                      '<button type="submit">Continue</button></form>')
+    with pytest.raises(ApplyError, match="not on the application form"):
+        a.submit()
+    assert not any(x[0] == "click" for x in page.actions)

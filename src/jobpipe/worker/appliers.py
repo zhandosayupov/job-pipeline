@@ -245,6 +245,7 @@ class Applier:
             # for its popup is asked for, so the VM resolves it like any field (the tailored letter).
             return [FormField(key=LETTER_KEY, label="Cover letter", kind="textarea")] if self.cfg.letter_input else []
         fields = scan_form(self.page.html())
+        self._form_url = self.page.url()          # submit happens on this page, or not at all
         reload = getattr(self.page, "reload", None)
         for attempt in range(10):                # single-page apps (Ashby) draw the form late
             if fields:
@@ -286,6 +287,11 @@ class Applier:
                     self.page.choose(key, value, kind)
                 except LookupError as e:
                     raise ApplyError(f"{labels.get(key, key)}: {e}") from e
+            elif kind == "date":
+                self.page.fill(key, value)              # typed as MM/DD/YYYY, then the calendar closed
+                close = getattr(self.page, "escape", None)
+                if close is not None:
+                    close()
             else:
                 self.page.fill(key, value)
 
@@ -308,6 +314,7 @@ class Applier:
             self.check_page()                    # a closed job sent to the board, a block: say which
             raise ApplyError(f"submit selector not found: {self.cfg.submit}")
         self._cookies()
+        self._still_on_the_form()
         before = self.page.url()
         self._seen_before = {p for p in [*self.cfg.confirm_patterns, *DEFAULT_CONFIRM]
                              if re.search(p, self.text(), re.I)}            # e.g. in the job's own text
@@ -325,6 +332,16 @@ class Applier:
             self.rejected = True                # every other outcome: the site did not take it
             raise self._last_error
         return False
+
+    def _still_on_the_form(self) -> None:
+        """Never press a submit button on another page: a cookie link once led from Stripe's job page to its
+        cookie settings, where the submit selector matched the newsletter's «Continue» (2026-12-05)."""
+        here = self.page.url()
+        scanned = getattr(self, "_form_url", None)
+        moved = scanned is not None and urlsplit(here)._replace(fragment="") != urlsplit(scanned)._replace(fragment="")
+        if moved or not looks_like_application(scan_form(self.page.html())):
+            raise ApplyError(f"not on the application form any more ({here[:80]}): nothing was pressed")
+        self.check_page()                         # a sign-up or sign-in page in its place stops here too
 
     def outcome(self, before: str | None = None) -> str:
         """After the click: confirmed | code | form_error | captcha | blocked | gone | unknown. Each platform's

@@ -50,8 +50,12 @@ def left_the_job(opened: str | None, now: str) -> bool:
     if not opened or not now:
         return False
     a, b = urlsplit(opened), urlsplit(now)
-    return (a.hostname == b.hostname and re.search(r"/jobs?/[\w-]+", a.path) is not None
-            and re.search(r"/jobs?/[\w-]+", b.path) is None and "confirm" not in b.path)
+    m = re.search(r"/jobs?/[\w-]+", a.path)
+    if a.hostname != b.hostname or m is None:
+        return False
+    board = a.path[:m.start()].rstrip("/")       # /grafanalabs/jobs/6278 -> /grafanalabs
+    # only the board this job hangs off: any other page (cookie settings, a newsletter) is not "closed"
+    return b.path.rstrip("/") == board
 
 
 GONE_STATUS = {400, 404, 410}
@@ -69,8 +73,11 @@ GONE_TEXT = re.compile(
     r"работодатель (?:закрыл|снял) вакансию", re.I)
 
 LOGIN_URL = re.compile(r"/(?:login|log-in|signin|sign-in|sign_in|auth(?:orize)?|account/login|sso)(?:[/?#]|$)", re.I)
-LOGIN_TEXT = re.compile(r"\b(?:sign in|log in|login)\b|войти|вход в (?:личный кабинет|аккаунт)|"
-                        r"create an account to apply|sign in to apply|log in to apply|войдите,? чтобы", re.I)
+# Sign-up pages count as sign-in walls: the worker never creates an account for the owner (seen 2026-12-05:
+# a Hacker News job led to «Sign up to access the YC Application», and the e-mail was typed into it).
+LOGIN_TEXT = re.compile(r"\b(?:sign in|log in|login|sign up|signup|register|create (?:an |your )?account)\b|"
+                        r"войти|вход в (?:личный кабинет|аккаунт)|регистрац|зарегистрир|"
+                        r"sign in to apply|log in to apply|войдите,? чтобы", re.I)
 _PASSWORD = re.compile(r'<input[^>]+type=["\']?password', re.I)
 
 COOKIE_DECLINE = re.compile(
@@ -108,9 +115,9 @@ def gone(status: int | None, text: str, error: str = "") -> str | None:
 
 
 def login_wall(url: str, html: str, text: str, has_form: bool) -> bool:
-    """A sign-in page instead of the application: a login URL, or a password field with sign-in words
-    and no application form around it."""
-    path = urlsplit(url).path + ("?" + urlsplit(url).query if urlsplit(url).query else "")
-    if LOGIN_URL.search(path):
+    """A sign-in or sign-up page instead of the application: a login URL, or a password field. No
+    application form asks for a password; one next to name and e-mail is an account being created."""
+    parts = urlsplit(url)
+    if LOGIN_URL.search(parts.path + ("?" + parts.query if parts.query else "")):
         return True
-    return bool(_PASSWORD.search(html)) and bool(LOGIN_TEXT.search(text[:5000])) and not has_form
+    return bool(_PASSWORD.search(html)) and (bool(LOGIN_TEXT.search(text[:5000])) or not has_form)
