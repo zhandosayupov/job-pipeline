@@ -1,9 +1,9 @@
 [Unit]
-Description=jobpipe: schedule applications for the worker, weekdays 10-19 Almaty time
+Description=jobpipe: schedule applications for the worker, every day 08-23 Almaty time (the owner, 2026-12-05)
 
 [Timer]
-OnCalendar=Mon..Fri *-*-* 10..18:00/20:00 Asia/Almaty
-RandomizedDelaySec=300
+OnCalendar=*-*-* 08..22:00/15:00 Asia/Almaty
+RandomizedDelaySec=120
 Persistent=false
 
 [Install]
