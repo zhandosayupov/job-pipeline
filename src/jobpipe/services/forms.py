@@ -88,6 +88,9 @@ _PROFILE: list[tuple[str, re.Pattern]] = [
                                  r"where (?:are|will) you (?:be )?(?:based|located|working from)|payroll", re.I)),
     ("projects_link", re.compile(r"open[- ]source|side projects?|(?:ai|personal) projects?|link (?:to )?(?:your )?"
                                  r"(?:projects|work|code)", re.I)),
+    # before first/last: "First and Last Name" is the full name, not the surname (Sentry, seen 2026-12-05)
+    ("full_name", re.compile(r"first (?:and|&) last name|first name (?:and|&) (?:last name|surname)|"
+                             r"имя и фамилия", re.I)),
     ("first_name", re.compile(r"first name|given name|^name \(first\)|^имя$", re.I)),
     ("last_name", re.compile(r"last name|surname|family name|^фамилия", re.I)),
     ("full_name", re.compile(r"^(?:full |legal |preferred (?:full )?)?name\b|^фио|^имя и фамилия", re.I)),

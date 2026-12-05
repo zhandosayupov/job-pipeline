@@ -84,6 +84,9 @@ def derive(label: str, kind: str, options: list[str], kb, policy, company: str =
         return _opt(options, re.compile(r"^no\b", re.I))      # SMS / WhatsApp / marketing: the private choice
     if _DEMOGRAPHIC.search(text) and options:
         return _opt(options, _DECLINE)
+    if _DEMOGRAPHIC.search(text) and kind in ("text", "textarea"):
+        # A free-text "Pronouns" field (Ashby, seen 2026-12-05): the same private choice as the options.
+        return "Prefer not to say"
     m = _WORKED_AT.search(text)
     if m and options:
         named = (m.group(1) or m.group(2) or "").strip().lower()

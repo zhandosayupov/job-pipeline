@@ -74,6 +74,11 @@ def record(conn: sqlite3.Connection, clock: Clock, app_id: str, company: str | N
         if app_id not in apps:
             apps.append(app_id)
             conn.execute("UPDATE questions SET app_ids_json = ? WHERE id = ?", (json.dumps(apps), row["id"]))
+            if row["state"] == "skipped":
+                # Skipped once, required again by a new application: asked again, or that application
+                # waits for an answer nobody is asked for (Pronouns, seen live 2026-12-05).
+                conn.execute("UPDATE questions SET state = 'open' WHERE id = ?", (row["id"],))
+                new.append(row["id"])
     return new
 
 
