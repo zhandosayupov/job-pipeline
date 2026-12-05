@@ -1,8 +1,8 @@
 [Unit]
-Description=jobpipe: schedule applications for the worker, every day 08-23 Almaty time (the owner, 2026-12-05)
+Description=jobpipe: schedule applications for the worker, round the clock: the worker works whenever the laptop is on (the owner, 2026-12-05)
 
 [Timer]
-OnCalendar=*-*-* 08..22:00/15:00 Asia/Almaty
+OnCalendar=*:00/15
 RandomizedDelaySec=120
 Persistent=false
 

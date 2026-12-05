@@ -280,7 +280,7 @@ See [ADR 0004](adr/0004-llm-router.md).
 | `run label` | every 10 min, around the clock, `Nice=19` (stops at the LLM quota) | VM |
 | `run digest` | 09:00 | VM |
 | `run tailor` | every 5 min, around the clock, `Nice=19`; `settings.tailor.per_run` drafts, `tailor.llm_plan` | VM |
-| `run apply` (schedule) + worker phases | every 15 min, every day 08–23 (ADR 0022, amended 2026-12-05) | VM + laptop |
+| `run apply` (schedule) + worker phases | every 15 min, round the clock (ADR 0022, amended 2026-12-05) | VM + laptop |
 | `run inbox` | every 15 min, 08–23 (S5) | VM |
 | `selfcheck` | hourly | VM |
 | `backup` | 03:00 | VM |
