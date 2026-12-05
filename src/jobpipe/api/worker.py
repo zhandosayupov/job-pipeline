@@ -35,7 +35,7 @@ from ..domain.errors import StaleState
 from ..services import apply as ap
 from ..services import control
 from ..services.app_data import ApplicationData
-from ..services.collect import HH_RAISE, WEB_SCAN
+from ..services.collect import HH_CHATS, HH_RAISE, WEB_SCAN
 from ..services.forms import FormField
 from ..services.queue import Queue
 
@@ -48,8 +48,8 @@ CODE_SKEW_S = 30                                          # laptop clock vs. the
 # Subjects the security-code mail arrives with (Greenhouse sends "Security code"); the body regex and
 # the timestamp decide, so a wider net here only costs an extra IMAP search.
 CODE_SUBJECTS = ["Security code", "verification code", "код подтверждения"]
-TASK_TYPES = [ap.FILL, ap.SUBMIT, WEB_SCAN, HH_RAISE]
-WORKER_TYPES = {ap.FILL, ap.SUBMIT, WEB_SCAN, HH_RAISE, "tg.draft"}
+TASK_TYPES = [ap.FILL, ap.SUBMIT, WEB_SCAN, HH_RAISE, HH_CHATS]
+WORKER_TYPES = {ap.FILL, ap.SUBMIT, WEB_SCAN, HH_RAISE, HH_CHATS, "tg.draft"}
 
 
 
@@ -252,11 +252,21 @@ class WorkerAPI:
             owner = inbox.owner_addresses(self.cfg, kb)
             for raw in messages[:200]:
                 chat = str(raw["chat_id"])
-                m = InMessage(channel="telegram", ext_id=f"{chat}:{raw['msg_id']}", ts=str(raw.get("ts") or
-                                                                                        iso(self.clock.now())),
-                              from_addr=f"@{raw['username']}" if raw.get("username") else f"tg:{raw.get('from_id')}",
-                              from_name=str(raw.get("from_name") or "")[:120], text=str(raw.get("text") or "")[:6000],
-                              thread_key=chat, direction="out" if raw.get("out") else "in")
+                if raw.get("channel") == "hh":            # an hh.kz employer chat, read by the laptop worker
+                    m = InMessage(channel="hh", ext_id=f"{chat}:{raw['msg_id']}",
+                                  ts=str(raw.get("ts") or iso(self.clock.now())),
+                                  from_addr=f"hh:{str(raw.get('company') or '')[:80]}",
+                                  from_name=str(raw.get("from_name") or raw.get("company") or "")[:120],
+                                  text=str(raw.get("text") or "")[:6000], thread_key=f"hh:{chat}",
+                                  direction="out" if raw.get("out") else "in")
+                else:
+                    m = InMessage(channel="telegram", ext_id=f"{chat}:{raw['msg_id']}", ts=str(raw.get("ts") or
+                                                                                            iso(self.clock.now())),
+                                  from_addr=(f"@{raw['username']}" if raw.get("username")
+                                             else f"tg:{raw.get('from_id')}"),
+                                  from_name=str(raw.get("from_name") or "")[:120],
+                                  text=str(raw.get("text") or "")[:6000],
+                                  thread_key=chat, direction="out" if raw.get("out") else "in")
                 if inbox.store(conn, self.clock, self.cfg, m, owner=owner, force=True):
                     stored.append(m.id)
             if stored:
@@ -294,6 +304,16 @@ class WorkerAPI:
                     str(r.get("source")), list(r.get("pages") or [])[:50])
                 q.complete(task_id)
                 return {"outcome": res.status, "new": res.new}
+            if kind == "chats":
+                r = payload["result"]
+                out = self.inbound(list(r.get("messages") or [])[:200]) if r.get("messages") else {"stored": 0}
+                from ..services.events import record_event
+
+                record_event(conn, self.clock, entity="hh", entity_id="chats", kind="read", actor="worker",
+                             data={"chats": r.get("chats"), "stored": out["stored"],
+                                   "error": (r.get("error") or "")[:200]})
+                q.complete(task_id)
+                return {"outcome": "ok", **out}
             if kind == "raise":
                 r = payload["result"]
                 control.SideEffects(conn, self.clock).mark(str(r.get("key")), "done" if r.get("raised") is not None

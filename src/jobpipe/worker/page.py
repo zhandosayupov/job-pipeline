@@ -213,6 +213,10 @@ class PlaywrightPage:
             return self._press(COOKIE_SAVE) or True
         return False
 
+    def eval_json(self, script: str):
+        """Run a read-only script in the page and return its JSON-able result (hh chat reading)."""
+        return self._page.evaluate(script)
+
     def visible_text(self) -> str:
         try:
             return self._page.inner_text("body", timeout=5000)
