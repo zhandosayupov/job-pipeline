@@ -10,7 +10,7 @@ import contextlib
 import re
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import yaml
 from pydantic import BaseModel, Field
@@ -144,6 +144,18 @@ def is_paywall(url: str) -> bool:
     return bool(PAYWALL.search(url or ""))
 
 
+def greenhouse_embed(opened: str, now: str) -> str | None:
+    """A board job that lands on the company's own careers page with `?gh_jid=<id>` (seen live
+    2026-12-05: arbeitnow -> optiver.com, the form hidden in a frame behind a cookie banner): the
+    Greenhouse form itself. The board token is the company slug of the arbeitnow URL, which
+    arbeitnow takes from the Greenhouse board (optiverus -> boards-api .../optiverus/jobs/<id> is 200)."""
+    jid = parse_qs(urlsplit(now).query).get("gh_jid", [""])[0]
+    m = re.search(r"arbeitnow\.[a-z.]+/jobs/companies/([\w-]+)/", opened or "")
+    if not jid.isdigit() or m is None:
+        return None
+    return f"https://job-boards.greenhouse.io/embed/job_app?for={m.group(1)}&token={jid}"
+
+
 def apply_link(html: str, base_url: str, text_pattern: str) -> str | None:
     """The page's "Apply" link (absolute http(s) URL), preferring one that leaves the page's site."""
     p = _Links()
@@ -228,6 +240,11 @@ class Applier:
             self.page.wait(self.cfg.settle_s)
             if is_paywall(self.page.url()):          # redirected to a payment page: stop, pay nothing
                 raise ApplyError(f"the site wants payment to apply ({self.page.url()[:80]}): not applying")
+            embed = greenhouse_embed(getattr(self, "_opened_url", ""), self.page.url())
+            if embed and not looks_like_application(scan_form(self.page.html())):
+                self.page.goto(embed)
+                self.page.wait(self.cfg.settle_s)
+                return
 
     def captcha(self) -> bool:
         visible = getattr(self.page, "challenge_visible", None)

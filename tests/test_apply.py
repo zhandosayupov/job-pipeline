@@ -1421,3 +1421,16 @@ def test_changed_form_with_new_question_goes_to_the_question_queue_not_a_card(en
     assert run_next(env, page)["outcome"] == "changed" and state(conn) == "awaiting_approval"
     assert not any("Форма изменилась" in m for m in notifier.messages[sent:])
     assert conn.execute("SELECT COUNT(*) FROM questions WHERE label LIKE '%first pet%'").fetchone()[0] == 1
+
+
+def test_arbeitnow_job_on_a_company_page_goes_to_the_greenhouse_form():
+    # Seen live 2026-12-05: arbeitnow -> optiver.com/...?gh_jid=8693151002, the form in a frame behind
+    # a cookie banner. The board token is arbeitnow's company slug.
+    from jobpipe.worker.appliers import greenhouse_embed
+
+    opened = "https://www.arbeitnow.co.uk/jobs/companies/optiverus/software-engineer-build-platform-london-76366"
+    now = "https://www.optiver.com/join-us/jobs/technology/london/x/?gh_jid=8693151002&utm_source=arbeitnow.co.uk"
+    assert greenhouse_embed(opened, now) == ("https://job-boards.greenhouse.io/embed/job_app?for=optiverus"
+                                             "&token=8693151002")
+    assert greenhouse_embed(opened, "https://www.optiver.com/join-us/jobs/x/") is None
+    assert greenhouse_embed("https://example.com/job/1", now) is None
