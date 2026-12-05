@@ -142,10 +142,11 @@ def todo_rows(conn: sqlite3.Connection, cfg: AppConfig, protected: bool = False)
     auto = cfg.policy.auto_approve_min_score
     rows = conn.execute(
         "SELECT j.rowid, j.* FROM jobs j WHERE j.state = 'shortlisted' AND "
-        + ("j.protected = 1 AND ? IS NOT NULL " if protected else f"j.protected = 0 AND {_score_sql()} >= ? ") +
+        + (f"j.protected = 1 AND {_score_sql()} >= ? " if protected else f"j.protected = 0 AND {_score_sql()} >= ? ") +
         "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id AND a.state != 'withdrawn') "
         f"ORDER BY COALESCE(json_extract(j.data_json, '$.later_at'), '') ASC, {_score_sql()} DESC, "
-        "j.rowid", (cfg.settings.label.todo_min_score,)).fetchall()
+        "j.rowid", (cfg.settings.label.protected_min_score if protected
+                    else cfg.settings.label.todo_min_score,)).fetchall()
     out = []
     for r in rows:
         score = (json.loads(r["data_json"] or "{}").get("label") or {}).get("score") or 0
