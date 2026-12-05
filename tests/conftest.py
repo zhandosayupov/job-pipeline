@@ -60,3 +60,11 @@ def app_cfg(tmp_path, queue_cfg) -> AppConfig:
     )
     settings = Settings(queue=queue_cfg, runner=RunnerCfg(max_seconds=20, hard_timeout_s=30))
     return AppConfig(paths=paths, settings=settings, llm=LLMConfig(), secrets=Secrets({}))
+
+
+@pytest.fixture(autouse=True)
+def _owner_at_the_laptop(monkeypatch):
+    """The real idle time of the machine running the tests must not decide captcha paths."""
+    from jobpipe.worker import system
+
+    monkeypatch.setattr(system, "idle_seconds", lambda: 0.0)

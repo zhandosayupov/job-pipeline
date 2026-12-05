@@ -1503,3 +1503,16 @@ def test_failed_applications_go_back_once_a_day_from_six(env, app_cfg, clock):
     assert q.lease("w").payload["app_id"] == "app:gh:acme:1"
     transition(conn, clock, "application", "app:gh:acme:1", "apply_failed", expected="filling")
     assert ap.requeue_failed(conn, clock, app_cfg) == 0             # once a day
+
+
+def test_captcha_with_nobody_at_the_laptop_does_not_hold_the_tab(env, app_cfg, clock, monkeypatch):
+    # 2026-12-06 at night: every tab waited for an owner who was asleep. Away: no owner wait, the
+    # application is deferred at once and the tab takes the next task.
+    from jobpipe.worker import system
+
+    monkeypatch.setattr(system, "idle_seconds", lambda: 3600.0)
+    conn, q, _api, notifier, _ = env
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    page = FakePage(FORM, captcha=True)
+    run_next(env, page)
+    assert state(conn) == "ready" and not any(a[0] == "show" for a in page.actions)
