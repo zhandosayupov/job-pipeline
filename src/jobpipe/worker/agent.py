@@ -32,6 +32,9 @@ _STATE = re.compile(r'<template[^>]*id="HH-Lux-InitialState"[^>]*>.*?</template>
 _CAPTCHA = re.compile(r"captcha|Подтвердите, что вы не робот|не робот", re.I)
 
 
+OWNER_AWAY_S = 300            # no keyboard or mouse this long: nobody can solve a captcha now
+
+
 @dataclass
 class WorkerCfg:
     core_url: str                       # http://<vm tailscale ip>:8080
@@ -401,10 +404,10 @@ class Worker:
         if solver is not None:
             self.core.heartbeat({"captcha": task["url"], "state": "captcha: trying the local solver"})
             # The clock, not the sleeps: one solve() call takes minutes, and counting only the 5 s sleeps
-            # held a worker tab on one captcha for hours (2026-12-06). At most 3 attempts as well.
+            # held a worker tab on one captcha for hours (2026-12-06). At most 2 attempts as well.
             deadline = time.monotonic() + self.cfg.captcha_wait_s
             waited, attempts = 0.0, 0
-            while waited < self.cfg.captcha_wait_s and time.monotonic() < deadline and attempts < 3:
+            while waited < self.cfg.captcha_wait_s and time.monotonic() < deadline and attempts < 2:
                 if not applier.captcha():
                     return True
                 attempts += 1
@@ -417,6 +420,10 @@ class Worker:
                 waited += 5
             if not applier.captcha():
                 return True
+        if system.idle_seconds() > OWNER_AWAY_S:
+            # Nobody at the laptop (at night): waiting for the owner only holds the tab. The application
+            # fails now and goes back to the queue at 06:00 (requeue_failed); the tab takes the next one.
+            return False
         self.core.heartbeat({"captcha": task["url"], "state": "waiting for the owner to solve a captcha"})
         show, hide = getattr(applier.page, "show", None), getattr(applier.page, "hide", None)
         if show:
