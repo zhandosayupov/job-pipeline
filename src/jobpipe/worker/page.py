@@ -595,8 +595,12 @@ class BrowserHosts:
             if not url:
                 raise RuntimeError("the browser gave no DevTools port")
             ready.put(url)
-            while not stop.wait(1.0):
-                pass
+            # Keep this Playwright connection served: sync Playwright handles the browser's messages only
+            # while it is called, and a new tab opened by a task waited for it forever (every task after
+            # the host went idle timed out in goto, 2026-12-05). wait_for_timeout runs its event loop.
+            keeper = ctx.pages[0] if ctx.pages else ctx.new_page()
+            while not stop.is_set():
+                keeper.wait_for_timeout(500)
             with contextlib.suppress(Exception):
                 ctx.close()
         except BaseException as e:   # the caller is waiting on `ready`: never leave it hanging
