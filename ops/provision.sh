@@ -87,6 +87,21 @@ chmod -R u+rwX,go+rX,go-w "$NEW_DIR"     # mktemp makes 0700: open read access, 
 # Stopping the queue unit waits for a running queue pass to end (SIGTERM, then the kill timeout).
 log "stopping jobpipe units for the swap"
 systemctl stop 'jobpipe-*.timer' 2>/dev/null || true      # every jobpipe timer, whatever this version ships
+# A running stage (collect, label, a submit in the queue) is let finish: stopping it mid-run killed a
+# collect with SIGTERM three times in one evening (2026-12-04). No timer starts a new one meanwhile.
+DEPLOY_WAIT_S=${JOBPIPE_DEPLOY_WAIT_S:-1500}
+deadline=$((SECONDS + DEPLOY_WAIT_S))
+while :; do
+  busy=$(systemctl list-units 'jobpipe-*.service' --state=activating,active,deactivating --no-legend --plain \
+         2>/dev/null | awk '{print $1}' | grep -v '^jobpipe-bot\.service$' || true)
+  [[ -z $busy ]] && break
+  if (( SECONDS >= deadline )); then
+    log "still running after ${DEPLOY_WAIT_S}s, stopping: $(echo $busy)"
+    break
+  fi
+  log "waiting for running stages to finish: $(echo $busy)"
+  sleep 10
+done
 systemctl stop 'jobpipe-*.service' 2>/dev/null || true
 
 if [[ -e $APP_DIR ]]; then
