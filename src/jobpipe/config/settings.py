@@ -80,7 +80,7 @@ class HttpCfg(_Model):
 
 
 class LabelCfg(_Model):
-    batch_size: int = 20                 # jobs per LLM request (each request stays far below 100k tokens)
+    batch_size: int = 10                 # jobs per LLM request: 20 cut the JSON answer at ~3000 tokens (2026-12)
     max_jobs_per_run: int = 200
     daily_max_jobs: int = 600            # budget guard: labeling stops for the day after this many
     shortlist_threshold: int = 60        # score at or above, and action != skip -> shortlisted
@@ -161,7 +161,7 @@ class Settings(_Model):
 # --- policy.yaml ---------------------------------------------------------------------
 
 Level = Literal["L0", "L1", "L2"]
-AnswerMode = Literal["ask", "preapproved", "posting_range", "work_authorization"]
+AnswerMode = Literal["ask", "preapproved", "posting_range", "work_authorization", "salary_rule"]
 
 
 class PolicyCfg(_Model):
@@ -200,6 +200,11 @@ class PolicyCfg(_Model):
     absent_experience: str = "ask"
     # «🤖 LLM» on a question: after this many failed LLM answers the button is not offered again.
     question_llm_max_fails: int = 2
+    # sensitive_answers.compensation: salary_rule (owner, 2026-12-05): at least this much a year; the
+    # posting's upper bound when it is higher. In salary_market_countries only the posting's upper bound
+    # is used, and a posting without a range is asked (no market figure is made up).
+    salary_floor_usd_year: int = 200_000
+    salary_market_countries: list[str] = Field(default_factory=lambda: ["KZ"])
     # Shortlisted jobs scoring at least this (label score 0-100) on an auto-apply platform, at a
     # company that is not protected, go to work and get their CV approved without the owner's tap.
     # The submit itself still goes through decide_apply() (dry run, caps, truth gate). None = off.

@@ -1173,3 +1173,14 @@ def test_hh_response_counts_only_when_the_reloaded_vacancy_shows_it():
             page.sent = False
     page.click = click_without_sending
     assert a.submit() is False
+
+
+def test_salary_rule_floor_abroad_and_posting_top_in_kz():
+    from jobpipe.services.forms import salary_answer
+
+    pol = PolicyCfg()
+    assert salary_answer(pol, "US", None) == "200,000 USD per year"
+    assert salary_answer(pol, "US", "$120,000 - $250,000") == "250,000 USD per year"
+    assert salary_answer(pol, "NL", "$90,000") == "200,000 USD per year"          # never under the floor
+    assert salary_answer(pol, "KZ", "до 1 500 000 ₸") == "до 1 500 000 ₸"          # the posting's own top
+    assert salary_answer(pol, "KZ", None) is None                                # no range: the owner

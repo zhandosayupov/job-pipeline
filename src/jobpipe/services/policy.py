@@ -60,6 +60,9 @@ def _sensitive_blockers(policy: PolicyCfg, f: ApplyFacts) -> list[str]:
             out.append(f"{topic}: job country unknown")
         elif mode == "posting_range" and not f.posting_salary_known:
             out.append(f"{topic}: no salary range in the posting")
+        elif (mode == "salary_rule" and not f.posting_salary_known
+              and (f.job_country or "").upper() in {c.upper() for c in policy.salary_market_countries}):
+            out.append(f"{topic}: no salary range in the posting (market country)")
         elif mode == "preapproved" and topic not in f.topics_preapproved:
             out.append(f"{topic}: no pre-approved answer in kb/answers.yaml")
     return out
