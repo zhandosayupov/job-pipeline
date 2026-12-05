@@ -299,7 +299,8 @@ def cmd_worker(cfg: AppConfig, args) -> int:
     # "any browser opens as many windows as you like on one profile").
     hosts = BrowserHosts(wcfg.profiles_dir, mode=wcfg.mode)
     workers = [Worker(wcfg, appliers, Core(wcfg),
-                      lambda platform: CdpPage(hosts, platform + args.profile_suffix))
+                      lambda platform: CdpPage(hosts, platform + args.profile_suffix),
+                      on_view=lambda on: setattr(hosts, "visible", on))
                for _ in range(max(1, args.parallel))]
     if len(workers) == 1:
         workers[0].run_forever()

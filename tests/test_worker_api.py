@@ -94,7 +94,7 @@ def test_full_http_round(app_cfg, clock, tmp_path):
             return hb, task, res, art_body, out, empty
 
     hb, task, res, art_body, out, empty = run(go())
-    assert hb == {"paused": False}
+    assert hb == {"paused": False, "view": False}
     assert task["type"] == "apply.fill" and task["platform"] == "greenhouse"
     assert {a["key"]: a["value"] for a in res["answers"]}["#e"] == "alex@example.com"
     assert art_body == "TEX"
@@ -154,3 +154,12 @@ def test_schedule_dead_letters_superseded_fill_tasks(app_cfg, clock, tmp_path):
     ap.schedule(conn, clock, app_cfg, Queue(conn, clock, app_cfg.settings.queue), notifier)
     rows = conn.execute("SELECT id, status FROM tasks WHERE type = 'apply.fill' ORDER BY id").fetchall()
     assert {r["id"]: r["status"] for r in rows} == {first: "dead", first + 1: "pending"}
+
+
+def test_view_flag_reaches_the_worker_in_the_heartbeat(app_cfg, clock, tmp_path):
+    from jobpipe.api.worker import VIEW_FLAG
+
+    conn, api, _notifier = setup(app_cfg, clock, tmp_path)
+    assert api.heartbeat("w", {})["view"] is False
+    control.set_flag(conn, clock, VIEW_FLAG, "1")
+    assert api.heartbeat("w", {})["view"] is True

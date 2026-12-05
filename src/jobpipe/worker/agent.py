@@ -123,7 +123,8 @@ class Worker:
     def __init__(self, cfg: WorkerCfg, appliers: dict[str, ApplierCfg], core: Core,
                  page_factory: Callable[[str], Page], sleep: Callable[[float], None] = time.sleep,
                  rng: random.Random | None = None,
-                 solver_factory: Callable[[Page], object] | None = None):
+                 solver_factory: Callable[[Page], object] | None = None,
+                 on_view: Callable[[bool], None] | None = None):
         self.cfg = cfg
         self.appliers = appliers
         self.core = core
@@ -131,6 +132,7 @@ class Worker:
         self.sleep = sleep
         self.rng = rng or random.Random()
         self.solver_factory = solver_factory
+        self.on_view = on_view          # /view, /hide in Telegram: the browser windows on or off the screen
 
     # --- one task ------------------------------------------------------------------------
 
@@ -455,6 +457,8 @@ class Worker:
             try:
                 ok, why = self.ready_to_work()
                 hb = self.core.heartbeat({"ready": ok, "why": why})
+                if self.on_view is not None and "view" in hb:
+                    self.on_view(bool(hb["view"]))
                 if hb.get("paused") or not ok:
                     self.sleep(60)
                     continue

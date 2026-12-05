@@ -1,7 +1,8 @@
 import asyncio
+from contextlib import closing
 from types import SimpleNamespace
 
-from jobpipe.adapters.storage.db import open_db
+from jobpipe.adapters.storage.db import connect, open_db
 from jobpipe.bot.app import BotService, OwnerOnly
 from jobpipe.services import control
 from jobpipe.services.queue import Queue
@@ -39,3 +40,17 @@ def test_service_pause_resume_status_health(app_cfg, clock):
     assert not control.is_paused(conn)
     Queue(conn, clock, app_cfg.settings.queue).enqueue("selftest.ok")
     assert "pending 1" in svc.status_text()
+
+
+def test_view_and_hide_set_the_worker_flag(app_cfg, clock):
+    from jobpipe.api.worker import VIEW_FLAG
+    from jobpipe.services import control
+
+    open_db(app_cfg.paths.db_path, clock).close()
+    svc = BotService(app_cfg, clock)
+    assert "/hide" in svc.view(True)
+    with closing(connect(app_cfg.paths.db_path)) as conn:
+        assert control.get_flag(conn, VIEW_FLAG) == "1"
+    svc.view(False)
+    with closing(connect(app_cfg.paths.db_path)) as conn:
+        assert control.get_flag(conn, VIEW_FLAG) == "0"
