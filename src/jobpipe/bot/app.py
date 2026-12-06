@@ -327,6 +327,10 @@ class BotService:
                 options = json.loads(row["options_json"] or "[]") if row else []
                 note = (questions.answer(conn, self.clock, self.cfg, qid, options[idx])
                         if idx is not None and 0 <= idx < len(options) else "Вариант не найден.")
+            elif action == "m" and idx is not None:
+                questions.toggle(conn, self.clock, qid, idx)
+            elif action == "md":
+                note = questions.answer_selection(conn, self.clock, self.cfg, qid)
             elif action == "t":
                 return questions.ask_text(conn, self.clock, qid), []
             elif action == "n":
