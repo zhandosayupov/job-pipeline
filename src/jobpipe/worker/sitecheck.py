@@ -33,6 +33,10 @@ BLOCKED_TEXT = re.compile(
     r"too many (?:requests|applications|attempts)|rate limit|access (?:is )?denied|"
     r"(?:flagged|marked) as spam|suspicious activity|you have been blocked|request (?:was )?blocked|"
     r"слишком много (?:запросов|откликов|попыток)|доступ (?:запрещ|ограничен)|превышен лимит", re.I)
+# A company refusing a candidate over its own limit (Ramp: "You have reached your application limit",
+# 2 in 60 days; OpenAI: "may not apply more than 5 times in any 180 day span"; seen 2026-12-06).
+LIMIT_TEXT = re.compile(r"reached (?:your|the) application limit|may not apply more than \d+ times|"
+                        r"limit applications to|application limit (?:has been )?reached", re.I)
 CAPTCHA_TEXT = re.compile(r"complete the (?:verification|captcha|security) challenge|"
                           r"verify (?:that )?you are (?:a )?human|подтвердите, что вы не робот", re.I)
 

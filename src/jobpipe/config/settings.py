@@ -179,7 +179,10 @@ class PolicyCfg(_Model):
                                                                  "ashby": 10, "generic": 10})
     # Companies that limit applications per candidate: at most `max` in `days` (OpenAI refuses a 6th
     # within 180 days, seen 2026-12-06). Key: the company name, lower case. The best-scored jobs go first.
-    company_caps: dict[str, dict[str, int]] = Field(default_factory=lambda: {"openai": {"max": 5, "days": 180}})
+    company_caps: dict[str, dict[str, int]] = Field(default_factory=lambda: {
+        "openai": {"max": 5, "days": 180},
+        "ramp": {"max": 2, "days": 60},       # "2 over a span of 60 days" for engineering roles (2026-12-06)
+    })
     # Messages touching these never go out without Approve, whatever the configured level.
     sensitive_topics: list[str] = Field(default_factory=lambda: [
         "compensation", "start_date", "notice_period", "visa", "citizenship", "reason_for_leaving",

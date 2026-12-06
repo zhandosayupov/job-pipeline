@@ -20,6 +20,7 @@ from .page import Page
 from .scan import scan_form
 from .sitecheck import (
     CAPTCHA_TEXT,
+    LIMIT_TEXT,
     ApplyError,
     BlockedError,
     GoneError,
@@ -380,6 +381,10 @@ class Applier:
         if CAPTCHA_TEXT.search(text) or (visible is not None and visible()):
             self._last_error = ApplyError("captcha or bot check after the click: nothing went out")
             return "captcha"
+        m = LIMIT_TEXT.search(text)
+        if m:                         # the company's own per-candidate limit: refused, nothing went out
+            self._last_error = ApplyError(f"company application limit: «{m.group(0)}»")
+            return "form_error"
         errors = self.form_errors()
         if errors:
             self._last_error = ApplyError("the form was refused: " + "; ".join(errors[:4]))
