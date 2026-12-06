@@ -185,7 +185,10 @@ class Queue:
                 "WHERE id = (SELECT id FROM tasks WHERE status = 'pending' AND next_run_at <= ?"
                 # Finishing beats starting: a filled form waiting to be sent goes before a new fill. A search
                 # scan (a minute, and the source of new jobs) goes next: behind 150 fills it starved for hours.
-                f"{type_clause} ORDER BY (type LIKE '%.submit') DESC, (type LIKE 'scan.%') DESC, next_run_at, id "
+                # The hh resume raise and chat read too (short, timed): behind 370 fills the 4-hourly raise
+                # waited for hours (2026-12-06).
+                f"{type_clause} ORDER BY (type LIKE '%.submit') DESC, (type LIKE 'scan.%' OR type LIKE 'hh.%') DESC, "
+                "next_run_at, id "
                 "LIMIT 1) RETURNING *",
                 (owner, until, iso(now), iso(now), *params),
             ).fetchone()

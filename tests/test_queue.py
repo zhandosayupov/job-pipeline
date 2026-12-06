@@ -171,3 +171,11 @@ def test_lease_single_exempts_platforms_without_a_mailed_code(q):
     assert lease() is None
     q.complete(g1)
     assert lease().id == g2
+
+
+def test_hh_raise_is_not_stuck_behind_fills(q, clock):
+    for i in range(5):
+        q.enqueue("apply.fill", {"n": i})
+    clock.advance(60)
+    r, _ = q.enqueue("hh.raise")
+    assert q.lease("w").id == r
