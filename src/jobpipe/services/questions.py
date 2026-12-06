@@ -152,13 +152,50 @@ def next_card(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, note: str 
     text = (f"{head}❓ Вопрос 1 из {len(ids)} — отвечаешь один раз, дальше подставлю сам\n\n{q['label']}\n\n"
             f"Ждут ответа заявок: {waiting}")
     buttons: Buttons = []
-    if options and len(options) <= MAX_BUTTONS:
+    if options and q["kind"] == "checkboxes" and len(options) <= MAX_MULTI:
+        # Several answers (the owner, 2026-12-07): each tap toggles one, «Готово» saves them all.
+        chosen = set(selection(conn, q["id"]))
+        cells = [(("✅ " if i in chosen else "⬜ ") + o[:28], f"q:m:{q['id']}:{i}") for i, o in enumerate(options)]
+        buttons += [cells[i:i + 2] for i in range(0, len(cells), 2)]
+        buttons.append([(f"💾 Готово ({len(chosen)})", f"q:md:{q['id']}")])
+        text += "\n\nМожно выбрать несколько: отметь и нажми «Готово»."
+    elif options and len(options) <= MAX_BUTTONS:
         buttons += [[(o[:60], f"q:a:{q['id']}:{i}")] for i, o in enumerate(options)]
     if q["kind"] in ("text", "textarea") and (q["llm_fails"] or 0) < cfg.policy.question_llm_max_fails:
         buttons.append([("🤖 Пусть ответит LLM (из базы знаний)", f"q:l:{q['id']}")])
     buttons.append([("✍️ Текстом", f"q:t:{q['id']}"), ("➡️ Позже", f"q:n:{q['id']}"),
                     ("🚫 Не отвечать", f"q:x:{q['id']}")])
     return text, buttons
+
+
+MAX_MULTI = 40                 # checkbox lists up to this long are ticked with buttons
+
+
+def selection(conn: sqlite3.Connection, qid: int) -> list[int]:
+    from . import control
+
+    raw = control.get_flag(conn, f"question.sel.{qid}") or ""
+    return [int(x) for x in raw.split(",") if x.strip().isdigit()]
+
+
+def toggle(conn: sqlite3.Connection, clock: Clock, qid: int, idx: int) -> None:
+    from . import control
+
+    sel = selection(conn, qid)
+    sel = [x for x in sel if x != idx] if idx in sel else [*sel, idx]
+    control.set_flag(conn, clock, f"question.sel.{qid}", ",".join(map(str, sorted(sel))), actor="owner")
+
+
+def answer_selection(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int) -> str:
+    from . import control
+
+    row = conn.execute("SELECT options_json FROM questions WHERE id = ?", (qid,)).fetchone()
+    options = json.loads(row["options_json"] or "[]") if row else []
+    picked = [options[i] for i in selection(conn, qid) if 0 <= i < len(options)]
+    if not picked:
+        return "Ничего не отмечено."
+    control.set_flag(conn, clock, f"question.sel.{qid}", "", actor="owner")
+    return answer(conn, clock, cfg, qid, "; ".join(picked))
 
 
 def later(conn: sqlite3.Connection, clock: Clock, qid: int) -> None:

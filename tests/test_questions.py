@@ -361,3 +361,25 @@ def test_typed_answer_must_fit_the_options(app_cfg, clock):
     [qid] = questions.record(conn, clock, "app:a", "Canonical", [f])
     assert "нет" in questions.answer(conn, clock, app_cfg, qid, "Good")
     assert conn.execute("SELECT state FROM questions WHERE id = ?", (qid,)).fetchone()[0] == "open"
+
+
+def test_multi_choice_question_is_ticked_in_the_bot(app_cfg, clock):
+    from jobpipe.adapters.storage.db import open_db
+    from jobpipe.services import questions
+
+    conn = open_db(app_cfg.paths.db_path, clock)
+    import shutil
+
+    from .conftest import REPO
+
+    shutil.copytree(REPO / "config.example" / "kb", app_cfg.paths.home / "kb", dirs_exist_ok=True)
+    f = {"key": '[name="question_1[]"]', "label": "Which countries could you work in?", "kind": "checkboxes",
+         "required": True, "options": ["Germany", "Poland", "Spain"]}
+    [qid] = questions.record(conn, clock, "app:a", "Stripe", [f])
+    text, buttons = questions.next_card(conn, clock, app_cfg)
+    assert "несколько" in text and buttons[0][0][1] == f"q:m:{qid}:0"
+    questions.toggle(conn, clock, qid, 0)
+    questions.toggle(conn, clock, qid, 2)
+    assert "✅ Germany" in questions.next_card(conn, clock, app_cfg)[1][0][0][0]
+    assert questions.answer_selection(conn, clock, app_cfg, qid).startswith("✅")
+    assert conn.execute("SELECT answer FROM questions WHERE id = ?", (qid,)).fetchone()[0] == "Germany; Spain"
