@@ -34,7 +34,7 @@ NOT_ASKED_TOPICS = {"compensation"}
 WORK_ITEM = re.compile(r"exercise|take[- ]?home|(?:coding|technical|home) (?:assignment|challenge|test)|"
                        r"(?:complete|submit)\w* (?:the|this|an?|your) assignment|test task|code sample|"
                        r"тестов\w* задани", re.I)
-MAX_BUTTONS = 8
+MAX_BUTTONS = 12            # a choice list up to this long is answered by its buttons (9-item lists looped)
 
 
 def pattern_for(label: str, company: str | None = None) -> str:
@@ -205,6 +205,17 @@ def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, val
     value = value.strip()
     if not value:
         return "Пустой ответ не сохраняю."
+    options = json.loads(q["options_json"] or "[]")
+    if options and q["kind"] in ("select", "radio", "combobox", "buttons", "checkboxes"):
+        # A typed answer that fits none of the form's options would be asked again and again ("Good" for
+        # a list of "Top 20% at school"..., 2026-12-07): it is matched to an option or refused here.
+        from .forms import _pick_option
+
+        parts = [x.strip() for x in value.split(";") if x.strip()] if q["kind"] == "checkboxes" else [value]
+        picked = [_pick_option(options, x) for x in parts]
+        if any(x is None for x in picked):
+            return "Такого варианта в форме нет. Выбери из: " + "; ".join(options)[:900]
+        value = "; ".join(picked)
     _save_answer(cfg, q["pattern"], q["label"], value)
     conn.execute("UPDATE questions SET state = 'answered', answer = ?, answered_at = ? WHERE id = ?",
                  (value, iso(clock.now()), qid))
