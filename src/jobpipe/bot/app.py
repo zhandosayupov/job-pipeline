@@ -455,7 +455,7 @@ class BotService:
                 "LEFT JOIN messages m ON m.id = (SELECT id FROM messages WHERE conversation_id = c.id "
                 "ORDER BY ts DESC LIMIT 1) "
                 "WHERE c.state IN ('draft_ready', 'approved', 'waiting', 'triaged', 'new') "
-                "ORDER BY c.updated_at DESC LIMIT ?", (limit,)).fetchall()
+                "ORDER BY c.state IN ('draft_ready', 'triaged', 'new') DESC, c.updated_at DESC LIMIT ?", (limit,)).fetchall()
             clean, total = clean_approvals(conn)
         if not rows:
             return "📭 Переписок, которые ждут чего-то, нет."
@@ -506,7 +506,7 @@ class BotService:
                        + ", ".join(f"{k} ×{v}" if v > 1 else k for k, v in c.most_common()))
         if wait:
             out.append(f"\n⏳ Ждём ответа от них: {len(wait)}")
-            out += wait[:15]
+            out += wait[:8]
         if total:
             out.append(f"\nЧерновики, отправленные без правок: {clean}/{total} "
                        f"(автоответы — после {self.cfg.policy.l2_min_clean_approvals})")
