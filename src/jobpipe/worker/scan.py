@@ -94,7 +94,13 @@ class _Scanner(HTMLParser):
             elif re.search(r"\bapplication-question\b", cls):
                 self._n += 1
                 cid = f"lever-q{self._n}"
-            elif re.search(r"\bapplication-label\b", cls) and self._cid:
+            elif tag == "fieldset":
+                # Greenhouse multi-select: <fieldset id="question_123[]"><legend>The question *</legend>
+                # and checkboxes named question_123[]. Without this the question was asked as its field
+                # name, "question_70013190[]" (2026-12-07).
+                self._n += 1
+                cid = f"fieldset:{a.get('id') or self._n}"
+            elif (tag == "legend" and self._cid) or (re.search(r"\bapplication-label\b", cls) and self._cid):
                 capture = self._cid
                 self.container_label.setdefault(capture, [])
             self._stack.append({"tag": tag, "cid": cid, "capture": capture})

@@ -349,3 +349,15 @@ def test_answer_that_fits_no_option_is_asked_again_and_device_assignment_is_not_
                                           "for a device fleet (inventory, assignment, refresh, disposal)?")
     assert questions.WORK_ITEM.search("Exercise Submission (Shared URL)")
     assert questions.WORK_ITEM.search("Please complete the take-home assignment")
+
+
+def test_typed_answer_must_fit_the_options(app_cfg, clock):
+    from jobpipe.adapters.storage.db import open_db
+    from jobpipe.services import questions
+
+    conn = open_db(app_cfg.paths.db_path, clock)
+    f = {"key": "#m", "label": "How did you perform in mathematics at high school?", "kind": "combobox",
+         "required": True, "options": ["Cannot recall", "Top 50% at school", "Top 20% at school"]}
+    [qid] = questions.record(conn, clock, "app:a", "Canonical", [f])
+    assert "нет" in questions.answer(conn, clock, app_cfg, qid, "Good")
+    assert conn.execute("SELECT state FROM questions WHERE id = ?", (qid,)).fetchone()[0] == "open"
