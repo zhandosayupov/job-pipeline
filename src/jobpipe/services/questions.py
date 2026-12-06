@@ -34,6 +34,11 @@ NOT_ASKED_TOPICS = {"compensation"}
 WORK_ITEM = re.compile(r"exercise|take[- ]?home|(?:coding|technical|home) (?:assignment|challenge|test)|"
                        r"(?:complete|submit)\w* (?:the|this|an?|your) assignment|test task|code sample|"
                        r"тестов\w* задани", re.I)
+# The LLM saying it does not know: never saved as the owner's answer.
+NO_FACT = re.compile(r"provided facts|the facts (?:do not|don't)|"
+                     r"(?:cannot|can't|unable to) (?:provide|answer|determine)|"
+                     r"\b(?:is|are) not (?:mentioned|specified|stated|provided)\b|"
+                     r"no information (?:about|on|regarding)|not (?:mentioned|specified|stated) in the", re.I)
 MAX_BUTTONS = 12            # a choice list up to this long is answered by its buttons (9-item lists looped)
 
 
@@ -74,6 +79,11 @@ def record(conn: sqlite3.Connection, clock: Clock, app_id: str, company: str | N
             new.append(cur.lastrowid)
             continue
         apps = json.loads(row["app_ids_json"] or "[]")
+        if row["state"] == "skipped":
+            # Skipped, yet a form still needs it to be sent: back to the owner, or the application waits
+            # for an answer nobody is asked for (Stripe's US-city question, 2026-12-07).
+            conn.execute("UPDATE questions SET state = 'open' WHERE id = ?", (row["id"],))
+            new.append(row["id"])
         if row["state"] == "answered":
             # Answered, yet the form still has it unanswered: the saved answer fits none of this form's
             # options ("Parsed from web" vs a list of sources, 2026-12-06). Asked again with these options:
@@ -85,11 +95,6 @@ def record(conn: sqlite3.Connection, clock: Clock, app_id: str, company: str | N
         if app_id not in apps:
             apps.append(app_id)
             conn.execute("UPDATE questions SET app_ids_json = ? WHERE id = ?", (json.dumps(apps), row["id"]))
-            if row["state"] == "skipped":
-                # Skipped once, required again by a new application: asked again, or that application
-                # waits for an answer nobody is asked for (Pronouns, seen live 2026-12-05).
-                conn.execute("UPDATE questions SET state = 'open' WHERE id = ?", (row["id"],))
-                new.append(row["id"])
     return new
 
 
@@ -242,6 +247,12 @@ def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, val
     value = value.strip()
     if not value:
         return "Пустой ответ не сохраняю."
+    if not by_owner and NO_FACT.search(value):
+        # The LLM saying it does not know ("The provided facts do not mention the company name...") is not
+        # an answer: it was saved and typed into forms (2026-12-07). The question goes to the owner.
+        conn.execute("UPDATE questions SET llm_fails = llm_fails + 1, auto_tried_at = ? WHERE id = ?",
+                     (iso(clock.now()), qid))
+        return "LLM не знает ответа: вопрос остаётся тебе."
     options = json.loads(q["options_json"] or "[]")
     if options and q["kind"] in ("select", "radio", "combobox", "buttons", "checkboxes"):
         # A typed answer that fits none of the form's options would be asked again and again ("Good" for

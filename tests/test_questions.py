@@ -383,3 +383,32 @@ def test_multi_choice_question_is_ticked_in_the_bot(app_cfg, clock):
     assert "✅ Germany" in questions.next_card(conn, clock, app_cfg)[1][0][0][0]
     assert questions.answer_selection(conn, clock, app_cfg, qid).startswith("✅")
     assert conn.execute("SELECT answer FROM questions WHERE id = ?", (qid,)).fetchone()[0] == "Germany; Spain"
+
+
+def test_llm_saying_it_does_not_know_is_not_saved_and_rules_answer_stripe(app_cfg, clock):
+    import shutil
+
+    from jobpipe.adapters.storage.db import open_db
+    from jobpipe.config.settings import PolicyCfg
+    from jobpipe.services import kb as kbmod
+    from jobpipe.services import questions
+    from jobpipe.services.derive import derive
+
+    from .conftest import REPO
+
+    shutil.copytree(REPO / "config.example" / "kb", app_cfg.paths.home / "kb", dirs_exist_ok=True)
+    kb = kbmod.load(app_cfg.paths.home / "kb")
+    conn = open_db(app_cfg.paths.db_path, clock)
+    f = {"key": "#t", "label": "Tell us about your bonus history", "kind": "text", "required": True, "options": []}
+    [qid] = questions.record(conn, clock, "app:a", "Stripe", [f])
+    out = questions.answer(conn, clock, app_cfg, qid, "The provided facts do not mention a bonus.", by_owner=False)
+    assert "не знает" in out
+    assert conn.execute("SELECT state FROM questions WHERE id = ?", (qid,)).fetchone()[0] == "open"
+    p = PolicyCfg()
+    assert derive("If located in the US, in what city and state do you reside?", "text", [], kb, p).startswith(
+        "Not applicable")
+    jobs = [r for r in kb.roles if r.kind == "job"]
+    if jobs:
+        assert derive("Who is your current or previous employer?", "text", [], kb, p) in {r.employer for r in jobs}
+    assert derive("Do you opt-in to receive WhatsApp messages from Stripe Recruiting?", "radio", ["Yes", "No"],
+                  kb, p) == "No"

@@ -31,8 +31,13 @@ _SANCTIONS = re.compile(r"cuba|iran|north korea|syria|crimea|donetsk|luhansk", r
 _EU_RIGHT = re.compile(r"right to (?:reside|live|work).*(?:european union|\beu\b|\buk\b|united kingdom)", re.I)
 _COUNTRY = re.compile(r"(?:which|what|select the) country|country (?:are you|where you|of residence)|"
                       r"currently (?:based|located|live)|current location|where do you live", re.I)
-_EMPLOYER = re.compile(r"(?:current|most recent|present) (?:company|employer)|name of your (?:current|most recent)",
-                       re.I)
+_EMPLOYER = re.compile(r"(?:current|most recent|present|previous|current or previous|current or most recent) "
+                       r"(?:company|employer)|name of your (?:current|most recent|previous)", re.I)
+# "What is your current or previous job title?" (Stripe, 2026-12-07: an LLM sentence was saved instead)
+_TITLE = re.compile(r"(?:current|most recent|previous|current or previous) (?:job )?title", re.I)
+# "If located in the US, in what city and state do you reside?": not in the US -> not applicable
+_US_ONLY = re.compile(r"^if (?:you are |you're )?(?:located|based|residing|living) in the (?:us|u\.s\.|united states)",
+                      re.I)
 _YEARS = re.compile(r"how many years|years of (?:experience|professional)", re.I)
 _HEARD = re.compile(r"how did you (?:hear|find|first hear|initially hear|learn)|application route|"
                     r"where did you (?:hear|find)|source of application|question_\d+\[\]", re.I)
@@ -62,6 +67,14 @@ def _current_employer(kb) -> str | None:
     return (now or sorted(jobs, key=lambda r: r.end or "")[-1:])[0].employer
 
 
+def _current_title(kb) -> str | None:
+    jobs = [r for r in kb.roles if r.kind == "job"]
+    if not jobs:
+        return None
+    now = [r for r in jobs if not r.end]
+    return (now or sorted(jobs, key=lambda r: r.end or "")[-1:])[0].title or None
+
+
 def _bucket(options: list[str], years: int) -> str | None:
     """'5-7 years' style options: the one whose range holds `years`."""
     for o in options:
@@ -80,7 +93,8 @@ def derive(label: str, kind: str, options: list[str], kb, policy, company: str =
            source: str = "") -> str | None:
     """The answer by rule, or None. Never a claim the KB does not hold."""
     text = " ".join(label.split())
-    if options and any(_MARKETING.search(o) for o in options):
+    if options and (any(_MARKETING.search(o) for o in options) or re.search(r"opt[- ]?in .*(?:whatsapp|sms|text)",
+                                                                              text, re.I)):
         return _opt(options, re.compile(r"^no\b", re.I))      # SMS / WhatsApp / marketing: the private choice
     if _DEMOGRAPHIC.search(text) and options:
         return _opt(options, _DECLINE)
@@ -116,6 +130,11 @@ def derive(label: str, kind: str, options: list[str], kb, policy, company: str =
         return hit or _opt(options, _OTHER)
     if _EMPLOYER.search(text) and not options:
         return _current_employer(kb)
+    if _TITLE.search(text) and not options:
+        return _current_title(kb)
+    if _US_ONLY.search(text) and not options and (_country(kb) or "").strip().lower() not in (
+            "us", "usa", "united states", "united states of america"):
+        return "Not applicable: I am not located in the US"
     if _YEARS.search(text) and options:
         from .forms import _years
         y = _years(kb)
