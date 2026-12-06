@@ -28,6 +28,9 @@ from .sitecheck import COOKIE_DECLINE, COOKIE_SAVE, COOKIE_SETTINGS, GONE_NET, G
 
 OFFSCREEN = (-32000, -32000)
 ONSCREEN = {"left": 80, "top": 60, "width": 1280, "height": 900}
+_NONE_ANSWER = re.compile(r"^(?:n/?a|none|not applicable|did not take|no(?:ne)? taken|not taken)\.?$", re.I)
+_NONE_OPTION = re.compile(r"did not take|do not recall|not applicable|^n/?a$|^none\b|not taken|prefer not|"
+                          r"i have not|haven.t taken", re.I)
 TYPE_MAX = 400        # longer texts (a cover letter) are pasted at once, as a person would paste them
 
 
@@ -267,8 +270,10 @@ class PlaywrightPage:
 
     def fill(self, key: str, value: str) -> None:
         loc = self._page.locator(key).first
-        if not loc.is_visible():
-            return              # a hidden field (Lever's US-only EEO block): not part of the visible form
+        if not loc.is_visible() or loc.get_attribute("aria-hidden") == "true":
+            # a hidden field (Lever's US-only EEO block), or a widget's shadow input (#city with
+            # aria-hidden and tabindex=-1 behind a location picker: the click waited 30 s, 2026-12-06)
+            return
         self._approach(loc)
         loc.click()
         loc.fill("")
@@ -316,7 +321,9 @@ class PlaywrightPage:
             # A search box (cities) may know only the first part: "Almaty, Kazakhstan" -> "Almaty".
             # Lists name things differently ("Kazakhstan" is "Kazakh" in a nationality list): a shorter
             # query last, the first 4 letters, and the pick below matches by shared start.
-            queries = [option[:40]] + ([option.split(",")[0].strip()] if "," in option else [])
+            # ... and a country-only list may know just the last part ("Kazakhstan", Ashby, 2026-12-06)
+            queries = [option[:40]] + ([option.split(",")[0].strip(), option.split(",")[-1].strip()]
+                                       if "," in option else [])
             if len(option.strip()) > 5:
                 queries.append(option.strip()[:4])
             queries = list(dict.fromkeys(queries))
@@ -339,6 +346,19 @@ class PlaywrightPage:
                     pick = next((i for i, t in enumerate(texts) if words and all(w in t for w in words)), None)
                 if pick is not None:
                     break
+            if pick is None and _NONE_ANSWER.match(option.strip()):
+                # "N/A" against a long list whose own wording is "Did not take/Do not recall" (GRE Score,
+                # SpaceX, 5 failed on 2026-12-06): the list's entry that means the same.
+                for query in ("Did not", "Not applicable", "N/A", "None", "Prefer not", "Not "):
+                    loc = self._open_options(key)
+                    loc.fill("")
+                    loc.press_sequentially(query, delay=self.rng.randint(50, 90))
+                    self._page.wait_for_timeout(900)
+                    opts = self._visible_options(key)
+                    texts = [" ".join(o.inner_text().split()).lower() for o in opts]
+                    pick = next((i for i, t in enumerate(texts) if _NONE_OPTION.search(t)), None)
+                    if pick is not None:
+                        break
             if pick is None and re.search(r"school|university|college|institution|degree", key + option, re.I):
                 # A school missing from a fixed list (Greenhouse, 6 failed on 2026-12-05): its "Other"
                 # entry is the true answer.
@@ -402,11 +422,24 @@ class PlaywrightPage:
             # (seen live on a Snowflake form, 2026-12-05).
             loc = self._page.locator(key).first
             self._approach(loc)
-            if is_negative(option):
-                loc.uncheck(force=not loc.is_visible())
-            else:                       # "Yes", "I agree", "I've read it": any answer that is not a no
-                loc.check(force=not loc.is_visible())
+            self._tick(loc, not is_negative(option))   # "Yes", "I agree", "I've read it": not a no
         self._pause()
+
+    def _tick(self, loc, on: bool) -> None:
+        """Check or uncheck a box. A Radix box is a hidden <input> next to a <button role=checkbox> that
+        holds the state: check() waited 30 s for a state that never came (2026-12-06). The button (or the
+        label) is clicked instead."""
+        try:
+            (loc.check if on else loc.uncheck)(force=not loc.is_visible(), timeout=5000)
+            return
+        except Exception:
+            pass
+        button = loc.locator("xpath=preceding-sibling::button[@role='checkbox'][1] | "
+                             "following-sibling::button[@role='checkbox'][1] | "
+                             "ancestor::*[.//button[@role='checkbox']][1]//button[@role='checkbox']").first
+        target = button if button.count() else loc.locator("xpath=ancestor::label[1]").first
+        if (target.get_attribute("aria-checked") == "true") != on:
+            target.click(timeout=10000)
 
     def upload(self, key: str, path: str) -> None:
         self._page.locator(key).first.set_input_files(path)
