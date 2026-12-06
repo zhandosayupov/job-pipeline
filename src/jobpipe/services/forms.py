@@ -243,6 +243,44 @@ def _work_auth_answer(label: str, policy: PolicyCfg, job_country: str | None, kb
     return None
 
 
+# Greenhouse's employment block: #company-name-0, #title-0, #start-date-month-0, #start-date-year-0,
+# #end-date-month-0, #end-date-year-0 (also start-month--0 / start-year--0). Index 0 is the most recent job.
+# These came out of the general rules as nonsense ("The provided facts do not mention...", the notice
+# period in the year box, 2026-12-07): they are filled from the KB's roles, or left empty.
+_EMPLOYMENT_KEY = re.compile(r"(company-name|title|start-date-month|start-date-year|end-date-month|end-date-year|"
+                             r"start-month|start-year|end-month|end-year)-+(\d+)$")
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December"]
+
+
+def employment_value(key: str, options: list[str], kb: KnowledgeBase) -> str | None:
+    """The value for one field of the employment block, from the KB's roles (jobs only, newest first)."""
+    m = _EMPLOYMENT_KEY.search(key.lstrip("#"))
+    if not m:
+        return None
+    jobs = sorted((r for r in kb.roles if r.kind == "job"), key=lambda r: r.start, reverse=True)
+    idx = int(m.group(2))
+    if idx >= len(jobs):
+        return None
+    role, part = jobs[idx], m.group(1)
+    if part == "company-name":
+        return role.employer
+    if part == "title":
+        return role.title or None
+    date = role.start if part.startswith("start") else role.end
+    if not date:
+        return None                                   # a current job: no end date
+    year, _, month = date.partition("-")
+    if part.endswith("year"):
+        return year
+    if not month:
+        return None
+    name = _MONTHS[int(month) - 1]
+    if not options:
+        return name
+    return _pick_option(options, name) or _pick_option(options, str(int(month))) or _pick_option(options, month)
+
+
 def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, job_country: str | None,
             lang: str = "en", cv_path: str | None = None, letter: str | None = None,
             posting_salary: str | None = None) -> Resolution:
@@ -251,6 +289,13 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
         label = " ".join(f.label.split())
         value, source, topic = None, None, None
 
+        if _EMPLOYMENT_KEY.search(f.key.lstrip("#")):
+            value = employment_value(f.key, f.options, kb)
+            if value is not None:
+                res.answers.append(FieldAnswer(key=f.key, value=value, source="profile", topic=None))
+            elif f.required:
+                res.unanswered.append(f)
+            continue
         if f.kind == "file":
             if _RESUME.search(label) and cv_path:
                 value, source = cv_path, "cv"
