@@ -63,6 +63,12 @@ text_exclude:
   - us citizens only
   - must be a us citizen
   - re:\bUS persons? only\b
+  # citizenship required (ITAR, US/EU/UK/CA nationals only): the owner holds none of these (2026-12-06)
+  - re:\bITAR\b
+  - re:must be a (?:\(i\) )?u\.?s\.? citizen
+  - re:\b(?:us|u\.s\.|american|canadian|eu|european union|eea|uk|british) citizen(?:ship|s)? (?:is |are )?(?:required|only)\b
+  - re:must (?:be|hold) (?:a |an )?(?:us|u\.s\.|american|canadian|eu|european union|eea|uk|british) (?:citizen|passport|national)
+  - re:only (?:open to|accept\w*|consider\w*) (?:us|u\.s\.|american|canadian|eu|eea|uk|british) (?:citizens|nationals)
   - гражданство рф
   - гражданство российской федерации
 

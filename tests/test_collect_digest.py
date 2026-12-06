@@ -356,3 +356,19 @@ def test_widened_filters_bring_dropped_jobs_back(setup, app_cfg):
     assert c.refilter_dropped() == 1
     assert states(conn)["fake:1"][0] == "prefiltered" and states(conn)["fake:2"][0] == "dropped"
     assert c.refilter_dropped() == 0                     # once back, not counted again
+
+
+def test_citizenship_required_postings_are_dropped(setup):
+    # SpaceX (ITAR) and EU-citizens-only postings, 2026-12-06: the owner holds none of these.
+    conn, _, make = setup
+    itar = ("ITAR REQUIREMENTS: To conform to U.S. Government export regulations, applicant must be a (i) U.S. "
+            "citizen or national.")
+    Script.outcomes = {"fake": [FetchOutcome(postings=[
+        posting(jid="1", description=itar),
+        posting(jid="2", description="EU citizenship is required for this role."),
+        posting(jid="3", description="We hire regardless of race, citizenship or national origin."),
+    ])]}
+    make("fake").run()
+    s = states(conn)
+    assert s["fake:1"] == ("dropped", "text_excluded") and s["fake:2"] == ("dropped", "text_excluded")
+    assert s["fake:3"][0] == "prefiltered"
