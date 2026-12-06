@@ -182,6 +182,9 @@ class PolicyCfg(_Model):
     company_caps: dict[str, dict[str, int]] = Field(default_factory=lambda: {
         "openai": {"max": 5, "days": 180},
         "ramp": {"max": 2, "days": 60},       # "2 over a span of 60 days" for engineering roles (2026-12-06)
+        # "can only process a limited number of applications per candidate within a 180-day period" (e-mails
+        # 2026-12-06, after 59 sent; the number is not given)
+        "anthropic": {"max": 5, "days": 180},
     })
     # Messages touching these never go out without Approve, whatever the configured level.
     sensitive_topics: list[str] = Field(default_factory=lambda: [
