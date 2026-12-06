@@ -47,7 +47,7 @@ APPLICATION = _table(
         # awaiting_approval: the form changed between fill and submit (manifest hash differs)
         "submitting": {"applied", "apply_failed", "submit_unknown", "awaiting_approval"},
         "submit_unknown": {"applied", "apply_failed"},
-        "apply_failed": {"filling"},
+        "apply_failed": {"filling", "applied"},   # applied: the owner sent it himself after 3 failed tries
         "applied": {"replied", "rejected", "ghosted"},
         "ghosted": {"replied", "rejected"},  # a late rejection after silence
         "replied": {"screening", "interview", "rejected"},

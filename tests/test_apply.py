@@ -1556,3 +1556,23 @@ def test_company_application_limit_page_is_a_refusal_not_unknown():
     assert LIMIT_TEXT.search("Thank you for considering Ramp! You have reached your application limit.")
     assert LIMIT_TEXT.search("Candidates may not apply more than 5 times in any 180 day span.")
     assert not LIMIT_TEXT.search("Thank you for applying!")
+
+
+def test_three_tries_then_the_owner_decides(env, app_cfg, clock):
+    # The owner, 2026-12-06: three tries per application; then «Подал сам» or «Не подавать» in /pending.
+    conn, q, _api, notifier, _ = env
+    app_cfg.settings.timezone = "UTC"
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    for day in range(3):
+        t = q.lease("w")
+        q.complete(t.id)
+        transition(conn, clock, "application", "app:gh:acme:1", "apply_failed", expected="filling")
+        clock.set(datetime(2026, 11, 27 + day, 7, 0, tzinfo=UTC))
+        back = ap.requeue_failed(conn, clock, app_cfg)
+        assert back == (1 if day < 2 else 0)
+    assert state(conn) == "apply_failed"
+    text, btns = ap.pending_card(conn)
+    assert "Три попытки" in text and btns[0][0][1].startswith("p:mdone:")
+    rowid = int(btns[0][0][1].rsplit(":", 1)[1])
+    assert "поданная тобой" in ap.pending_action(conn, clock, q, "mdone", rowid)
+    assert state(conn) == "applied"

@@ -41,6 +41,8 @@ class ApplicationData(BaseModel):
     unknown_retries: int = 0
     submit_attempt: int = 0
     changed_refills: int = 0
+    requeues: int = 0                       # daily requeues after a failure (3 tries, then the owner)
+    owner_manual: bool = False              # 3 tries failed: the owner submits it or drops it (/pending)
     later_at: str | None = None             # /pending «Позже»: sorts after the others
 
     def __setattr__(self, name: str, value: Any) -> None:
