@@ -1576,3 +1576,20 @@ def test_three_tries_then_the_owner_decides(env, app_cfg, clock):
     rowid = int(btns[0][0][1].rsplit(":", 1)[1])
     assert "поданная тобой" in ap.pending_action(conn, clock, q, "mdone", rowid)
     assert state(conn) == "applied"
+
+
+def test_employment_block_comes_from_the_kb_roles():
+    # 2026-12-07: "#company-name-0" got an LLM sentence and "#start-date-year-0" the notice period.
+    jobs = sorted((r for r in KB.roles if r.kind == "job"), key=lambda r: r.start, reverse=True)
+    if not jobs:
+        pytest.skip("example KB has no jobs")
+    j = jobs[0]
+    fields = [FormField(key="#company-name-0", label="Company name", kind="text", required=True),
+              FormField(key="#start-date-year-0", label="Start date year", kind="text", required=True),
+              FormField(key="#start-date-month-0", label="Start date month", kind="combobox", required=True,
+                        options=["January", "February", "March", "April", "May", "June", "July", "August",
+                                 "September", "October", "November", "December"])]
+    got = {a.key: a.value for a in resolve(fields, KB, PolicyCfg(), job_country="US").answers}
+    assert got["#company-name-0"] == j.employer and got["#start-date-year-0"] == j.start[:4]
+    if "-" in j.start:
+        assert got["#start-date-month-0"] in fields[2].options
