@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import closing
 from typing import Any
@@ -440,27 +441,76 @@ class BotService:
         with self._conn() as conn:
             return whatsapp_inbound(conn, self.clock, self.cfg, Queue(conn, self.clock, self.cfg.settings.queue), raw)
 
-    def inbox_text(self, limit: int = 15) -> str:
+    def inbox_text(self, limit: int = 40) -> str:
+        """/inbox, grouped the way the owner reads it: what needs an answer (interviews first), what looks
+        like a newsletter, and what waits for the other side. Russian labels, the sender, the subject and
+        how long ago."""
         from ..services.inbox import clean_approvals
 
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT c.state, c.channel, c.data_json, c.updated_at, j.company, j.title FROM conversations c "
+                "SELECT c.state, c.data_json, c.updated_at, j.company, j.title, m.category, m.from_addr, "
+                "m.data_json AS mdata FROM conversations c "
                 "LEFT JOIN applications a ON a.id = c.application_id LEFT JOIN jobs j ON j.id = a.job_id "
-                "ORDER BY c.state = 'draft_ready' DESC, c.updated_at DESC LIMIT ?", (limit,)).fetchall()
+                "LEFT JOIN messages m ON m.id = (SELECT id FROM messages WHERE conversation_id = c.id "
+                "ORDER BY ts DESC LIMIT 1) "
+                "WHERE c.state IN ('draft_ready', 'approved', 'waiting', 'triaged', 'new') "
+                "ORDER BY c.updated_at DESC LIMIT ?", (limit,)).fetchall()
             clean, total = clean_approvals(conn)
         if not rows:
-            return "Переписок пока нет."
-        icon = {"draft_ready": "✍️", "approved": "📥", "waiting": "⏳", "sent": "📤", "triaged": "🗂", "new": "🆕"}
-        lines = ["Переписка (сначала ждущие тебя):"]
+            return "📭 Переписок, которые ждут чего-то, нет."
+        now = self.clock.now()
+
+        def ago(ts: str | None) -> str:
+            from ..clock import parse_iso
+
+            try:
+                h = (now - parse_iso(ts)).total_seconds() / 3600
+            except Exception:
+                return ""
+            return f"{int(h * 60)} мин" if h < 1 else f"{int(h)} ч" if h < 48 else f"{int(h / 24)} дн"
+
+        def who(r, d) -> str:
+            if r["company"]:
+                return f"{r['company']} — {r['title']}"
+            return d.get("name") or d.get("counterpart") or "?"
+
+        def bulk(r) -> bool:
+            links = " ".join(str(x) for x in (json.loads(r["mdata"] or "{}").get("links") or []))
+            return bool(re.search(r"unsubscribe|newsletter|/ads/|preferences|digest|weekly", links + " "
+                                  + (r["from_addr"] or ""), re.I))
+
+        kinds = {"invite": "🎯 Интервью/созвон", "info_request": "📝 Просят данные",
+                 "screening_question": "💬 Вопрос"}
+        need, news, wait = [], [], []
         for r in rows:
             d = json.loads(r["data_json"] or "{}")
-            who = f"{r['company']} — {r['title']}" if r["company"] else (d.get("name") or d.get("counterpart") or "?")
-            lines.append(f"{icon.get(r['state'], '•')} {r['state']}: {who} · {d.get('subject', '')[:60]}")
+            line = f"{who(r, d)}\n   «{(d.get('subject') or '')[:70]}» · {ago(r['updated_at'])} назад"
+            if r["state"] in ("draft_ready", "triaged", "new"):
+                if bulk(r):
+                    news.append(who(r, d))
+                else:
+                    rank = {"invite": 0, "info_request": 1}.get(r["category"] or "", 2)
+                    need.append((rank, f"{kinds.get(r['category'] or '', '✉️ Письмо')}: {line}"))
+            else:
+                wait.append(f"• {who(r, d)} · {ago(r['updated_at'])}")
+        out = []
+        if need:
+            out.append(f"✍️ Ждут твоего ответа: {len(need)} (черновики в Gmail)")
+            out += [t for _, t in sorted(need, key=lambda x: x[0])]
+        if news:
+            from collections import Counter
+
+            c = Counter(news)
+            out.append("\n📰 Похоже на рассылки, отвечать не нужно: "
+                       + ", ".join(f"{k} ×{v}" if v > 1 else k for k, v in c.most_common()))
+        if wait:
+            out.append(f"\n⏳ Ждём ответа от них: {len(wait)}")
+            out += wait[:15]
         if total:
-            lines.append(f"Черновики, отправленные без правок: {clean}/{total} "
-                         f"(L2 для ответов — после {self.cfg.policy.l2_min_clean_approvals})")
-        return "\n".join(lines)
+            out.append(f"\nЧерновики, отправленные без правок: {clean}/{total} "
+                       f"(автоответы — после {self.cfg.policy.l2_min_clean_approvals})")
+        return "\n".join(out)
 
     def rate_next(self):
         from ..services.cards import next_rating_card
