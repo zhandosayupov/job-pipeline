@@ -166,9 +166,12 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
         return []
     now = iso(clock.now())
     out = []
-    rows = conn.execute("SELECT rowid, * FROM applications WHERE state = 'ready' ORDER BY updated_at LIMIT ?",
-                        (limit,)).fetchall()
+    # Every ready one is looked at, `limit` are sent: with the LIMIT in SQL the first 20 were capped or
+    # deferred (OpenAI's limit) and nothing at all went to the worker for hours (2026-12-06).
+    rows = conn.execute("SELECT rowid, * FROM applications WHERE state = 'ready' ORDER BY updated_at").fetchall()
     for app in rows:
+        if len(out) >= limit:
+            break
         data = ApplicationData.from_json(app["data_json"])
         if cfg.policy.require_cv_approval and not data.approved_cv:
             continue
