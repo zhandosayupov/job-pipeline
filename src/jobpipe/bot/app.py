@@ -455,7 +455,8 @@ class BotService:
                 "LEFT JOIN messages m ON m.id = (SELECT id FROM messages WHERE conversation_id = c.id "
                 "ORDER BY ts DESC LIMIT 1) "
                 "WHERE c.state IN ('draft_ready', 'approved', 'waiting', 'triaged', 'new') "
-                "ORDER BY c.state IN ('draft_ready', 'triaged', 'new') DESC, c.updated_at DESC LIMIT ?", (limit,)).fetchall()
+                "ORDER BY c.state IN ('draft_ready', 'triaged', 'new') DESC, c.updated_at DESC LIMIT ?",
+                (limit,)).fetchall()
             clean, total = clean_approvals(conn)
         if not rows:
             return "📭 Переписок, которые ждут чего-то, нет."
@@ -476,6 +477,8 @@ class BotService:
             return d.get("name") or d.get("counterpart") or "?"
 
         def bulk(r) -> bool:
+            if re.search(r"linkedin\.com$", r["from_addr"] or ""):
+                return False          # a person writing through LinkedIn; its mail carries unsubscribe links
             links = " ".join(str(x) for x in (json.loads(r["mdata"] or "{}").get("links") or []))
             return bool(re.search(r"unsubscribe|newsletter|/ads/|preferences|digest|weekly", links + " "
                                   + (r["from_addr"] or ""), re.I))
