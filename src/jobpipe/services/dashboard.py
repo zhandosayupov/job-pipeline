@@ -33,6 +33,8 @@ def build(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock) -> tuple[str, 
     except sqlite3.OperationalError:        # before migration 0005
         open_q = 0
     waiting_apps = apps.get("awaiting_approval", 0) + apps.get("submit_unknown", 0)
+    waiting_apps += conn.execute("SELECT COUNT(*) FROM applications WHERE state = 'apply_failed' "
+                                 "AND json_extract(data_json, '$.owner_manual')").fetchone()[0]
     today = iso(clock.now())[:10]
     sent_today = conn.execute("SELECT count(*) FROM events WHERE entity = 'application' AND kind = 'transition' "
                               "AND to_state = 'applied' AND ts >= ?", (today,)).fetchone()[0]

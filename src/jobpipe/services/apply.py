@@ -679,7 +679,8 @@ def pending_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     seen. Oldest first; «Позже» moves one to the end."""
     return conn.execute(
         "SELECT a.rowid, a.id, a.state, a.data_json, j.company, j.title, j.url FROM applications a "
-        "JOIN jobs j ON j.id = a.job_id WHERE a.state IN ('awaiting_approval', 'submit_unknown') "
+        "JOIN jobs j ON j.id = a.job_id WHERE (a.state IN ('awaiting_approval', 'submit_unknown') OR (a.state = "
+        "'apply_failed' AND json_extract(a.data_json, '$.owner_manual'))) "
         "ORDER BY COALESCE(json_extract(a.data_json, '$.later_at'), ''), a.updated_at").fetchall()
 
 
@@ -703,6 +704,15 @@ def pending_card(conn: sqlite3.Connection, note: str = "") -> tuple[str, list]:
         return head + "✅ Заявок, которые ждут тебя, нет.", []
     r = rows[0]
     title = f"{r['company']} — {r['title']}"
+    if r["state"] == "apply_failed":
+        last = conn.execute("SELECT data_json FROM events WHERE entity = 'application' AND entity_id = ? "
+                            "AND to_state = 'apply_failed' ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
+        err = str(json.loads(last["data_json"] or "{}").get("error") or "") if last else ""
+        text = (f"{head}📨 Ждут тебя: {len(rows)}\n\n🙋 Три попытки отправить не удались:\n{title}\n{r['url']}\n"
+                + (f"Последняя ошибка: {err[:200]}\n" if err else "")
+                + "Подай сам по ссылке или откажись — робот больше не пробует.")
+        return text, [[("✅ Подал сам", f"p:mdone:{r['rowid']}"), ("✋ Не подавать", f"p:mskip:{r['rowid']}")],
+                      [("➡️ Позже", f"p:later:{r['rowid']}")]]
     if r["state"] == "submit_unknown":
         text = (f"{head}📨 Ждут тебя: {len(rows)}\n\n❓ Нажал «отправить», но подтверждения не видел:\n{title}\n"
                 f"{r['url']}\nПосмотри скрин страницы после нажатия, сайт или почту: ушла ли заявка.")
@@ -728,6 +738,17 @@ def pending_action(conn: sqlite3.Connection, clock: Clock, queue: Queue, action:
         data.later_at = iso(clock.now())
         _save(conn, app["id"], data)
         return "➡️ В конец очереди."
+    if action in ("mdone", "mskip") and app["state"] == "apply_failed":
+        if action == "mdone":
+            key = side_effect_key(conn, app["id"])
+            with contextlib.suppress(KeyError):
+                control.SideEffects(conn, clock).resolve(key, "done")
+            transition(conn, clock, "application", app["id"], "applied", expected="apply_failed", actor="owner",
+                       data={"by": "owner by hand"})
+            return "✅ Отмечена как поданная тобой."
+        transition(conn, clock, "application", app["id"], "withdrawn", expected="apply_failed", actor="owner",
+                   data={"reason": "owner declined after 3 failed tries"})
+        return "✋ Не подаём. Заявка отменена."
     if action in ("done", "fail") and app["state"] == "submit_unknown":
         key = side_effect_key(conn, app["id"])
         se = control.SideEffects(conn, clock)
@@ -765,6 +786,7 @@ def refill_answerable(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb
     return n
 
 
+MAX_TRIES = 3                                         # tries per application before the owner is asked
 REQUEUE_FLAG, REQUEUE_HOUR = "apply.requeued_on", 6     # local date of the last daily requeue; 06:00
 
 
@@ -797,9 +819,17 @@ def requeue_failed(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, *, fo
             transition(conn, clock, "application", app_id, "withdrawn", expected="apply_failed", actor="apply",
                        data={"reason": "company application limit"})
             continue
+        data = _app_data(conn, app_id)
+        if data.owner_manual:
+            continue                                   # already with the owner in /pending
+        if data.requeues >= MAX_TRIES - 1:
+            # Three tries failed (the owner, 2026-12-06): the owner sends it himself or drops it.
+            data.owner_manual = True
+            _save(conn, app_id, data)
+            continue
         if status in ("failed", "planned"):
             se.resolve(key, "reset", actor="apply")
-        data = _app_data(conn, app_id)
+        data.requeues += 1
         data.clear("form", "decision", "changed_refills")
         _save(conn, app_id, data)
         job = _job(conn, app_id)
