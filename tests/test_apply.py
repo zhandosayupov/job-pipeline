@@ -1530,3 +1530,21 @@ def test_company_cap_stops_applications_once_the_slots_are_used(env, app_cfg, cl
     create_entity(conn, clock, "application", "app:gh:acme:2", columns={"job_id": "gh:acme:2",
                                                                         "idempotency_key": "k2"})
     assert not ap.cap_allows(conn, clock, app_cfg, "app:gh:acme:2")
+
+
+def test_skipped_ready_applications_do_not_block_the_rest(env, app_cfg, clock):
+    # 2026-12-06: the first 20 ready ones were all capped or deferred and nothing was scheduled.
+    conn, q, _api, notifier, _ = env
+    data = json.loads(conn.execute("SELECT data_json FROM applications").fetchone()[0])
+    for i in range(3):
+        create_entity(conn, clock, "job", f"gh:acme:{i + 10}", columns={
+            "source": "greenhouse", "kind": "ats", "company": "Acme", "title": "C++ Engineer",
+            "url": f"https://boards.greenhouse.io/acme/jobs/{i + 10}"})
+        d = dict(data, deferred_until="2999-01-01T00:00:00Z")
+        create_entity(conn, clock, "application", f"app:gh:acme:{i + 10}",
+                      columns={"job_id": f"gh:acme:{i + 10}", "idempotency_key": f"k{i}",
+                               "data_json": json.dumps(d)})
+        for st in ("tailoring", "ready"):
+            transition(conn, clock, "application", f"app:gh:acme:{i + 10}", st)
+    conn.execute("UPDATE applications SET updated_at = '2000-01-01' WHERE id != 'app:gh:acme:1'")
+    assert ap.schedule(conn, clock, app_cfg, q, notifier, limit=2) == ["app:gh:acme:1"]
