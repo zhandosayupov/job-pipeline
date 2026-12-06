@@ -1548,3 +1548,11 @@ def test_skipped_ready_applications_do_not_block_the_rest(env, app_cfg, clock):
             transition(conn, clock, "application", f"app:gh:acme:{i + 10}", st)
     conn.execute("UPDATE applications SET updated_at = '2000-01-01' WHERE id != 'app:gh:acme:1'")
     assert ap.schedule(conn, clock, app_cfg, q, notifier, limit=2) == ["app:gh:acme:1"]
+
+
+def test_company_application_limit_page_is_a_refusal_not_unknown():
+    from jobpipe.worker.sitecheck import LIMIT_TEXT
+
+    assert LIMIT_TEXT.search("Thank you for considering Ramp! You have reached your application limit.")
+    assert LIMIT_TEXT.search("Candidates may not apply more than 5 times in any 180 day span.")
+    assert not LIMIT_TEXT.search("Thank you for applying!")

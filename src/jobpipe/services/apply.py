@@ -790,6 +790,13 @@ def requeue_failed(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, *, fo
         status = se.status(key)
         if status in ("done", "unknown"):
             continue
+        last = conn.execute("SELECT data_json FROM events WHERE entity = 'application' AND entity_id = ? "
+                            "AND to_state = 'apply_failed' ORDER BY id DESC LIMIT 1", (app_id,)).fetchone()
+        if last and "company application limit" in (last["data_json"] or ""):
+            # Refused by the company's own limit: another try is refused again; it is withdrawn.
+            transition(conn, clock, "application", app_id, "withdrawn", expected="apply_failed", actor="apply",
+                       data={"reason": "company application limit"})
+            continue
         if status in ("failed", "planned"):
             se.resolve(key, "reset", actor="apply")
         data = _app_data(conn, app_id)
