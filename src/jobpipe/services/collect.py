@@ -1,0 +1,448 @@
+"""`jobpipe run collect`: fetch every enabled source, store new postings, prefilter, dedupe, detect
+closures, record per-source stats and alert on unhealthy sources.
+
+Each source is isolated: one failing source never stops the others.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+from ..adapters.http import Http
+from ..adapters.sources import ATS_SOURCES, SOURCES, FetchOutcome, SourceContext
+from ..adapters.sources.russian import hh_search_urls, parse_hh_search
+from ..adapters.storage.db import tx
+from ..clock import Clock, iso
+from ..config.settings import AppConfig
+from ..domain import states
+from ..domain.job import KIND_RANK, Posting
+from ..ports.notifier import Notifier
+from . import control
+from . import text as T
+from .events import create_entity, transition
+from .prefilter import decide
+from .protected import ProtectedPool
+
+log = logging.getLogger(__name__)
+LIVE_STATES = ("prefiltered", "labeled", "shortlisted")
+DESCRIPTION_CHARS = 8000
+WEB_SCAN = "scan.web"                      # leased by the laptop worker only (no VM handler)
+HH_RAISE = "hh.raise"                      # «Поднять в поиске» on the owner's hh resumes (every 4 h at most)
+HH_CHATS = "hh.chats"                      # read new employer messages in the owner's hh chats (ADR 0034)
+RAISE_EVERY_H = 4
+WEB_SCAN_URLS = {"hh": hh_search_urls}
+WEB_SCAN_PARSERS = {"hh": parse_hh_search}
+
+
+@dataclass
+class SourceResult:
+    source: str
+    status: str
+    fetched: int = 0
+    new: int = 0
+    kept: int = 0
+    dropped: int = 0
+    closed: int = 0
+    protected: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+class Collector:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        clock: Clock,
+        cfg: AppConfig,
+        http: Http,
+        notifier: Notifier,
+        registry: dict[str, type] | None = None,
+    ):
+        self.conn = conn
+        self.clock = clock
+        self.cfg = cfg
+        self.http = http
+        self.notifier = notifier
+        self.registry = registry or SOURCES
+        self.pool = ProtectedPool(cfg.protected)
+
+    def run(self, only: list[str] | None = None) -> list[SourceResult]:
+        if control.is_paused(self.conn):
+            log.info("paused; collect skipped")
+            return []
+        run_id = control.start_run(self.conn, self.clock, "run collect")
+        self.sweep_discovered()
+        results: list[SourceResult] = []
+        status = "ok"
+        try:
+            for name, scfg in self.cfg.sources.sources.items():
+                if only and name not in only:
+                    continue
+                if not only and not scfg.enabled:
+                    continue
+                if control.is_paused(self.conn):
+                    status = "stopped"
+                    break
+                results.append(self._run_source(name))
+        except Exception:
+            status = "failed"
+            raise
+        finally:
+            control.finish_run(self.conn, self.clock, run_id, status, {r.source: r.status for r in results})
+        return results
+
+    def ingest_postings(self, source: str, postings: list[Posting]) -> SourceResult:
+        """Postings found elsewhere (job-alert e-mails, S5) go through the same prefilter and dedupe."""
+        started = iso(self.clock.now())
+        res = SourceResult(source, "ok", fetched=len(postings))
+        for p in postings:
+            self._ingest(p, res)
+        self._record_run(res, started)
+        return res
+
+    # --- one source ----------------------------------------------------------------------
+
+    def _run_source(self, name: str) -> SourceResult:
+        started = iso(self.clock.now())
+        cls = self.registry.get(name)
+        if cls is None:
+            res = SourceResult(name, "error", errors=[f"unknown source {name!r}"])
+            self._record_run(res, started)
+            return res
+        scfg = self.cfg.sources.sources[name]
+        if scfg.params.get("via") == "worker":
+            return self._queue_web_scan(name, dict(scfg.params), started)
+        companies = (
+            [c for c in self.cfg.companies.companies if c.ats == name and c.enabled] if name in ATS_SOURCES else []
+        )
+        res = SourceResult(name, "ok")
+
+        def sink(batch: list[Posting]) -> None:
+            # Known jobs only get last_seen: one query and one transaction for the whole board, not one
+            # per job (greenhouse: ~15 000 known jobs a run took 15 of 18 minutes, 2026-12-04).
+            known = self._known_ids([p.id for p in batch])
+            if known:
+                now = iso(self.clock.now())
+                with tx(self.conn):
+                    self.conn.executemany("UPDATE jobs SET last_seen = ? WHERE id = ?", [(now, i) for i in known])
+            for p in batch:
+                if p.id not in known:
+                    self._ingest(p, res)
+
+        ctx = SourceContext(params=dict(scfg.params), companies=companies, cursors=self._cursors(name), sink=sink)
+        try:
+            outcome: FetchOutcome = cls().fetch(self.http, ctx)
+        except Exception as e:  # a source bug must not stop the run
+            outcome = FetchOutcome(errors=[f"{type(e).__name__}: {str(e)[:200]}"])
+        for p in outcome.postings:          # a source that did not use units / the sink
+            self._ingest(p, res)
+        res.status, res.fetched, res.errors = outcome.status, outcome.fetched, outcome.blocked + outcome.errors
+        for unit, ids in outcome.complete_ids.items():
+            res.closed += self._close_missing(unit, ids)
+        self._save_cursors(name, ctx.cursors)
+        self._record_run(res, started)
+        self._health(name)
+        log.info("source done", extra={"data": res.__dict__})
+        return res
+
+    def _queue_web_scan(self, name: str, params: dict, started: str) -> SourceResult:
+        """A board whose API refuses the VM (hh: 403) is read by the laptop worker in its logged-in
+        browser: queue the search pages once per hour; the pages come back to ingest_web_scan()."""
+        from .queue import Queue
+
+        urls = WEB_SCAN_URLS[name](params) if name in WEB_SCAN_URLS else []
+        res = SourceResult(name, "ok" if urls else "error",
+                           errors=[] if urls else [f"{name}: no worker scan for this source"])
+        if urls:
+            # An older scan of this source still waiting is the same search: the new one replaces it.
+            self.conn.execute(
+                "UPDATE tasks SET status = 'dead', last_error = 'superseded by a newer scan', updated_at = ? "
+                "WHERE type = ? AND status = 'pending' AND json_extract(payload_json, '$.source') = ?",
+                (iso(self.clock.now()), WEB_SCAN, name))
+            if name == "hh" and params.get("raise_resumes", True):
+                self._queue_raise()
+            if name == "hh" and params.get("read_chats", True):
+                hour = self.clock.now().strftime("%Y-%m-%dT%H")
+                Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
+                    HH_CHATS, {"platform": "hh"}, idempotency_key=f"{HH_CHATS}:{hour}", max_attempts=1)
+            hour = self.clock.now().strftime("%Y-%m-%dT%H")
+            Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
+                WEB_SCAN, {"source": name, "platform": name, "urls": urls},
+                idempotency_key=f"{WEB_SCAN}:{name}:{hour}", max_attempts=1)
+        self._record_run(res, started)
+        return res
+
+    def _queue_raise(self) -> None:
+        """hh lets a resume be raised in search once every 4 hours: one task per 4-hour window, its key
+        reserved in side_effects first (an external action, at most once)."""
+        from . import control
+        from .queue import Queue
+
+        now = self.clock.now()
+        window = f"{now:%Y-%m-%d}T{now.hour // RAISE_EVERY_H * RAISE_EVERY_H:02d}"
+        key = f"hh.raise:{window}"
+        if not control.SideEffects(self.conn, self.clock).plan(key, "hh_raise", {"window": window}):
+            return
+        Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
+            HH_RAISE, {"platform": "hh", "key": key}, idempotency_key=key, max_attempts=1)
+
+    def ingest_web_scan(self, source: str, pages: list[dict]) -> SourceResult:
+        """Search pages the worker read: parse each, then the usual prefilter and dedupe."""
+        from ..adapters.http import FetchError
+
+        postings: list[Posting] = []
+        errors: list[str] = []
+        for p in pages:
+            if p.get("error"):
+                errors.append(f"{p.get('url')}: {p['error']}"[:300])
+                continue
+            try:
+                postings += WEB_SCAN_PARSERS[source](p.get("html") or "", p.get("url") or "")
+            except (FetchError, ValueError, KeyError) as e:
+                errors.append(f"{p.get('url')}: {e}"[:300])
+        res = self.ingest_postings(source, postings) if postings else SourceResult(source, "ok")
+        if errors:
+            res.errors += errors
+            res.status = "partial" if postings else ("blocked" if any("captcha" in e or "login" in e
+                                                                       for e in errors) else "error")
+            self._record_run(res, iso(self.clock.now()))
+            self._health(source)
+        return res
+
+    def _known_ids(self, ids: list[str]) -> set[str]:
+        out: set[str] = set()
+        for i in range(0, len(ids), 500):              # SQLite's parameter limit
+            chunk = ids[i:i + 500]
+            marks = ", ".join("?" for _ in chunk)
+            out |= {r[0] for r in self.conn.execute(f"SELECT id FROM jobs WHERE id IN ({marks})", chunk)}
+        return out
+
+    def _ingest(self, p: Posting, res: SourceResult) -> None:
+        p.title = " ".join((p.title or "").split())
+        p.company = " ".join((p.company or "").split())
+        if not p.url or not p.title:
+            return
+        now = iso(self.clock.now())
+        if self.conn.execute("SELECT 1 FROM jobs WHERE id = ?", (p.id,)).fetchone():
+            with tx(self.conn):
+                self.conn.execute("UPDATE jobs SET last_seen = ? WHERE id = ?", (now, p.id))
+            return
+        res.new += 1
+        if p.description_html and not p.description:
+            p.description = T.html_to_text(p.description_html, unescape_first=True)
+        d = decide(p, self.cfg.filters, self.cfg.policy.work_authorized_countries)
+        fp = T.fingerprint(p.company, p.title, p.location)
+        data = {
+            "description": T.clip(p.description, DESCRIPTION_CHARS),
+            "remote_text": p.remote,
+            "extra": p.extra,
+            **d.signals,
+        }
+        create_entity(
+            self.conn,
+            self.clock,
+            "job",
+            p.id,
+            actor="collect",
+            columns={
+                "source": p.source,
+                "kind": p.kind,
+                "company": p.company,
+                "title": p.title,
+                "url": p.url,
+                "location": p.location,
+                "country": p.country,
+                "posted_at": p.posted_at,
+                "fingerprint": fp,
+                "last_seen": now,
+            },
+            data=data,
+        )
+        if not d.keep:
+            self._drop(p.id, "discovered", d.rule or "prefilter", d.matched)
+            res.dropped += 1
+            return
+        transition(self.conn, self.clock, "job", p.id, "prefiltered", actor="collect")
+        if self._dedupe(p, fp):
+            res.dropped += 1
+            return
+        res.kept += 1
+        entry = self.pool.match(p.company, p.url, p.source, p.source_job_id)
+        if entry:
+            with tx(self.conn):
+                self.conn.execute("UPDATE jobs SET protected = 1 WHERE id = ?", (p.id,))
+            res.protected += 1
+            self.notifier.send(
+                f"🛡 Protected: {p.company} — {p.title}\n{p.location or ''}\n{p.url}\n"
+                f"Причина: {entry.reason}. Автоматически не подаём: разметка и карточка придут отдельно."
+            )
+
+    def sweep_discovered(self) -> int:
+        """A crash between creating a job and prefiltering it leaves it in `discovered`, and the next
+        run sees its id as already known. Finish those here, from what was stored."""
+        rows = self.conn.execute("SELECT * FROM jobs WHERE state = 'discovered' AND drop_rule IS NULL").fetchall()
+        for r in rows:
+            data = json.loads(r["data_json"] or "{}")
+            p = Posting(source=r["source"], kind=r["kind"], source_job_id=r["id"].split(":", 1)[-1],
+                        company=r["company"] or "", title=r["title"] or "", url=r["url"] or "",
+                        description=data.get("description") or "", location=r["location"], country=r["country"],
+                        remote=data.get("remote_text"), posted_at=r["posted_at"])
+            d = decide(p, self.cfg.filters, self.cfg.policy.work_authorized_countries)
+            if not d.keep:
+                self._drop(r["id"], "discovered", d.rule or "prefilter", d.matched)
+                continue
+            transition(self.conn, self.clock, "job", r["id"], "prefiltered", expected="discovered", actor="collect",
+                       data={"swept": True})
+            self._dedupe(p, r["fingerprint"])
+        return len(rows)
+
+    REFILTER_RULES = ("title_not_eng", "title_excluded", "text_excluded", "location_ru_by", "no_sponsorship")
+
+    def refilter_dropped(self, days: int = 30) -> int:
+        """Run the current filters again over jobs the prefilter dropped in the last `days` (the owner,
+        2026-12-06: widened filters must reach jobs already dropped). A job they now keep goes back to
+        `prefiltered` and on to labeling; duplicates and closed jobs are left alone."""
+        since = iso(self.clock.now() - timedelta(days=days))
+        rows = self.conn.execute(
+            "SELECT j.id, j.source, j.kind, j.company, j.title, j.url, j.location, j.country, j.posted_at, "
+            "j.fingerprint, j.data_json, (SELECT json_extract(e.data_json, '$.rule') FROM events e "
+            "WHERE e.entity = 'job' AND e.entity_id = j.id AND e.to_state = 'dropped' ORDER BY e.id DESC LIMIT 1) "
+            "rule FROM jobs j WHERE j.state = 'dropped' AND j.created_at >= ?", (since,)).fetchall()
+        back = 0
+        for r in rows:
+            if r["rule"] not in self.REFILTER_RULES:
+                continue
+            data = json.loads(r["data_json"] or "{}")
+            src, _, sid = r["id"].partition(":")
+            p = Posting(source=r["source"] or src, kind=r["kind"] or "ats", source_job_id=sid,
+                        company=r["company"] or "", title=r["title"] or "", url=r["url"] or "",
+                        description=data.get("description") or "", location=r["location"], country=r["country"],
+                        remote=data.get("remote_text"), posted_at=r["posted_at"])
+            if not decide(p, self.cfg.filters, self.cfg.policy.work_authorized_countries).keep:
+                continue
+            transition(self.conn, self.clock, "job", r["id"], "prefiltered", expected="dropped", actor="collect",
+                       data={"refilter": True})
+            if not self._dedupe(p, r["fingerprint"] or T.fingerprint(p.company, p.title, p.location)):
+                back += 1
+        return back
+
+    def _drop(
+        self, job_id: str, expected: str, rule: str, matched: str | None, duplicate_of: str | None = None
+    ) -> None:
+        transition(
+            self.conn,
+            self.clock,
+            "job",
+            job_id,
+            "dropped",
+            expected=expected,
+            actor="collect",
+            data={"rule": rule, "matched": matched, "duplicate_of": duplicate_of},
+        )
+        with tx(self.conn):
+            self.conn.execute(
+                "UPDATE jobs SET drop_rule = ?, duplicate_of = ? WHERE id = ?", (rule, duplicate_of, job_id)
+            )
+
+    def _dedupe(self, p: Posting, fp: str) -> bool:
+        """Keep one copy per fingerprint; an ATS record beats an aggregator, which beats a community
+        post. Returns True if the new posting was dropped as a duplicate."""
+        if not T.norm_company(p.company):
+            return False  # no company (e.g. a Telegram post): the fingerprint is too weak to merge on
+        if p.kind != "ats":
+            # An aggregator's copy of a job the company's own ATS board already gave us: the same company
+            # and title is the same job, whatever the location says (jobicy "EMEA, LATAM, Canada, USA" vs
+            # Greenhouse "Home based - EMEA") and whatever was decided about it (skipped stays skipped).
+            prefix = fp.rsplit("|", 1)[0] + "|"
+            ats = self.conn.execute(
+                "SELECT id FROM jobs WHERE kind = 'ats' AND id != ? AND substr(fingerprint, 1, ?) = ? "
+                "AND state != 'closed' ORDER BY created_at LIMIT 1", (p.id, len(prefix), prefix)).fetchone()
+            if ats is not None:
+                self._drop(p.id, "prefiltered", "duplicate", None, duplicate_of=ats["id"])
+                return True
+        marks = ", ".join("?" for _ in LIVE_STATES)
+        row = self.conn.execute(
+            f"SELECT id, kind, state, digested_at FROM jobs WHERE fingerprint = ? AND id != ? AND state IN ({marks}) "
+            "ORDER BY created_at LIMIT 1",
+            (fp, p.id, *LIVE_STATES),
+        ).fetchone()
+        if row is None:
+            return False
+        new_better = KIND_RANK[p.kind] < KIND_RANK.get(row["kind"], 9)
+        if new_better and row["state"] == "prefiltered" and row["digested_at"] is None:
+            self._drop(row["id"], "prefiltered", "duplicate", None, duplicate_of=p.id)
+            return False
+        self._drop(p.id, "prefiltered", "duplicate", None, duplicate_of=row["id"])
+        return True
+
+    def _close_missing(self, unit: str, present: set[str]) -> int:
+        """A complete board no longer lists these jobs: they closed."""
+        prefix = unit + ":"
+        # dropped stays dropped (it can only go back through refilter_dropped), never closed per run
+        terminal = states.terminal_states(states.JOB) | {"dropped"}
+        # substr, not LIKE: "_" and "%" in a unit name (acme_inc) must not match other units' ids
+        rows = self.conn.execute("SELECT id, state FROM jobs WHERE substr(id, 1, ?) = ?",
+                                 (len(prefix), prefix)).fetchall()
+        n = 0
+        for r in rows:
+            if r["id"] not in present and r["state"] not in terminal:
+                transition(self.conn, self.clock, "job", r["id"], "closed", expected=r["state"], actor="collect")
+                n += 1
+        return n
+
+    # --- bookkeeping ---------------------------------------------------------------------
+
+    def _cursors(self, source: str) -> dict[str, str]:
+        rows = self.conn.execute("SELECT key, value FROM source_cursors WHERE source = ?", (source,)).fetchall()
+        return {r["key"]: r["value"] for r in rows}
+
+    def _save_cursors(self, source: str, cursors: dict[str, str]) -> None:
+        with tx(self.conn):
+            for k, v in cursors.items():
+                self.conn.execute(
+                    "INSERT INTO source_cursors(source, key, value) VALUES (?, ?, ?) "
+                    "ON CONFLICT(source, key) DO UPDATE SET value = excluded.value",
+                    (source, k, str(v)),
+                )
+
+    def _record_run(self, r: SourceResult, started: str) -> None:
+        with tx(self.conn):
+            self.conn.execute(
+                "INSERT INTO source_runs(source, started_at, finished_at, status, fetched, new, kept, dropped, closed, "
+                "error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    r.source,
+                    started,
+                    iso(self.clock.now()),
+                    r.status,
+                    r.fetched,
+                    r.new,
+                    r.kept,
+                    r.dropped,
+                    r.closed,
+                    json.dumps(r.errors[:5], ensure_ascii=False) if r.errors else None,
+                ),
+            )
+
+    def _health(self, source: str) -> None:
+        """A block (401/403/429, captcha, robots) alerts at once (CLAUDE.md: stop and notify the owner);
+        plain errors alert after N consecutive non-ok runs. Each alerts once, and once on recovery."""
+        last2 = self.conn.execute("SELECT status, error FROM source_runs WHERE source = ? ORDER BY id DESC LIMIT 2",
+                                  (source,)).fetchall()
+        if last2 and last2[0]["status"] == "blocked" and (len(last2) == 1 or last2[1]["status"] != "blocked"):
+            self.notifier.send(f"⛔ Источник {source} заблокировал запросы (403/429/капча/robots): остановлен до "
+                               f"следующего запуска, ничего не обходим.\n{(last2[0]['error'] or '')[:500]}")
+            return
+        n = self.cfg.sources.health_alert_after
+        rows = self.conn.execute(
+            "SELECT status, error FROM source_runs WHERE source = ? ORDER BY id DESC LIMIT ?", (source, n + 1)
+        ).fetchall()
+        bad = [r["status"] not in ("ok", "skipped") for r in rows]
+        if len(bad) >= n and all(bad[:n]) and (len(bad) == n or not bad[n]):
+            err = rows[0]["error"] or ""
+            self.notifier.send(f"Источник {source}: {n} запуска подряд со статусом {rows[0]['status']}.\n{err[:500]}")
+        elif len(bad) == n + 1 and not bad[0] and all(bad[1:]):
+            self.notifier.send(f"Источник {source} снова работает.", silent=True)

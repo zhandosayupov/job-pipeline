@@ -1,0 +1,9 @@
+[Unit]
+Description=jobpipe: label new jobs every 10 minutes, around the clock (stops at the LLM quota)
+
+[Timer]
+OnCalendar=*-*-* *:3/10:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

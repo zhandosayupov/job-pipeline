@@ -1,0 +1,28 @@
+% jobpipe one-page CV template (layout only). Placeholders are the dollar-prefixed names below;
+% never write them in a comment: Template substitutes them everywhere. Content comes only from the
+% knowledge base (ADR 0008). Layout: centred heading, ruled sections, dates flush right.
+\documentclass[10pt]{article}
+\usepackage[a4paper,top=1.3cm,bottom=1.2cm,left=1.6cm,right=1.6cm]{geometry}
+\usepackage[T2A,T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[russian,english]{babel}
+\usepackage{XCharter}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\setlist[itemize]{leftmargin=1.1em,itemsep=0pt,parsep=0pt,topsep=1pt,partopsep=0pt,label=\textbullet}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+\newcommand{\cvsection}[1]{\vspace{7pt}{\large\bfseries #1}\par\vspace{1pt}\hrule\vspace{4pt}}
+\newcommand{\cventry}[2]{#1\hfill #2\par}
+\newcommand{\sep}{\ \textbar\ }
+\begin{document}
+\begin{center}
+{\fontsize{22}{26}\selectfont\bfseries $name}\par
+\vspace{3pt}
+$headline
+$contact
+\end{center}
+$summary
+$sections
+\end{document}

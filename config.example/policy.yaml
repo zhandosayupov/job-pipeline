@@ -1,0 +1,73 @@
+# Autonomy policy (ADR 0016). Copied to $JOBPIPE_HOME/config/policy.yaml by `jobpipe init`.
+#   L0 = notify only · L1 = draft + your Approve · L2 = act, then report
+#
+# apply: L2 submits automatically only when ALL checks pass: not a protected company, every form
+# question answered from kb/answers.yaml, truth gate passed, no similar application at the same
+# company, dry run off for the platform, daily cap not reached, not paused. Any failed check turns
+# that one application into an approval card (L1). Everything submitted is reported to you.
+
+autonomy:
+  apply: L2
+  reply: L1          # messages to people stay on Approve
+  email_draft: L1
+
+# Applications per platform per day; the rest waits for tomorrow. A platform not listed here has no
+# cap; `daily_caps: {}` removes every cap.
+daily_caps:
+  hh: 20
+  greenhouse: 10
+  lever: 10
+  ashby: 10
+  generic: 10        # any other site, through its "Apply" link
+
+# Shortlisted jobs with a label score at least this, on a platform above, at a company that is not
+# protected: taken into work and their CV approved without your tap (current and future jobs).
+# The submit still passes every check above (dry run, caps, truth gate). null = always ask.
+auto_approve_min_score: null
+auto_approve_per_run: 10     # new applications per tailor run, to stay inside LLM quotas
+
+# Visa question for a job whose country is unknown: ask (a card) or needs_sponsorship (answer as
+# for a country outside work_authorized_countries). Questions that name a country decide alone.
+visa_when_country_unknown: ask
+
+# Another application at the same company for a similar role: ask (a card) or allow.
+similar_roles: ask
+
+# A submit whose outcome is unknown (the worker vanished, no confirmation seen): ask you, or retry
+# it once (fill and submit again; at worst a duplicate application).
+interrupted_submits: ask
+
+# false: an application that cannot go out alone (a required question without an answer) waits
+# quietly in /questions instead of an «Отправить / Не отправлять» card.
+approval_cards: true
+
+# A message touching any of these always needs your Approve, whatever the level above.
+sensitive_topics:
+  - compensation
+  - start_date
+  - notice_period
+  - visa
+  - citizenship
+  - reason_for_leaving
+  - references
+  - interview_scheduling
+  - offer
+
+# How an application form answers each sensitive topic:
+#   ask                 always a card to you
+#   preapproved         your exact answer from kb/answers.yaml, else a card
+#   posting_range       from the salary range the employer published, else a card
+#   work_authorization  from the job's country: no sponsorship needed in work_authorized_countries,
+#                       sponsorship requested everywhere else; unknown country = card
+sensitive_answers:
+  compensation: ask            # switch to posting_range to follow the posting's own range
+  visa: work_authorization
+  citizenship: work_authorization
+  default: preapproved         # notice period, start date, references, reason for leaving, ...
+
+# Countries where you can work without sponsorship: Kazakhstan, plus the EAEU states
+# (their citizens need no work permit in each other's countries).
+work_authorized_countries: [KZ, AM, KG, BY, RU]
+
+# reply / email_draft may be raised to L2 only after this many approvals without edits.
+l2_min_clean_approvals: 20
