@@ -137,22 +137,39 @@ def company_cap(cfg: AppConfig, company: str | None) -> dict | None:
     return caps.get((company or "").strip().lower()) or (caps.get("default") if company else None)
 
 
+_SENT_CACHE: dict = {"at": None, "db": None, "rows": []}
+
+
+def _sent_rows(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
+    """(company, app id, first sent ts) of every sent application, read in two queries and kept:
+    the per-company query with a subquery per application took 10 s on the VM, and /todo runs it for
+    every company (its button timed out in Telegram, 2026-12-07). Read again when any application changes."""
+    db = conn.execute("PRAGMA database_list").fetchone()[2]
+    stamp = tuple(conn.execute("SELECT COUNT(*), MAX(updated_at) FROM applications").fetchone())
+    if _SENT_CACHE["db"] == db and _SENT_CACHE["at"] == stamp:
+        return _SENT_CACHE["rows"]
+    marks = ", ".join("?" for _ in SENT_STATES)
+    first = dict(conn.execute(
+        "SELECT entity_id, MIN(ts) FROM events WHERE entity = 'application' "
+        "AND to_state IN ('submitting', 'applied') GROUP BY entity_id").fetchall())
+    rows = [(str(c or "").strip().lower(), i, first.get(i) or u) for i, c, u in conn.execute(
+        f"SELECT a.id, j.company, a.updated_at FROM applications a JOIN jobs j ON j.id = a.job_id "
+        f"WHERE a.state IN ({marks})", SENT_STATES).fetchall()]
+    _SENT_CACHE.update(at=stamp, db=db, rows=rows)
+    return rows
+
+
 def slots_left(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, company: str | None,
                except_app: str = "") -> int | None:
-    """Applications the company still takes in its window (policy.company_caps), or None without a cap."""
+    """Applications the company still takes in its window (policy.company_caps), or None without a cap.
+    The window runs from when each one was sent, not from its last status change: a rejection must not
+    push the cooldown out (the owner, 2026-12-07: apply again as soon as the cooldown ends)."""
     cap = company_cap(cfg, company)
     if not cap:
         return None
     since = iso(clock.now() - timedelta(days=int(cap.get("days", 180))))
-    marks = ", ".join("?" for _ in SENT_STATES)
-    used = conn.execute(
-        f"SELECT COUNT(*) FROM applications a JOIN jobs j ON j.id = a.job_id WHERE lower(trim(j.company)) = ? "
-        # The window runs from when it was sent, not from its last status change: a rejection must not
-        # push the cooldown out (the owner, 2026-12-07: apply again as soon as the cooldown ends).
-        f"AND a.state IN ({marks}) AND a.id != ? AND COALESCE((SELECT MIN(e.ts) FROM events e "
-        f"WHERE e.entity = 'application' AND e.entity_id = a.id AND e.to_state IN ('submitting', 'applied')), "
-        f"a.updated_at) >= ?",
-        ((company or "").strip().lower(), *SENT_STATES, except_app, since)).fetchone()[0]
+    name = (company or "").strip().lower()
+    used = sum(1 for c, i, ts in _sent_rows(conn) if c == name and i != except_app and ts >= since)
     return int(cap.get("max", 0)) - used
 
 
