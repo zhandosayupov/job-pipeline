@@ -258,6 +258,13 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBas
         job = conn.execute("SELECT * FROM jobs WHERE id = ?", (app["job_id"],)).fetchone()
         if job is None:
             continue
+        from .apply import cap_allows, company_cap
+
+        if company_cap(cfg, job["company"]) and not cap_allows(conn, clock, cfg, app["id"]):
+            # The company's own limit is used up: no CV or letter is written for a job it would refuse.
+            transition(conn, clock, "application", app["id"], "withdrawn", expected="draft", actor="tailor",
+                       data={"reason": "company application limit"})
+            continue
         transition(conn, clock, "application", app["id"], "tailoring", expected="draft", actor="tailor")
         try:
             r = tailor_one(conn, clock, cfg, kb, router, app, job)
