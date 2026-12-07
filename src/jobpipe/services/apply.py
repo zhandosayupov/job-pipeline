@@ -135,13 +135,12 @@ def company_cap(cfg: AppConfig, company: str | None) -> dict | None:
     return cfg.policy.company_caps.get((company or "").strip().lower())
 
 
-def cap_allows(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, app_id: str) -> bool:
-    """A company with a per-candidate limit (policy.company_caps): False when its slots in the window are
-    used, or this job is not among the best-scored waiting ones for the slots left."""
-    job = _job(conn, app_id)
-    cap = company_cap(cfg, job["company"])
+def slots_left(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, company: str | None,
+               except_app: str = "") -> int | None:
+    """Applications the company still takes in its window (policy.company_caps), or None without a cap."""
+    cap = company_cap(cfg, company)
     if not cap:
-        return True
+        return None
     since = iso(clock.now() - timedelta(days=int(cap.get("days", 180))))
     marks = ", ".join("?" for _ in SENT_STATES)
     used = conn.execute(
@@ -151,8 +150,17 @@ def cap_allows(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, app_id: s
         f"AND a.state IN ({marks}) AND a.id != ? AND COALESCE((SELECT MIN(e.ts) FROM events e "
         f"WHERE e.entity = 'application' AND e.entity_id = a.id AND e.to_state IN ('submitting', 'applied')), "
         f"a.updated_at) >= ?",
-        ((job["company"] or "").strip().lower(), *SENT_STATES, app_id, since)).fetchone()[0]
-    left = int(cap.get("max", 0)) - used
+        ((company or "").strip().lower(), *SENT_STATES, except_app, since)).fetchone()[0]
+    return int(cap.get("max", 0)) - used
+
+
+def cap_allows(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, app_id: str) -> bool:
+    """A company with a per-candidate limit (policy.company_caps): False when its slots in the window are
+    used, or this job is not among the best-scored waiting ones for the slots left."""
+    job = _job(conn, app_id)
+    left = slots_left(conn, clock, cfg, job["company"], except_app=app_id)
+    if left is None:
+        return True
     if left <= 0:
         return False
     best = [r[0] for r in conn.execute(

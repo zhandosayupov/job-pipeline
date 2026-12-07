@@ -147,8 +147,18 @@ def todo_rows(conn: sqlite3.Connection, cfg: AppConfig, protected: bool = False)
         f"ORDER BY COALESCE(json_extract(j.data_json, '$.later_at'), '') ASC, {_score_sql()} DESC, "
         "j.rowid", (cfg.settings.label.protected_min_score if protected
                     else cfg.settings.label.todo_min_score,)).fetchall()
+    from ..clock import SystemClock
+    from .apply import slots_left
+
+    full: dict[str, bool] = {}
     out = []
     for r in rows:
+        company = (r["company"] or "").strip().lower()
+        if company not in full:
+            left = slots_left(conn, SystemClock(), cfg, company)
+            full[company] = left is not None and left <= 0
+        if full[company]:
+            continue            # its application limit is used up: not offered until the cooldown ends
         score = (json.loads(r["data_json"] or "{}").get("label") or {}).get("score") or 0
         goes_alone = (auto is not None and not r["protected"] and score >= auto
                       and platform_of(r["url"], r["source"]) in cfg.policy.apply_platforms)
