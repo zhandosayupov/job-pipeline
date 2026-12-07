@@ -3,6 +3,7 @@ not inferred from them."""
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 
 from ...domain.job import Posting
@@ -128,36 +129,74 @@ class WeWorkRemotely:
         return out
 
 
+VISA_NOTE = "Visa sponsorship available (arbeitnow visa sponsorship listing).\n\n"
+
+
 class Arbeitnow:
     name = "arbeitnow"
     kind = "aggregator"
     url = "https://www.arbeitnow.com/api/job-board-api"
+    VISA_URL = "https://www.arbeitnow.com/visa-sponsorship-jobs"
+    VISA_PAGES = 20          # ~14 pages of ~55 in December 2026
+    API_PAGES = 25           # 300 per page, newest first
 
     def fetch(self, http: Http, ctx: SourceContext) -> FetchOutcome:
         out = FetchOutcome(sink=ctx.sink)
 
+        def posting(j: dict, visa: bool = False) -> Posting:
+            loc = j.get("location")
+            desc = html_to_text(j.get("description"))
+            return Posting(
+                source=self.name,
+                kind="aggregator",
+                source_job_id=j.get("slug") or short_hash(j.get("url", "")),
+                company=j.get("company_name") or "",
+                title=j.get("title") or "",
+                url=j.get("url") or "",
+                # arbeitnow lists it under visa sponsorship: said in the text the prefilter and labels read
+                description=(VISA_NOTE + desc) if visa else desc,
+                location=loc,
+                country=country_from_location(loc) or "DE",  # a German job board: unstated country is DE
+                remote="remote" if j.get("remote") else None,
+                posted_at=iso_utc(j.get("created_at")),
+                extra={"tags": j.get("tags"), "visa_sponsorship": visa or None},
+            )
+
         def unit():
-            data = http.get_json(self.url)
-            for j in data.get("data", []):
-                loc = j.get("location")
-                out.postings.append(
-                    Posting(
-                        source=self.name,
-                        kind="aggregator",
-                        source_job_id=j.get("slug") or short_hash(j.get("url", "")),
-                        company=j.get("company_name") or "",
-                        title=j.get("title") or "",
-                        url=j.get("url") or "",
-                        description=html_to_text(j.get("description")),
-                        location=loc,
-                        country=country_from_location(loc) or "DE",  # a German job board: unstated country is DE
-                        remote="remote" if j.get("remote") else None,
-                        posted_at=iso_utc(j.get("created_at")),
-                        extra={"tags": j.get("tags")},
-                    )
-                )
+            for j in http.get_json(self.url).get("data", []):
+                out.postings.append(posting(j))
 
         out.run_unit("page1", unit)
+
+        def visa():
+            # The owner, 2026-12-07: every job arbeitnow lists under visa sponsorship (~750 over 14 pages,
+            # the API ignores that filter). The listing gives the slugs; the API pages give the text.
+            wanted: set[str] = set()
+            for page in range(1, self.VISA_PAGES + 1):
+                html = http.get_text(self.VISA_URL, {"page": page})
+                found = set(re.findall(r'href="https://www\.arbeitnow\.com/jobs/companies/[^/"]+/([^/"?#]+)"',
+                                       html))
+                if not found:
+                    break
+                wanted |= found
+            seen = {p.source_job_id for p in out.postings}
+            for page in range(2, self.API_PAGES + 1):
+                if not (wanted - seen):
+                    break
+                data = http.get_json(self.url, {"page": page}).get("data", [])
+                if not data:
+                    break
+                for j in data:
+                    slug = j.get("slug") or ""
+                    if slug in wanted and slug not in seen:
+                        out.postings.append(posting(j, visa=True))
+                        seen.add(slug)
+            for p in out.postings:            # page 1 jobs that are on the visa listing too
+                if p.source_job_id in wanted and not p.extra.get("visa_sponsorship"):
+                    p.extra["visa_sponsorship"] = True
+                    p.description = VISA_NOTE + p.description
+
+        out.run_unit("visa", visa)
         return out
 
 

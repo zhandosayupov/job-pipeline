@@ -241,7 +241,8 @@ def _run_collect(cfg: AppConfig, conn, args) -> int:
     from .services.collect import Collector
 
     h = cfg.sources.http
-    http = Http(user_agent=h.user_agent, min_interval_s=h.min_interval_s, timeout_s=h.timeout_s,
+    http = Http(user_agent=h.user_agent, min_interval_s=h.min_interval_s, host_intervals=h.host_intervals,
+                timeout_s=h.timeout_s,
                 respect_robots=h.respect_robots)
     only = args.sources.split(",") if args.sources else None
     notifier = _notifier(cfg)

@@ -100,3 +100,51 @@ def test_per_host_pacing():
     http.get_text("https://x.test/a")
     http.get_text("https://x.test/b")
     assert sleeps and all(0 < s <= 1.0 for s in sleeps)
+
+
+def test_a_slow_host_gets_its_own_interval():
+    import httpx
+
+    from jobpipe.adapters.http import Http
+
+    clock = {"t": 0.0}
+    slept = []
+    h = Http(httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={}))),
+             min_interval_s=1.0, host_intervals={"slow.example": 3.0}, respect_robots=False,
+             sleep=lambda s: (slept.append(s), clock.__setitem__("t", clock["t"] + s)),
+             monotonic=lambda: clock["t"])
+    h.get_json("https://slow.example/a")
+    h.get_json("https://slow.example/b")
+    h.get_json("https://fast.example/a")
+    h.get_json("https://fast.example/b")
+    assert slept == [3.0, 1.0]
+
+
+def test_arbeitnow_collects_its_visa_sponsorship_listing():
+    import httpx
+
+    from jobpipe.adapters.http import Http
+    from jobpipe.adapters.sources.aggregators import Arbeitnow
+    from jobpipe.adapters.sources.base import SourceContext
+
+    def job(slug):
+        return {"slug": slug, "company_name": "Acme", "title": "C++ Engineer", "url": f"https://x/{slug}",
+                "description": "<p>Build things.</p>", "location": "Berlin", "remote": False,
+                "created_at": 1796000000, "tags": []}
+
+    def handle(req):
+        if req.url.path == "/visa-sponsorship-jobs":
+            if req.url.params.get("page") == "1":
+                return httpx.Response(200, text='<a href="https://www.arbeitnow.com/jobs/companies/acme/old-1">'
+                                                 '</a><a href="https://www.arbeitnow.com/jobs/companies/acme/new-2"></a>')
+            return httpx.Response(200, text="<p>no jobs</p>")
+        page = req.url.params.get("page")
+        data = [job("new-2"), job("plain-3")] if page is None else [job("old-1")] if page == "2" else []
+        return httpx.Response(200, json={"data": data})
+
+    http = Http(httpx.Client(transport=httpx.MockTransport(handle)), respect_robots=False, sleep=lambda s: None)
+    out = Arbeitnow().fetch(http, SourceContext())
+    visa = {p.source_job_id for p in out.postings if p.extra.get("visa_sponsorship")}
+    assert visa == {"new-2", "old-1"}
+    assert {p.source_job_id for p in out.postings} == {"new-2", "plain-3", "old-1"}
+    assert next(p for p in out.postings if p.source_job_id == "old-1").description.startswith("Visa sponsorship")
