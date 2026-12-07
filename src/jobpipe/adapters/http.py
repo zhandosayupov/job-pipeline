@@ -32,6 +32,7 @@ class Http:
         *,
         user_agent: str = DEFAULT_UA,
         min_interval_s: float = 1.0,
+        host_intervals: dict[str, float] | None = None,
         retries: int = 2,
         timeout_s: float = 30,
         respect_robots: bool = True,
@@ -42,6 +43,7 @@ class Http:
         self.headers = {"User-Agent": user_agent}
         self.user_agent = user_agent
         self.min_interval_s = min_interval_s
+        self.host_intervals = host_intervals or {}   # slower hosts: arbeitnow answered 429 at 1 s (2026-12-07)
         self.retries = retries
         self.timeout_s = timeout_s
         self.respect_robots = respect_robots
@@ -76,7 +78,8 @@ class Http:
     def _pace(self, host: str) -> None:
         last = self._last.get(host)
         if last is not None:
-            wait = self.min_interval_s - (self.monotonic() - last)
+            interval = self.host_intervals.get(host, self.min_interval_s)
+            wait = interval - (self.monotonic() - last)
             if wait > 0:
                 self.sleep(wait)
         self._last[host] = self.monotonic()

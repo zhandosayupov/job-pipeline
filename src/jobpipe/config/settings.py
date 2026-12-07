@@ -349,6 +349,8 @@ class SourceCfg(_Model):
 class SourcesHttpCfg(_Model):
     user_agent: str = "jobpipe/0.1 (+https://github.com/zhandosayupov/job-pipeline)"
     min_interval_s: float = 1.0      # per host
+    # per-host overrides (seconds between requests); arbeitnow rate-limits deep paging
+    host_intervals: dict[str, float] = Field(default_factory=lambda: {"www.arbeitnow.com": 3.0})
     timeout_s: float = 30
     respect_robots: bool = True
 
