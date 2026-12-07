@@ -281,3 +281,17 @@ def test_protected_queue_skips_noise_below_its_threshold(app_cfg, clock):
     job(conn, clock, "lo", score=20, company="Optiver", protected=1, url=gh + "2")
     assert app_cfg.settings.label.protected_min_score == 35
     assert [r["id"] for r in cards.todo_rows(conn, app_cfg, protected=True)] == ["hi"]
+
+
+def test_todo_hides_companies_whose_application_limit_is_used(app_cfg, clock):
+    # The owner, 2026-12-07: a company over its limit is not even offered until the cooldown ends.
+    conn = open_db(app_cfg.paths.db_path, clock)
+    app_cfg.policy.auto_approve_min_score = None
+    app_cfg.policy.company_caps = {"acme": {"max": 1, "days": 180}}
+    gh = "https://boards.greenhouse.io/acme/jobs/"
+    job(conn, clock, "sent", score=70, url=gh + "1")
+    create_entity(conn, clock, "application", "app:sent", columns={"job_id": "sent", "idempotency_key": "k"})
+    conn.execute("UPDATE applications SET state = 'applied'")
+    job(conn, clock, "more", score=70, url=gh + "2")
+    job(conn, clock, "beta", score=70, company="Beta", url=gh + "3")
+    assert [r["id"] for r in cards.todo_rows(conn, app_cfg)] == ["beta"]
