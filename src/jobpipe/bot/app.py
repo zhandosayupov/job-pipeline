@@ -34,6 +34,21 @@ from ..services import control
 from ..services.queue import Queue
 from . import status as status_mod
 
+_UI_POOL = None
+
+
+def _ui(fn, *args):
+    """Run a bot handler's work on the bot's own threads. The worker API in the same process shares the
+    default pool, and its long calls (form answers, up to 40 s) made taps wait past Telegram's 15 s:
+    «Разобрать» did nothing (2026-12-07)."""
+    global _UI_POOL
+    if _UI_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        _UI_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bot-ui")
+    return asyncio.get_running_loop().run_in_executor(_UI_POOL, lambda: fn(*args))
+
+
 log = logging.getLogger(__name__)
 
 COMMANDS = [
@@ -555,57 +570,57 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
 
     @dp.message(Command("status"))
     async def _status(message: Message) -> None:
-        await message.answer(await asyncio.to_thread(service.status_text))
+        await message.answer(await _ui(service.status_text))
 
     @dp.message(Command("view"))
     async def _view(message: Message) -> None:
-        await message.answer(await asyncio.to_thread(service.view, True))
+        await message.answer(await _ui(service.view, True))
 
     @dp.message(Command("hide"))
     async def _hide(message: Message) -> None:
-        await message.answer(await asyncio.to_thread(service.view, False))
+        await message.answer(await _ui(service.view, False))
 
     @dp.message(Command("pause"))
     async def _pause(message: Message) -> None:
-        await message.answer(await asyncio.to_thread(service.pause))
+        await message.answer(await _ui(service.pause))
 
     @dp.message(Command("resume"))
     async def _resume(message: Message) -> None:
-        await message.answer(await asyncio.to_thread(service.resume))
+        await message.answer(await _ui(service.resume))
 
     @dp.message(Command("protect"))
     async def _protect(message: Message, command: CommandObject) -> None:
-        await message.answer(await asyncio.to_thread(service.protect, command.args or ""))
+        await message.answer(await _ui(service.protect, command.args or ""))
 
     @dp.message(Command("unprotect"))
     async def _unprotect(message: Message, command: CommandObject) -> None:
-        await message.answer(await asyncio.to_thread(service.unprotect, command.args or ""))
+        await message.answer(await _ui(service.unprotect, command.args or ""))
 
     @dp.message(Command("dryrun"))
     async def _dryrun(message: Message, command: CommandObject) -> None:
         parts = (command.args or "").split()
-        await message.answer(await asyncio.to_thread(service.dryrun, parts[0] if parts else "",
+        await message.answer(await _ui(service.dryrun, parts[0] if parts else "",
                                                      parts[1] if len(parts) > 1 else ""))
 
     @dp.message(Command("sources"))
     async def _sources(message: Message) -> None:
-        await message.answer(await asyncio.to_thread(service.sources_text))
+        await message.answer(await _ui(service.sources_text))
 
     @dp.message(Command("shortlist"))
     async def _shortlist(message: Message) -> None:
-        await message.answer(await asyncio.to_thread(service.shortlist_text), disable_web_page_preview=True)
+        await message.answer(await _ui(service.shortlist_text), disable_web_page_preview=True)
 
     @dp.message(Command("funnel"))
     async def _funnel(message: Message) -> None:
-        await message.answer(await asyncio.to_thread(service.funnel_text))
+        await message.answer(await _ui(service.funnel_text))
 
     @dp.message(Command("reload"))
     async def _reload(message: Message) -> None:
-        await message.answer(await asyncio.to_thread(service.reload))
+        await message.answer(await _ui(service.reload))
 
     @dp.message(Command("rate"))
     async def _rate(message: Message) -> None:
-        card = await asyncio.to_thread(service.rate_next)
+        card = await _ui(service.rate_next)
         if card is None:
             await message.answer("Нечего оценивать: размеченных вакансий нет или все уже оценены.")
             return
@@ -625,12 +640,12 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
 
     @dp.message(Command("questions"))
     async def _questions(message: Message) -> None:
-        text, buttons = await asyncio.to_thread(service.question, "next")
+        text, buttons = await _ui(service.question, "next")
         await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None)
 
     @dp.message(Command("pending"))
     async def _pending(message: Message) -> None:
-        text, buttons = await asyncio.to_thread(service.pending)
+        text, buttons = await _ui(service.pending)
         await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None,
                              disable_web_page_preview=True)
 
@@ -638,23 +653,23 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     async def _pending_button(cb: CallbackQuery) -> None:
         _, action, rowid = cb.data.split(":", 2)
         if action == "shot":                        # the page after the click; the card stays as it is
-            path = await asyncio.to_thread(service.pending_screenshot, int(rowid))
+            path = await _ui(service.pending_screenshot, int(rowid))
             await cb.answer("" if path else "Скриншота нет")
             if path and cb.message is not None:
                 await cb.message.reply_photo(FSInputFile(path), caption="Страница после нажатия «отправить»")
             return
-        text, buttons = await asyncio.to_thread(service.pending, action, int(rowid))
+        text, buttons = await _ui(service.pending, action, int(rowid))
         await _show_in_place(cb, text, buttons)
 
     @dp.message(Command("protected"))
     async def _todo_protected(message: Message) -> None:
-        text, buttons = await asyncio.to_thread(service.todo, "next", 0, True)
+        text, buttons = await _ui(service.todo, "next", 0, True)
         await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None,
                              disable_web_page_preview=True)
 
     @dp.message(Command("todo"))
     async def _todo(message: Message) -> None:
-        text, buttons = await asyncio.to_thread(service.todo)
+        text, buttons = await _ui(service.todo)
         await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None,
                              disable_web_page_preview=True)
 
@@ -677,13 +692,13 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     @dp.callback_query(F.data.startswith("t:") | F.data.startswith("tp:"))
     async def _todo_button(cb: CallbackQuery) -> None:
         pool, action, rowid = cb.data.split(":", 2)
-        text, buttons = await asyncio.to_thread(service.todo, action, int(rowid), pool == "tp")
+        text, buttons = await _ui(service.todo, action, int(rowid), pool == "tp")
         await _show_in_place(cb, text, buttons)
 
     @dp.callback_query(F.data.startswith("u:"))
     async def _undo_button(cb: CallbackQuery) -> None:
         _, action, rowid = cb.data.split(":", 2)
-        text, buttons = await asyncio.to_thread(service.undo, action, int(rowid))
+        text, buttons = await _ui(service.undo, action, int(rowid))
         await _show_in_place(cb, text, buttons)
 
     @dp.callback_query(F.data.startswith("q:"))
@@ -691,7 +706,7 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
         parts = cb.data.split(":")
         action, qid = parts[1], int(parts[2])
         idx = int(parts[3]) if len(parts) > 3 else None
-        text, buttons = await asyncio.to_thread(service.question, action, qid, idx)
+        text, buttons = await _ui(service.question, action, qid, idx)
         if action == "t":
             await cb.answer()
             if cb.message is not None:
@@ -701,7 +716,7 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
 
     @dp.callback_query(F.data.startswith("c:"))
     async def _code_button(cb: CallbackQuery) -> None:
-        result = await asyncio.to_thread(service.code_decision, cb.data.split(":")[1])
+        result = await _ui(service.code_decision, cb.data.split(":")[1])
         await cb.answer(result[:190])
         await _append_result(cb, result)
 
@@ -714,7 +729,7 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     async def _job_button(cb: CallbackQuery) -> None:
         """Older job cards: the card itself shows the result and a «Вернуть» button."""
         _, action, rowid = cb.data.split(":", 2)
-        result = await asyncio.to_thread(service.job_action, action, int(rowid))
+        result = await _ui(service.job_action, action, int(rowid))
         await cb.answer(result[:190])
         if cb.message is not None:
             undo = [[("↩️ Вернуть", f"u:{action}:{rowid}")]] if action in ("go", "draft", "skip") else []
@@ -729,41 +744,41 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     @dp.callback_query(F.data.startswith("a:"))
     async def _app_button(cb: CallbackQuery) -> None:
         _, action, rowid = cb.data.split(":", 2)
-        result = await asyncio.to_thread(service.app_action, action, int(rowid))
+        result = await _ui(service.app_action, action, int(rowid))
         await cb.answer(result[:190])
         await _append_result(cb, result)
 
     @dp.callback_query(F.data.startswith("s:"))
     async def _submit_button(cb: CallbackQuery) -> None:
         _, action, rowid = cb.data.split(":", 2)
-        result = await asyncio.to_thread(service.submit_decision, action, int(rowid))
+        result = await _ui(service.submit_decision, action, int(rowid))
         await cb.answer(result[:190])
         await _append_result(cb, result)
 
     @dp.callback_query(F.data.startswith("m:"))
     async def _message_button(cb: CallbackQuery) -> None:
         _, action, rowid = cb.data.split(":", 2)
-        result = await asyncio.to_thread(service.message_decision, action, int(rowid))
+        result = await _ui(service.message_decision, action, int(rowid))
         await cb.answer(result[:190])
         await _append_result(cb, result)
 
     @dp.message(Command("wa"))
     async def _wa(message: Message, command: CommandObject) -> None:
         raw = (message.text or "").split(maxsplit=1)[1] if len((message.text or "").split(maxsplit=1)) > 1 else ""
-        await message.answer(await asyncio.to_thread(service.whatsapp, raw), disable_web_page_preview=True)
+        await message.answer(await _ui(service.whatsapp, raw), disable_web_page_preview=True)
 
     @dp.message(Command("inbox"))
     async def _inbox(message: Message) -> None:
-        await message.answer(await asyncio.to_thread(service.inbox_text), disable_web_page_preview=True)
+        await message.answer(await _ui(service.inbox_text), disable_web_page_preview=True)
 
     @dp.callback_query(F.data.startswith("r:"))
     async def _rate_button(cb: CallbackQuery) -> None:
         _, vote, rowid = cb.data.split(":", 2)
-        result = await asyncio.to_thread(service.rate, vote, int(rowid))
+        result = await _ui(service.rate, vote, int(rowid))
         await cb.answer(result[:190])
         if cb.message is not None:
             await cb.message.edit_reply_markup(reply_markup=None)
-            nxt = await asyncio.to_thread(service.rate_next)
+            nxt = await _ui(service.rate_next)
             if nxt is None:
                 await cb.message.answer(result + "\nВсё оценено.")
             else:
@@ -773,13 +788,13 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     async def _plain(message: Message) -> None:
         """Plain text: the answer to a form question, the value for a pending «✍️ Заполнить», else a hint."""
         # «✍️ Текстом» on a question is an explicit request: it wins over a code prompt.
-        if await asyncio.to_thread(service.question_text_pending):
-            text, buttons = await asyncio.to_thread(service.question_text, message.text or "")
+        if await _ui(service.question_text_pending):
+            text, buttons = await _ui(service.question_text, message.text or "")
             await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None)
-        elif await asyncio.to_thread(service.code_pending):
-            await message.answer(await asyncio.to_thread(service.take_owner_code, message.text or ""))
-        elif await asyncio.to_thread(service.fill_pending):
-            text, buttons = await asyncio.to_thread(service.fill, message.text or "")
+        elif await _ui(service.code_pending):
+            await message.answer(await _ui(service.take_owner_code, message.text or ""))
+        elif await _ui(service.fill_pending):
+            text, buttons = await _ui(service.fill, message.text or "")
             await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None,
                                  disable_web_page_preview=True)
         else:
@@ -796,7 +811,7 @@ def _keyboard(buttons) -> InlineKeyboardMarkup:
 def build_web_app(service: BotService, worker_api=None) -> web.Application:
     async def healthz(request: web.Request) -> web.Response:
         try:
-            body = await asyncio.to_thread(service.health)
+            body = await _ui(service.health)
         except Exception as e:  # the endpoint must answer even when the DB is broken
             body = {"ok": False, "error": type(e).__name__}
         return web.json_response(body, status=200 if body.get("ok") else 503, dumps=json.dumps)
@@ -844,7 +859,7 @@ async def run_bot(cfg: AppConfig) -> None:
 
     try:
         await bot.set_my_commands(COMMANDS)
-        await asyncio.to_thread(service.refresh_dashboard)     # no "started" message: the pin shows it
+        await _ui(service.refresh_dashboard)     # no "started" message: the pin shows it
     except Exception:
         log.exception("startup message failed")
     try:
