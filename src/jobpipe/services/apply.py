@@ -132,7 +132,9 @@ SENT_STATES = ("submitting", "submit_unknown", "applied", "replied", "screening"
 
 
 def company_cap(cfg: AppConfig, company: str | None) -> dict | None:
-    return cfg.policy.company_caps.get((company or "").strip().lower())
+    """The company's own limit, else `default` for every company (the owner, 2026-12-07: no flooding)."""
+    caps = cfg.policy.company_caps
+    return caps.get((company or "").strip().lower()) or (caps.get("default") if company else None)
 
 
 def slots_left(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, company: str | None,

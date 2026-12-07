@@ -185,6 +185,8 @@ class PolicyCfg(_Model):
         # "can only process a limited number of applications per candidate within a 180-day period" (e-mails
         # 2026-12-06, after 59 sent; the number is not given)
         "anthropic": {"max": 5, "days": 180},
+        # every other company: Supabase, ClickHouse and Canonical got 21-29 each before any cap (2026-12-07)
+        "default": {"max": 5, "days": 180},
     })
     # Messages touching these never go out without Approve, whatever the configured level.
     sensitive_topics: list[str] = Field(default_factory=lambda: [

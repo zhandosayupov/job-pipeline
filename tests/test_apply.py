@@ -1593,3 +1593,9 @@ def test_employment_block_comes_from_the_kb_roles():
     assert got["#company-name-0"] == j.employer and got["#start-date-year-0"] == j.start[:4]
     if "-" in j.start:
         assert got["#start-date-month-0"] in fields[2].options
+
+
+def test_every_company_has_the_default_cap(app_cfg):
+    app_cfg.policy.company_caps = {"openai": {"max": 5, "days": 180}, "default": {"max": 5, "days": 180}}
+    assert ap.company_cap(app_cfg, "Supabase") == {"max": 5, "days": 180}
+    assert ap.company_cap(app_cfg, "") is None
