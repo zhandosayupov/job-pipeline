@@ -146,7 +146,11 @@ def cap_allows(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, app_id: s
     marks = ", ".join("?" for _ in SENT_STATES)
     used = conn.execute(
         f"SELECT COUNT(*) FROM applications a JOIN jobs j ON j.id = a.job_id WHERE lower(trim(j.company)) = ? "
-        f"AND a.state IN ({marks}) AND a.id != ? AND a.updated_at >= ?",
+        # The window runs from when it was sent, not from its last status change: a rejection must not
+        # push the cooldown out (the owner, 2026-12-07: apply again as soon as the cooldown ends).
+        f"AND a.state IN ({marks}) AND a.id != ? AND COALESCE((SELECT MIN(e.ts) FROM events e "
+        f"WHERE e.entity = 'application' AND e.entity_id = a.id AND e.to_state IN ('submitting', 'applied')), "
+        f"a.updated_at) >= ?",
         ((job["company"] or "").strip().lower(), *SENT_STATES, app_id, since)).fetchone()[0]
     left = int(cap.get("max", 0)) - used
     if left <= 0:
