@@ -170,6 +170,40 @@ def test_funnel_groups_answers(env, clock):
     assert text.startswith("sent applications: 4") and "senior" in text
 
 
+def _ack(conn, clock, jid):
+    now = iso(clock.now())
+    conn.execute("INSERT INTO conversations (id, application_id, channel, state, created_at, updated_at) "
+                 "VALUES (?, ?, 'gmail', 'waiting', ?, ?)", (f"c:{jid}", f"app:{jid}", now, now))
+    conn.execute("INSERT INTO messages (id, conversation_id, channel, direction, ext_id, ts, category, created_at) "
+                 "VALUES (?, ?, 'gmail', 'in', ?, ?, 'ack', ?)", (f"m:{jid}", f"c:{jid}", f"<{jid}>", now, now))
+
+
+def test_funnel_delivery(env, clock):
+    conn, _, _ = env
+    mid = {"level": "mid", "track": "hft", "score": 75, "breakdown": {"legal": 25}}
+    _sent(conn, clock, "a", "applied", mid)          # an "application received" mail came
+    _ack(conn, clock, "a")
+    _sent(conn, clock, "b", "rejected", mid)         # a rejection proves it arrived
+    _sent(conn, clock, "c", "applied", mid)          # nothing from the company
+    _sent(conn, clock, "d", "ghosted", mid)
+    _sent(conn, clock, "e", "submit_unknown", mid)   # the submit itself is in doubt: still counted as sent
+    out = funnel.funnel(conn)
+    assert {k: g.sent for k, g in out["delivery"].items()} == {"confirmed": 2, "unconfirmed": 2, "unknown": 1}
+    assert out["level"]["mid"].sent == 5 and out["level"]["mid"].confirmed == 2
+    assert out["level"]["mid"].silent == 4        # an ack is not an answer
+    text = funnel.render(out)
+    assert "delivery confirmed: 2 of 5" in text.splitlines()[1]
+
+
+@pytest.mark.parametrize("state,acked,want", [
+    ("applied", True, "confirmed"), ("interview", False, "confirmed"), ("rejected", False, "confirmed"),
+    ("applied", False, "unconfirmed"), ("ghosted", False, "unconfirmed"), ("submit_unknown", False, "unknown"),
+    ("submit_unknown", True, "confirmed"),
+])
+def test_delivery_bucket(state, acked, want):
+    assert funnel.delivery(state, acked) == want
+
+
 def test_v2_prompts_render():
     store = PromptStore(REPO / "prompts")
     _, msgs = store.render("label", "v2", {"profile": "p", "work_authorized": "KZ", "jobs": "[]"})
