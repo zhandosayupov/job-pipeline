@@ -222,8 +222,12 @@ _YEARS_EN = [
     re.compile(_N + r"\s*(?:\+|plus)?\s*(?:-|–|to)?\s*(?:\d{1,2}\s*)?\+?\s*(?:years?|yrs?)['’]?\s*(?:of\s+)?"
                r"(?:[\w+#./]+[\s,/-]+){0,5}?(?:experience|exp\b|industry|professional|hands-on|in\s+(?:software|c\+\+|backend|"
                r"development|engineering|production|a\s+similar))", re.I),
-    re.compile(r"(?:at\s+least|minimum\s+(?:of\s+)?|min\.?\s+|over|more\s+than)\s*" + _N +
+    re.compile(r"(?:at\s+least|minimum\s+(?:of\s+)?|min\.?\s+)\s*" + _N +
                r"\s*\+?\s*(?:years?|yrs?)", re.I),
+    # "over 5 years" / "more than 5 years" only when tied to experience: "founded over 15 years ago",
+    # "more than 10 years in the market" and "for more than 12 years we have..." describe the company.
+    re.compile(r"(?:over|more\s+than)\s*" + _N + r"\s*\+?\s*(?:years?|yrs?)['’]?\s*(?:of\s+)?"
+               r"(?:[\w+#./]+[\s,/-]+){0,3}?(?:experience|exp\b|professional|industry|hands-on)", re.I),
     re.compile(r"experience\s*(?:of|:|-|–)?\s*" + _N + r"\s*\+?\s*(?:years?|yrs?)", re.I),
     # "5+ years of C++", "4+ years with Kafka": the plus sign marks a requirement; "in the market"
     # or "in business" (a company's age) does not count.
@@ -237,8 +241,8 @@ _YEARS_RU = [
     re.compile(r"(?:от|не\s+менее|более|свыше)\s*(\d{1,2})(?:-?х)?\s*(?:лет|года?)[^.\n]{0,40}?опыт", re.I),
     re.compile(r"(\d{1,2})\s*\+\s*(?:лет|года?)[^.\n]{0,30}?опыт", re.I),
 ]
-_PREFERRED = re.compile(r"prefer|nice to have|bonus|plus\b|ideally|desirable|будет плюсом|желательно|преимущество",
-                        re.I)
+_PREFERRED = re.compile(r"prefer|nice to have|bonus|\b(?:a|big|huge)\s+plus\b|ideally|desirable|"
+                        r"будет плюсом|желательно|преимущество", re.I)
 
 
 def _num(s: str) -> int:
