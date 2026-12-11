@@ -11,7 +11,7 @@ Environment=JOBPIPE_SECRETS=/etc/jobpipe/secrets.env
 Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/opt/jobpipe
 ExecStart=/opt/jobpipe/.venv/bin/jobpipe run collect
-TimeoutStartSec=1200
+TimeoutStartSec=3000
 MemoryMax=450M
 NoNewPrivileges=true
 ProtectSystem=strict

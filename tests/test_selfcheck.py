@@ -2,6 +2,7 @@
 reply L2 is earned by clean approvals."""
 from jobpipe.adapters.notifier.telegram import RecordingNotifier
 from jobpipe.adapters.storage.db import open_db
+from jobpipe.clock import iso
 from jobpipe.config.settings import PolicyCfg
 from jobpipe.services import control, selfcheck
 from jobpipe.services.backup import backup_db, verify_restore
@@ -54,6 +55,15 @@ def test_stale_worker_dead_task_and_unknown_effect(app_cfg, clock):
     se.mark("k", "unknown")
     bad = names(selfcheck.gather(conn, clock, app_cfg), ok=False)
     assert {"worker.laptop", "dead_tasks", "side_effects"} <= bad
+
+
+def test_superseded_scan_is_not_a_dead_task(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    q = Queue(conn, clock, app_cfg.settings.queue)
+    tid, _ = q.enqueue("scan.web", max_attempts=1)
+    conn.execute("UPDATE tasks SET status = 'dead', last_error = 'superseded by a newer scan', updated_at = ? "
+                 "WHERE id = ?", (iso(clock.now()), tid))
+    assert "dead_tasks" not in names(selfcheck.gather(conn, clock, app_cfg), ok=False)
 
 
 def test_backup_check_and_restore_test(app_cfg, clock, tmp_path):
