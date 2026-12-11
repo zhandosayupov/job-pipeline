@@ -1,11 +1,14 @@
 """`jobpipe funnel` and `jobpipe jobs regate`: what gets answers, and the backlog under the gates.
 
-funnel: every sent application, grouped by one dimension at a time (platform, track, level,
-legal points, required years, score band, posting age when sent, resume variant). Per group:
-sent, any reply from a person (replied / screening / interview / offer), rejected, silent
-(applied / ghosted). It reads only the local database, prints counts and nothing personal, and
-answers the question "which kind of application is worth sending" from the owner's own data,
-not from advice.
+funnel: every sent application, grouped by one dimension at a time (platform, track, level, legal
+points, required years, score band, posting age when sent, resume variant). Per group: sent, any
+reply from a person (replied / screening / interview / offer), rejected, silent (applied / ghosted),
+and confirmed: the company's side shows the application arrived (an "application received" mail, or
+any reply or rejection). A low confirmed share means the submits themselves fail, and no targeting
+change will fix that. Applications in submit_unknown (the worker could not tell whether the submit
+went through) are not counted as sent or in any rate; their number is printed on its own line. It
+reads only the local database, prints counts and nothing personal, and answers the question "which
+kind of application is worth sending" from the owner's own data, not from advice.
 
 regate: jobs labeled before the hard gates existed (label.senior_tracks, label.min_legal,
 filters.max_required_years) are still on the shortlist. regate moves the ones that fail a gate,
@@ -28,8 +31,9 @@ from .label import gate
 from .prefilter import first_match
 
 SENT = ("applied", "replied", "screening", "interview", "offer", "rejected", "ghosted")
+UNKNOWN = "submit_unknown"   # never counted as sent; see submit_unknown()
 ANSWERED = ("replied", "screening", "interview", "offer")
-DIMENSIONS = ("platform", "track", "level", "legal", "years", "score", "age", "variant", "country")
+DIMENSIONS = ("platform", "track", "level", "legal", "years", "score", "age", "variant", "country", "delivery")
 
 
 def _band(v: int | None, edges: tuple[int, ...], unit: str = "") -> str:
@@ -45,8 +49,25 @@ def _band(v: int | None, edges: tuple[int, ...], unit: str = "") -> str:
 
 def _sent_at(conn: sqlite3.Connection, app_id: str) -> str | None:
     r = conn.execute("SELECT MIN(ts) FROM events WHERE entity = 'application' AND entity_id = ? "
-                     "AND to_state = 'applied'", (app_id,)).fetchone()
+                     "AND to_state IN ('submitting', 'applied')", (app_id,)).fetchone()
     return r[0] if r else None
+
+
+def _acked(conn: sqlite3.Connection) -> set[str]:
+    """Applications with an "application received" mail in their conversation (triage category ack)."""
+    return {r[0] for r in conn.execute(
+        "SELECT DISTINCT c.application_id FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+        "WHERE m.category = 'ack' AND c.application_id IS NOT NULL").fetchall()}
+
+
+def delivery(state: str, acked: bool) -> str:
+    """For a sent application: confirmed when the company's side shows it arrived, else unconfirmed."""
+    return "confirmed" if acked or state in (*ANSWERED, "rejected") else "unconfirmed"
+
+
+def submit_unknown(conn: sqlite3.Connection) -> int:
+    """Applications whose submit outcome is unknown: reported apart, never counted as sent."""
+    return conn.execute("SELECT COUNT(*) FROM applications WHERE state = ?", (UNKNOWN,)).fetchone()[0]
 
 
 def _age_days(posted: str | None, sent: str | None) -> int | None:
@@ -62,9 +83,11 @@ def _age_days(posted: str | None, sent: str | None) -> int | None:
     return max(0, int((b - a).total_seconds() // 86400))
 
 
-def group_key(dim: str, row: sqlite3.Row, conn: sqlite3.Connection) -> str:
+def group_key(dim: str, row: sqlite3.Row, conn: sqlite3.Connection, acked: set[str] | None = None) -> str:
     from .apply import platform_of
 
+    if dim == "delivery":
+        return delivery(row["state"], row["aid"] in (acked or set()))
     data = json.loads(row["jdata"] or "{}")
     lab = data.get("label") or {}
     if dim == "platform":
@@ -95,6 +118,7 @@ class Group:
     answered: int = 0
     rejected: int = 0
     silent: int = 0
+    confirmed: int = 0
 
 
 def funnel(conn: sqlite3.Connection, dims: tuple[str, ...] = DIMENSIONS) -> dict[str, dict[str, Group]]:
@@ -102,12 +126,15 @@ def funnel(conn: sqlite3.Connection, dims: tuple[str, ...] = DIMENSIONS) -> dict
         "SELECT a.id AS aid, a.state, j.url, j.source, j.country, j.posted_at, j.data_json AS jdata "
         f"FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.state IN ({','.join('?' * len(SENT))})",
         SENT).fetchall()
+    acked = _acked(conn)
     out: dict[str, dict[str, Group]] = {}
     for dim in dims:
         groups: dict[str, Group] = defaultdict(Group)
         for r in rows:
-            g = groups[group_key(dim, r, conn)]
+            g = groups[group_key(dim, r, conn, acked)]
             g.sent += 1
+            if delivery(r["state"], r["aid"] in acked) == "confirmed":
+                g.confirmed += 1
             if r["state"] in ANSWERED:
                 g.answered += 1
             elif r["state"] == "rejected":
@@ -118,16 +145,23 @@ def funnel(conn: sqlite3.Connection, dims: tuple[str, ...] = DIMENSIONS) -> dict
     return out
 
 
-def render(result: dict[str, dict[str, Group]]) -> str:
+def render(result: dict[str, dict[str, Group]], unknown: int = 0) -> str:
     lines: list[str] = []
     for dim, groups in result.items():
         lines.append(f"\n{dim}")
-        lines.append(f"  {'group':14} {'sent':>5} {'answer':>7} {'reject':>7} {'silent':>7}")
+        lines.append(f"  {'group':14} {'sent':>5} {'answer':>7} {'reject':>7} {'silent':>7} {'confirmed':>9}")
         for key, g in sorted(groups.items(), key=lambda kv: -kv[1].sent):
             pct = f"{100 * g.answered / g.sent:.0f}%" if g.sent else "-"
-            lines.append(f"  {key[:14]:14} {g.sent:5} {g.answered:4} {pct:>3} {g.rejected:6} {g.silent:7}")
-    total = sum(g.sent for g in next(iter(result.values()), {}).values())
+            lines.append(f"  {key[:14]:14} {g.sent:5} {g.answered:4} {pct:>3} {g.rejected:6} {g.silent:7} "
+                         f"{g.confirmed:9}")
+    groups = next(iter(result.values()), {})
+    total = sum(g.sent for g in groups.values())
+    confirmed = sum(g.confirmed for g in groups.values())
     lines.insert(0, f"sent applications: {total} (answer = a reply from a person, screening, interview or offer)")
+    lines.insert(1, f"delivery confirmed: {confirmed} of {total} sent (an \"application received\" mail, a reply "
+                    "or a rejection)")
+    lines.insert(2, f"submit_unknown: {unknown} (the worker could not tell whether the submit went through; "
+                    "not counted above)")
     return "\n".join(lines)
 
 
