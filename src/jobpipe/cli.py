@@ -425,6 +425,14 @@ def cmd_jobs(cfg: AppConfig, args) -> int:
         back = Collector(conn, SystemClock(), cfg, None, None).refilter_dropped(days=args.days)
         print(f"{back} dropped job(s) pass the current filters and go on to labeling")
         return 0
+    if args.action == "regate":
+        from .services.funnel import regate
+
+        r = regate(conn, SystemClock(), cfg, dry_run=args.dry_run)
+        verb = "would move" if args.dry_run else "moved"
+        detail = ", ".join(f"{k} {v}" for k, v in sorted(r.reasons.items())) or "none"
+        print(f"{r.checked} shortlisted job(s) checked; {verb} {r.skipped} to skipped ({detail})")
+        return 0
     if args.action == "dropped":
         rows = conn.execute(
             "SELECT id, title, company, drop_rule, data_json FROM jobs WHERE state = 'dropped' "
@@ -440,6 +448,19 @@ def cmd_jobs(cfg: AppConfig, args) -> int:
     for r in conn.execute(q + " ORDER BY created_at DESC LIMIT ?", (*params, args.limit)).fetchall():
         mark = "*" if r["digested_at"] else " "
         print(f"{mark} {r['state']:11} {r['company'][:24]:24} {r['title'][:55]:55} {r['url']}")
+    return 0
+
+
+def cmd_funnel(cfg: AppConfig, args) -> int:
+    """Answer rate of sent applications by platform, track, level, legal, years, score, age, ..."""
+    from .services.funnel import DIMENSIONS, funnel, render
+
+    dims = tuple(args.by.split(",")) if args.by else DIMENSIONS
+    bad = [d for d in dims if d not in DIMENSIONS]
+    if bad:
+        print(f"unknown dimension(s): {', '.join(bad)}; choose from {', '.join(DIMENSIONS)}")
+        return 2
+    print(render(funnel(open_db(cfg.paths.db_path), dims)))
     return 0
 
 
@@ -621,11 +642,16 @@ def build_parser() -> argparse.ArgumentParser:
     kbp.set_defaults(fn=cmd_kb)
 
     jobs = sub.add_parser("jobs", help="inspect collected jobs")
-    jobs.add_argument("action", choices=["list", "dropped", "refilter"])
+    jobs.add_argument("action", choices=["list", "dropped", "refilter", "regate"])
+    jobs.add_argument("--dry-run", action="store_true", help="regate: only count")
     jobs.add_argument("--days", type=int, default=30, help="refilter: jobs dropped in the last N days")
     jobs.add_argument("--state")
     jobs.add_argument("--limit", type=int, default=30)
     jobs.set_defaults(fn=cmd_jobs)
+
+    fn = sub.add_parser("funnel", help="answer rate of sent applications, by segment")
+    fn.add_argument("--by", help="comma-separated: platform,track,level,legal,years,score,age,variant,country")
+    fn.set_defaults(fn=cmd_funnel)
 
     eff = sub.add_parser("effects", help="external actions whose outcome needs your decision")
     eff_sub = eff.add_subparsers(dest="action", required=True)

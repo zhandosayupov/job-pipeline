@@ -7,7 +7,8 @@
 * The LLM output is checked before it is trusted: breakdown values are clamped to the rubric, the
   freshness part is computed here from `posted_at` (not by the LLM), and every evidence quote must
   appear in the posting, else the field falls back to "unknown" (unknown stays null).
-* Then: score >= `shortlist_threshold` and action != skip -> `shortlisted`, else `skipped`.
+* Then: score >= `shortlist_threshold`, action != skip and no hard gate fails (`gate()`: seniority
+  outside `senior_tracks`, legal points below `min_legal`) -> `shortlisted`, else `skipped`.
   Protected companies are always shortlisted: they go to the owner, never further on their own.
 """
 from __future__ import annotations
@@ -143,6 +144,17 @@ def legal_cap(visa: str, remote_scope: str) -> int:
     return max(caps) if caps else LEGAL_UNKNOWN
 
 
+def gate(checked: dict, lc) -> str | None:
+    """The first hard gate a verified label fails, or None. Kept in the label as `gate`, so
+    `jobpipe funnel` and /shortlist can tell a gated job from a low score."""
+    if lc.senior_tracks is not None and checked.get("level") in ("senior", "staff") \
+            and checked.get("track") not in lc.senior_tracks:
+        return f"level:{checked.get('level')}"
+    if lc.min_legal is not None and checked["breakdown"]["legal"] < lc.min_legal:
+        return f"legal:{checked['breakdown']['legal']}"
+    return None
+
+
 @dataclass
 class LabelResult:
     labeled: int = 0
@@ -253,13 +265,17 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, router, notifier
             text = "\n".join(filter(None, [row["title"], row["location"], data.get("remote_text"),
                                            data.get("description")]))
             checked = verify(lab, text, row["posted_at"], now)
+            failed_gate = gate(checked, lc)
+            if failed_gate:
+                checked["gate"] = failed_gate
             data["label"] = checked
             conn.execute("UPDATE jobs SET data_json = ? WHERE id = ?",
                          (json.dumps(data, ensure_ascii=False), row["id"]))
             transition(conn, clock, "job", row["id"], "labeled", expected="prefiltered", actor="label",
                        data={"score": checked["score"], "action": checked["action"]})
             res.labeled += 1
-            keep = row["protected"] or (checked["score"] >= lc.shortlist_threshold and checked["action"] != "skip")
+            keep = row["protected"] or (checked["score"] >= lc.shortlist_threshold and checked["action"] != "skip"
+                                        and not failed_gate)
             if keep:
                 transition(conn, clock, "job", row["id"], "shortlisted", expected="labeled", actor="label")
                 res.shortlisted += 1
@@ -283,6 +299,7 @@ def _label_batch(cfg: AppConfig, router, batch: list[sqlite3.Row]) -> dict[str, 
             "id": key, "title": r["title"], "company": r["company"], "location": r["location"],
             "country": r["country"], "remote": data.get("remote_text"), "salary": data.get("salary"),
             "posted": (r["posted_at"] or "")[:10], "text": data.get("excerpt") or "",
+            "years": data.get("req_years"),
         })
     result = router.complete("label", {
         "profile": cfg.settings.label.profile,

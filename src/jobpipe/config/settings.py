@@ -89,6 +89,13 @@ class LabelCfg(_Model):
     todo_min_score: int = 60             # /todo: shortlisted jobs from this score wait for the owner
     protected_min_score: int = 35        # /protected: below this a protected company's job is noise (owner)
     max_cards_per_run: int = 10          # the rest stay on the shortlist (/shortlist, digest)
+    # Hard gates after scoring; a job that fails one is skipped whatever its score (protected
+    # companies still go to the owner). null = gate off.
+    # senior_tracks: a job labeled senior or staff is kept only in these tracks, e.g. [hft].
+    senior_tracks: list[str] | None = None
+    # min_legal: the label's legal points (0-25) must reach this; 9 drops "unknown" (8), an office in
+    # US/CA/AU with no visa word (3) and refused sponsorship (0), and keeps an office in Europe (10).
+    min_legal: int | None = None
     # Who the labels are for. Keep personal details here only, never in the repo.
     profile: str = ("Software engineer, about 3 years of C++ and backend experience. Prefers low-latency, "
                     "trading, search, infrastructure and distributed-systems roles.")
@@ -382,6 +389,11 @@ class FiltersCfg(_Model):
     title_exclude_exceptions: list[str] = Field(default_factory=list)
     text_exclude: list[str] = Field(default_factory=list)
     onsite_excluded_locations: list[str] = Field(default_factory=list)
+    # A posting that requires more years of experience than this is dropped (rule too_many_years)
+    # unless its title or company matches years_exceptions. null = no limit. The years are read
+    # from the full description ("5+ years of C++", "опыт от 5 лет"); a posting that names none passes.
+    max_required_years: int | None = None
+    years_exceptions: list[str] = Field(default_factory=list)
 
 
 # --- protected.yaml, label settings (S2) -----------------------------------------------

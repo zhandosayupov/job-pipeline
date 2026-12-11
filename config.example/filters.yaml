@@ -72,6 +72,16 @@ text_exclude:
   - гражданство рф
   - гражданство российской федерации
 
+# Years of experience the posting requires, read from its full text ("5+ years of C++", "опыт от 5 лет").
+# More than this drops the job (rule too_many_years) unless the title or company matches an exception.
+# A posting that names no number passes. null = no limit. Audit with `jobpipe jobs dropped`.
+max_required_years: 4
+years_exceptions:
+  - re:\bquant
+  - trading
+  - low latency
+  - low-latency
+
 # Onsite jobs here are dropped (remote ones are kept).
 onsite_excluded_locations:
   - russia

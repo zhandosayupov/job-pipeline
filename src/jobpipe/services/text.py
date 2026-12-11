@@ -210,6 +210,59 @@ def _evidence(text: str, m: re.Match, words: int = 15) -> str:
     return " ".join(snippet.split()[:words])
 
 
+# --- required experience ---------------------------------------------------------------
+
+_WORDNUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+            "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15}
+_N = r"(\d{1,2}|" + "|".join(_WORDNUM) + r")"
+# "5+ years of (professional) experience", "at least 5 years' experience", "5-7 years in C++ development",
+# "minimum of five years", "experience of 6+ years". Years must be tied to experience, so "a 10-year-old
+# company" or "founded 12 years ago" do not count.
+_YEARS_EN = [
+    re.compile(_N + r"\s*(?:\+|plus)?\s*(?:-|–|to)?\s*(?:\d{1,2}\s*)?\+?\s*(?:years?|yrs?)['’]?\s*(?:of\s+)?"
+               r"(?:[\w+#./]+[\s,/-]+){0,5}?(?:experience|exp\b|industry|professional|hands-on|in\s+(?:software|c\+\+|backend|"
+               r"development|engineering|production|a\s+similar))", re.I),
+    re.compile(r"(?:at\s+least|minimum\s+(?:of\s+)?|min\.?\s+|over|more\s+than)\s*" + _N +
+               r"\s*\+?\s*(?:years?|yrs?)", re.I),
+    re.compile(r"experience\s*(?:of|:|-|–)?\s*" + _N + r"\s*\+?\s*(?:years?|yrs?)", re.I),
+    # "5+ years of C++", "4+ years with Kafka": the plus sign marks a requirement; "in the market"
+    # or "in business" (a company's age) does not count.
+    re.compile(_N + r"\s*\+\s*(?:years?|yrs?)['’]?\s+(?:of|with|in|building|developing|writing|working)\s+"
+               r"(?!the\b|business|operation|the\s+market)", re.I),
+]
+# "опыт ... от 5 лет", "от 3-х лет", "5+ лет опыта", "не менее 4 лет"
+_YEARS_RU = [
+    re.compile(r"опыт\w*[^.\n]{0,60}?(?:от|не\s+менее|более|свыше|больше)\s*(\d{1,2})(?:-?х)?\s*(?:\+\s*)?(?:лет|года?)",
+               re.I),
+    re.compile(r"(?:от|не\s+менее|более|свыше)\s*(\d{1,2})(?:-?х)?\s*(?:лет|года?)[^.\n]{0,40}?опыт", re.I),
+    re.compile(r"(\d{1,2})\s*\+\s*(?:лет|года?)[^.\n]{0,30}?опыт", re.I),
+]
+_PREFERRED = re.compile(r"prefer|nice to have|bonus|plus\b|ideally|desirable|будет плюсом|желательно|преимущество",
+                        re.I)
+
+
+def _num(s: str) -> int:
+    return int(s) if s.isdigit() else _WORDNUM[s.lower()]
+
+
+def required_years(text: str | None) -> int | None:
+    """Years of experience a posting requires, or None when it names none (unknown stays null).
+
+    The largest number among the stated requirements wins: "5+ years of C++ and 2+ years of Rust"
+    asks for 5. A number in a line marked as preferred or a bonus does not count, nor anything above
+    20 (a company's age, a typo)."""
+    best: int | None = None
+    for line in re.split(r"\n+|(?<=[.;!?])\s+", text or ""):
+        if _PREFERRED.search(line):
+            continue
+        for rx in (*_YEARS_EN, *_YEARS_RU):
+            for m in rx.finditer(line):
+                n = _num(m.group(1))
+                if 0 < n <= 20:
+                    best = n if best is None else max(best, n)
+    return best
+
+
 # --- excerpt -------------------------------------------------------------------------------
 
 _PRIORITY = [

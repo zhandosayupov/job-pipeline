@@ -5,6 +5,7 @@ Rules, in order; the first that fires drops the job and is recorded with the mat
   title_excluded     intern / staff / principal / manager / ... (with exceptions)
   text_excluded      security clearance, citizens only, RU citizenship ...
   location_ru_by     onsite in Russia or Belarus (no relocation there)
+  too_many_years     the posting requires more years of experience than filters.max_required_years
   no_sponsorship     the posting refuses sponsorship and the job is neither remote nor in a country
                      the owner may work in without a visa
 """
@@ -54,6 +55,7 @@ def signals(p: Posting) -> dict:
         "salary": p.salary_text or T.salary_text(p.description),
         "lang": T.detect_lang(f"{p.title}\n{p.description}"),
         "excerpt": T.excerpt(p.description),
+        "req_years": T.required_years(p.description),
     }
 
 
@@ -73,6 +75,10 @@ def decide(p: Posting, f: FiltersCfg, work_authorized: list[str]) -> Decision:
     hit = first_match(f.onsite_excluded_locations, f"{p.location or ''}\n{p.country or ''}")
     if hit and sig["remote"] != "remote":
         return Decision(False, "location_ru_by", hit, sig)
+    years = sig["req_years"]
+    if (f.max_required_years is not None and years is not None and years > f.max_required_years
+            and not first_match(f.years_exceptions, f"{title}\n{p.company or ''}")):
+        return Decision(False, "too_many_years", f"{years}+ years", sig)
     authorized = {c.upper() for c in work_authorized}
     if sig["visa"] == "no" and sig["remote"] != "remote" and (p.country or "").upper() not in authorized:
         return Decision(False, "no_sponsorship", sig["visa_evidence"], sig)
