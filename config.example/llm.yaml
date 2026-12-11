@@ -82,7 +82,7 @@ tasks:
     max_tokens: 64
   label:                             # S2: batches of 20 jobs, JSON out, checked before use
     chain: [gemini]
-    prompt_version: v1
+    prompt_version: v2               # v2: level scored against ~3 years, reads the parsed "years"
     temperature: 0
     max_tokens: 8000
   tailor:                            # S3: picks facts for the CV (pseudonymized), checked before use
@@ -92,7 +92,7 @@ tasks:
     max_tokens: 4000
   cover_letter:                      # S3: short letter from the chosen facts, then the truth gate
     chain: [gemini]
-    prompt_version: v1
+    prompt_version: v2               # v2: no volunteered gaps, no filler, one line on the team
     temperature: 0.3
     max_tokens: 1200
   form_answer:                       # an application form question, on the owner's «🤖 LLM» tap; truth-gated
