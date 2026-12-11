@@ -141,6 +141,12 @@ PAYWALL = re.compile(r"billing|payment|checkout|subscri(?:be|ption)|pricing|paym
                      r"upgrade|/pro\b|_pro\b|оплат|подписк|тариф", re.I)
 
 
+# The job board's own account pages: an "Apply" link there is a sign-up wall, not the employer's form
+# (jobicy.com/my-profile, 10 failed on 2026-12-11).
+ACCOUNT_PATH = re.compile(
+    r"^/(?:my-)?(?:profile|account|login|log-in|signin|sign-in|register|signup|sign-up)(?:/|$)", re.I)
+
+
 def is_paywall(url: str) -> bool:
     return bool(PAYWALL.search(url or ""))
 
@@ -170,7 +176,10 @@ def apply_link(html: str, base_url: str, text_pattern: str) -> str | None:
         if not rx.search(text) or href.startswith(("#", "javascript:", "mailto:")):
             continue
         url = urljoin(base_url, href)
-        if urlsplit(url).scheme in ("http", "https") and not is_paywall(url):
+        parts = urlsplit(url)
+        if parts.scheme in ("http", "https") and not is_paywall(url):
+            if parts.hostname == urlsplit(base_url).hostname and ACCOUNT_PATH.match(parts.path):
+                continue
             found.append(url)
     if not found:
         return None

@@ -472,6 +472,15 @@ def test_platform_of_matches_whole_domains_only(url, platform):
     assert ap.platform_of(url) == platform
 
 
+def test_apply_link_skips_the_boards_own_account_pages():
+    from jobpipe.worker.appliers import apply_link
+
+    html = "<a href='/my-profile'>Apply now</a><a href='/login?next=/x'>Apply</a>"
+    assert apply_link(html, "https://jobicy.com/jobs/1-x", r"apply") is None
+    both = html + "<a href='https://acme.example/careers/7'>Apply on company site</a>"
+    assert apply_link(both, "https://jobicy.com/jobs/1-x", r"apply") == "https://acme.example/careers/7"
+
+
 def test_generic_applier_follows_the_apply_link_to_the_employer_form():
     from jobpipe.worker.appliers import Applier, apply_link
 
