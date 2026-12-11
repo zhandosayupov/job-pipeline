@@ -460,7 +460,10 @@ def cmd_funnel(cfg: AppConfig, args) -> int:
     if bad:
         print(f"unknown dimension(s): {', '.join(bad)}; choose from {', '.join(DIMENSIONS)}")
         return 2
-    print(render(funnel(open_db(cfg.paths.db_path), dims)))
+    from .services.funnel import submit_unknown
+
+    conn = open_db(cfg.paths.db_path)
+    print(render(funnel(conn, dims), unknown=submit_unknown(conn)))
     return 0
 
 

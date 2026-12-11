@@ -186,19 +186,20 @@ def test_funnel_delivery(env, clock):
     _sent(conn, clock, "b", "rejected", mid)         # a rejection proves it arrived
     _sent(conn, clock, "c", "applied", mid)          # nothing from the company
     _sent(conn, clock, "d", "ghosted", mid)
-    _sent(conn, clock, "e", "submit_unknown", mid)   # the submit itself is in doubt: still counted as sent
+    _sent(conn, clock, "e", "submit_unknown", mid)   # the submit itself is in doubt: never counted as sent
     out = funnel.funnel(conn)
-    assert {k: g.sent for k, g in out["delivery"].items()} == {"confirmed": 2, "unconfirmed": 2, "unknown": 1}
-    assert out["level"]["mid"].sent == 5 and out["level"]["mid"].confirmed == 2
-    assert out["level"]["mid"].silent == 4        # an ack is not an answer
-    text = funnel.render(out)
-    assert "delivery confirmed: 2 of 5" in text.splitlines()[1]
+    assert {k: g.sent for k, g in out["delivery"].items()} == {"confirmed": 2, "unconfirmed": 2}
+    assert out["level"]["mid"].sent == 4 and out["level"]["mid"].confirmed == 2
+    assert out["level"]["mid"].silent == 3        # an ack is not an answer
+    assert funnel.submit_unknown(conn) == 1
+    lines = funnel.render(out, unknown=funnel.submit_unknown(conn)).splitlines()
+    assert lines[0].startswith("sent applications: 4")
+    assert "delivery confirmed: 2 of 4 sent" in lines[1] and lines[2].startswith("submit_unknown: 1")
 
 
 @pytest.mark.parametrize("state,acked,want", [
     ("applied", True, "confirmed"), ("interview", False, "confirmed"), ("rejected", False, "confirmed"),
-    ("applied", False, "unconfirmed"), ("ghosted", False, "unconfirmed"), ("submit_unknown", False, "unknown"),
-    ("submit_unknown", True, "confirmed"),
+    ("applied", False, "unconfirmed"), ("ghosted", False, "unconfirmed"),
 ])
 def test_delivery_bucket(state, acked, want):
     assert funnel.delivery(state, acked) == want

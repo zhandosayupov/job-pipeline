@@ -2,12 +2,13 @@
 
 funnel: every sent application, grouped by one dimension at a time (platform, track, level, legal
 points, required years, score band, posting age when sent, resume variant). Per group: sent, any
-reply from a person (replied / screening / interview / offer), rejected, silent (applied / ghosted /
-submit_unknown), and confirmed: the company's side shows the application arrived (an "application
-received" mail, or any reply or rejection). A low confirmed share means the submits themselves fail,
-and no targeting change will fix that. It reads only the local database, prints counts and nothing
-personal, and answers the question "which kind of application is worth sending" from the owner's own
-data, not from advice.
+reply from a person (replied / screening / interview / offer), rejected, silent (applied / ghosted),
+and confirmed: the company's side shows the application arrived (an "application received" mail, or
+any reply or rejection). A low confirmed share means the submits themselves fail, and no targeting
+change will fix that. Applications in submit_unknown (the worker could not tell whether the submit
+went through) are not counted as sent or in any rate; their number is printed on its own line. It
+reads only the local database, prints counts and nothing personal, and answers the question "which
+kind of application is worth sending" from the owner's own data, not from advice.
 
 regate: jobs labeled before the hard gates existed (label.senior_tracks, label.min_legal,
 filters.max_required_years) are still on the shortlist. regate moves the ones that fail a gate,
@@ -29,9 +30,8 @@ from .events import transition
 from .label import gate
 from .prefilter import first_match
 
-# submit_unknown: the worker could not tell whether the submit went through; it counts as sent (it
-# may have arrived) and shows up as "unknown" in the delivery dimension.
-SENT = ("submit_unknown", "applied", "replied", "screening", "interview", "offer", "rejected", "ghosted")
+SENT = ("applied", "replied", "screening", "interview", "offer", "rejected", "ghosted")
+UNKNOWN = "submit_unknown"   # never counted as sent; see submit_unknown()
 ANSWERED = ("replied", "screening", "interview", "offer")
 DIMENSIONS = ("platform", "track", "level", "legal", "years", "score", "age", "variant", "country", "delivery")
 
@@ -61,11 +61,13 @@ def _acked(conn: sqlite3.Connection) -> set[str]:
 
 
 def delivery(state: str, acked: bool) -> str:
-    """confirmed: the company's side shows the application arrived; unknown: the submit itself is in
-    doubt; unconfirmed: sent, and nothing from the company since."""
-    if acked or state in (*ANSWERED, "rejected"):
-        return "confirmed"
-    return "unknown" if state == "submit_unknown" else "unconfirmed"
+    """For a sent application: confirmed when the company's side shows it arrived, else unconfirmed."""
+    return "confirmed" if acked or state in (*ANSWERED, "rejected") else "unconfirmed"
+
+
+def submit_unknown(conn: sqlite3.Connection) -> int:
+    """Applications whose submit outcome is unknown: reported apart, never counted as sent."""
+    return conn.execute("SELECT COUNT(*) FROM applications WHERE state = ?", (UNKNOWN,)).fetchone()[0]
 
 
 def _age_days(posted: str | None, sent: str | None) -> int | None:
@@ -143,7 +145,7 @@ def funnel(conn: sqlite3.Connection, dims: tuple[str, ...] = DIMENSIONS) -> dict
     return out
 
 
-def render(result: dict[str, dict[str, Group]]) -> str:
+def render(result: dict[str, dict[str, Group]], unknown: int = 0) -> str:
     lines: list[str] = []
     for dim, groups in result.items():
         lines.append(f"\n{dim}")
@@ -156,8 +158,10 @@ def render(result: dict[str, dict[str, Group]]) -> str:
     total = sum(g.sent for g in groups.values())
     confirmed = sum(g.confirmed for g in groups.values())
     lines.insert(0, f"sent applications: {total} (answer = a reply from a person, screening, interview or offer)")
-    lines.insert(1, f"delivery confirmed: {confirmed} of {total} (an \"application received\" mail, a reply or a "
-                    "rejection; see the delivery rows)")
+    lines.insert(1, f"delivery confirmed: {confirmed} of {total} sent (an \"application received\" mail, a reply "
+                    "or a rejection)")
+    lines.insert(2, f"submit_unknown: {unknown} (the worker could not tell whether the submit went through; "
+                    "not counted above)")
     return "\n".join(lines)
 
 

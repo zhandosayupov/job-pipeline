@@ -86,7 +86,7 @@ git clone https://github.com/zhandosayupov/job-pipeline.git /tmp/jp && bash /tmp
 | `jobpipe run digest [--dry-run]` | daily digest to Telegram (timer: 09:00) |
 | `jobpipe jobs list [--state S]` / `jobs dropped` | inspect jobs, audit the filters |
 | `jobpipe jobs regate [--dry-run]` | apply the hard gates (years, seniority, legal) to the existing shortlist |
-| `jobpipe funnel [--by level,years,...]` | answer rate of sent applications by platform, track, level, legal, years, score, posting age, delivery (how many got an "application received" mail) |
+| `jobpipe funnel [--by level,years,...]` | answer rate of sent applications by platform, track, level, legal, years, score, posting age, delivery (how many got an "application received" mail); submit_unknown on its own line |
 | `jobpipe backup` | online SQLite backup (timer: 03:00 Almaty) |
 | `jobpipe run retention [--dry-run]` | delete / compact old rows (timer: 04:00 Almaty) |
 | `jobpipe effects list` / `effects resolve KEY done\|failed\|reset` | settle actions whose outcome is unknown |
