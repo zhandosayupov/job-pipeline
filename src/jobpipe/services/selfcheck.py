@@ -64,8 +64,10 @@ def gather(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> list[Check
                            (iso(now - timedelta(minutes=sc.task_overdue_min)), *WORKER_TYPES)).fetchone()[0]
     out.append(Check("queue", overdue == 0, f"{overdue} task(s) overdue > {sc.task_overdue_min} min" if overdue
                      else ""))
+    # A scan replaced by a newer one is bookkeeping, not a failure.
     # New dead tasks only (a day): old ones were reported already and would keep the check red forever.
-    dead = conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'dead' AND updated_at >= ?",
+    dead = conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'dead' AND updated_at >= ? "
+                        "AND COALESCE(last_error, '') != 'superseded by a newer scan'",
                         (iso(now - timedelta(hours=24)),)).fetchone()[0]
     out.append(Check("dead_tasks", dead == 0, f"{dead} dead task(s) today: jobpipe task list --status dead" if dead
                      else ""))
