@@ -253,11 +253,19 @@ class SideEffects:
 
     def orphaned_to_unknown(self) -> list[str]:
         """A `planned` key whose run is no longer running was interrupted mid-action. Mark it
-        `unknown` for the owner to resolve; never retry it automatically."""
+        `unknown` for the owner to resolve; never retry it automatically.
+
+        Not a submit that is still waiting in the queue: the worker API reserves its key (it has no run) and
+        the one-at-a-time rule makes it wait minutes for the worker. Every queue run flipped such a key to
+        `unknown` and told the owner (36 false alarms on 2026-12-12); the worker's result sets `done`. Once
+        its task is gone without a result, the key is an orphan again."""
         with tx(self.conn):
             rows = self.conn.execute(
                 "SELECT s.key FROM side_effects s LEFT JOIN runs r ON r.id = s.run_id "
-                "WHERE s.status = 'planned' AND (r.id IS NULL OR r.status != 'running')"
+                "WHERE s.status = 'planned' AND (r.id IS NULL OR r.status != 'running') "
+                "AND NOT (s.kind = 'submit' AND EXISTS (SELECT 1 FROM tasks t WHERE t.type = 'apply.submit' "
+                "AND t.status IN ('pending', 'running') "
+                "AND json_extract(t.payload_json, '$.app_id') = json_extract(s.data_json, '$.app_id')))"
             ).fetchall()
             keys = [r["key"] for r in rows]
             for k in keys:
