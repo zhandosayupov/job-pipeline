@@ -492,6 +492,59 @@ def test_click_classification_and_outcome_line():
     assert outcome_text({"clicked": True, "confirmed": True}) == "confirmed"
 
 
+def test_a_custom_drawn_radio_is_chosen_through_its_label():
+    """Recruitee hides the <input> (display:none): even a forced check() fails with «Element is not visible»."""
+    from jobpipe.worker.page import PlaywrightPage
+
+    class Label:
+        def __init__(self, box, works=True):
+            self.box, self.works = box, works
+
+        def click(self, timeout=None):
+            self.box.checked = self.works
+
+    class Found:
+        def __init__(self, els):
+            self.els = els
+
+        def count(self):
+            return len(self.els)
+
+        @property
+        def first(self):
+            return self.els[0]
+
+    class Box:
+        def __init__(self, visible, label_works=True):
+            self.visible, self.checked, self.label_works, self.forced = visible, False, label_works, []
+
+        def is_visible(self):
+            return self.visible
+
+        def is_checked(self):
+            return self.checked
+
+        def check(self, force=False, timeout=None):
+            self.forced.append(force)
+            if not self.visible:
+                raise RuntimeError("Locator.check: Element is not visible")
+            self.checked = True
+
+        def locator(self, selector):
+            return Found([Label(self, self.label_works)])
+
+    page = PlaywrightPage.__new__(PlaywrightPage)
+    hidden = Box(visible=False)
+    page._choose_input(hidden)
+    assert hidden.checked                                                    # through the label
+    shown = Box(visible=True)
+    page._choose_input(shown)
+    assert shown.checked and shown.forced == [False]                         # an ordinary radio: plain check()
+    dead = Box(visible=False, label_works=False)
+    with pytest.raises(RuntimeError, match="not visible"):                   # a click that changed nothing is a failure
+        page._choose_input(dead)
+
+
 def test_click_takes_the_first_visible_match_not_a_hidden_helper():
     import random
 
@@ -1430,6 +1483,8 @@ def test_hh_resumes_raised_once_per_window(env, app_cfg, clock):
     ('<form><span class="helper-text--error">This field is required.</span><button type=submit>Submit</button></form>',
      "https://job-boards.greenhouse.io/acme/jobs/1", "form_error"),
     ("<p>Please complete the verification challenge</p>", "https://job-boards.greenhouse.io/acme/jobs/1", "captcha"),
+    ('<h1>Sign up to access the YC Application</h1><form><input name=email><input type="password" name=pw>'
+     "<button>Sign up</button></form>", "https://job-boards.greenhouse.io/acme/jobs/1", "login"),   # HN -> YC, live
     ("<h1>Too many requests</h1>", "https://job-boards.greenhouse.io/acme/jobs/1", "blocked"),
     ("<h1>Current openings at Acme</h1><p>137 jobs</p>", "https://job-boards.greenhouse.io/acme",
      "gone"),                                                                       # Greenhouse closed job, seen live
@@ -1462,6 +1517,60 @@ def test_blocked_site_waits_a_day_and_tells_the_owner_once(env, app_cfg, clock):
     transition(conn, clock, "application", app_id, "filling")
     ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id, ap.FillResult(ok=False, blocked=True, error="x"))
     assert len(notifier.messages) == 1 and "Обходить не буду" in notifier.messages[0]
+
+
+def test_a_sign_up_page_after_the_click_is_a_login_wall_not_unknown(env, app_cfg, clock):
+    """Hacker News -> YC: the typed e-mail opened «Sign up to access the YC Application». Four applications ended
+    as «clicked, not confirmed» (2026-12-12). Nothing went out and the worker never creates an account."""
+    conn, q, _api, notifier, _ = env
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, FakePage(FORM))
+    wall = ('<h1>Sign up to access the YC Application</h1><form><input name=email><input type="password" '
+            "name=pw><button type=submit>Sign up</button></form>")
+    assert run_next(env, FakePage(FORM, confirm_html=wall))["outcome"] == "login"
+    assert state(conn) == "ready" and data(conn)["login_retries"] == 1 and data(conn)["deferred_until"]
+    assert len(notifier.messages) == 1 and "войти" in notifier.messages[0]
+
+
+def test_the_sign_in_message_names_the_page_that_asks_not_the_job_site(env, app_cfg, clock):
+    conn, notifier, app_id = _filling_app(env, app_cfg, clock)
+    q = ap.Queue(conn, clock, app_cfg.settings.queue)
+    ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id,
+                      ap.FillResult(ok=False, login=True, error="sign in needed on www.ycombinator.com"))
+    assert "войти на www.ycombinator.com в браузере воркера" in notifier.messages[0]
+    assert "greenhouse" not in notifier.messages[0]
+    assert control.get_flag(conn, "login.noted.www.ycombinator.com")        # one note a day per wall, not per job site
+
+
+def test_a_host_that_refused_three_times_is_left_alone_for_a_day(env, app_cfg, clock):
+    """himalayas answered 18 applications in a row with 403 (2026-12-11): each waited a day on its own, the next
+    one went right back. CLAUDE.md: a refusal stops the platform."""
+    conn, q, _api, notifier, _ = env
+    host = "job-boards.greenhouse.io"
+    ap._note_refusal(conn, clock, host)
+    ap._note_refusal(conn, clock, host)
+    assert not ap.host_paused(conn, clock, host)                            # one or two are often a hiccup
+    assert ap._note_refusal(conn, clock, host) == 3 and ap.host_paused(conn, clock, host)
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == [] and state(conn) == "ready"
+    assert not ap.host_paused(conn, clock, "boards.greenhouse.io")          # only that host
+    clock.advance(25 * 3600)
+    assert not ap.host_paused(conn, clock, host)
+    assert ap._note_refusal(conn, clock, host) == 1                         # a new day starts a new count
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
+
+
+def test_refused_fills_count_toward_the_host_pause(env, app_cfg, clock):
+    conn, notifier, app_id = _filling_app(env, app_cfg, clock)
+    q = ap.Queue(conn, clock, app_cfg.settings.queue)
+    for i in range(3):
+        if i:
+            transition(conn, clock, "application", app_id, "filling")
+        assert not ap.host_paused(conn, clock, "job-boards.greenhouse.io")
+        ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id,
+                          ap.FillResult(ok=False, blocked=True, error="the site refuses us (HTTP 403)"))
+    assert ap.host_paused(conn, clock, "job-boards.greenhouse.io")
+    assert len(notifier.messages) == 1                                       # still one message a day
 
 
 def test_form_hash_ignores_optional_fields_and_regenerated_ids():

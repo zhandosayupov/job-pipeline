@@ -371,8 +371,9 @@ class Applier:
         self.check_page()                         # a sign-up or sign-in page in its place stops here too
 
     def outcome(self, before: str | None = None) -> str:
-        """After the click: confirmed | code | form_error | captcha | blocked | gone | unknown. Each platform's
-        own success signs come from appliers.yaml (confirm_patterns / confirm_selectors); the rest is common."""
+        """After the click: confirmed | code | form_error | captcha | blocked | gone | login | unknown. Each
+        platform's own success signs come from appliers.yaml (confirm_patterns / confirm_selectors); the rest
+        is common."""
         if self.confirmed(before):
             return "confirmed"
         if self.asks_for_code():
@@ -386,6 +387,13 @@ class Applier:
         if why or left_the_job(getattr(self, "_opened_url", None), self.page.url()):
             self._last_error = GoneError(f"the posting is gone ({why or 'the site shows its job board instead'})")
             return "gone"
+        html = self.page.html()
+        if login_wall(self.page.url(), html, text, has_form=looks_like_application(scan_form(html))):
+            # The click opened an account step, not a sent application: Hacker News -> YC, where the typed
+            # e-mail led to «Sign up to access the YC Application» (4 applications ended as «clicked, not
+            # confirmed», 2026-12-12). The worker never creates an account: nothing went out, the owner signs in.
+            self._last_error = LoginRequired(f"sign in needed on {urlsplit(self.page.url()).hostname}")
+            return "login"
         visible = getattr(self.page, "challenge_visible", None)
         if CAPTCHA_TEXT.search(text) or (visible is not None and visible()):
             self._last_error = ApplyError("captcha or bot check after the click: nothing went out")

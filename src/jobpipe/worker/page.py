@@ -389,7 +389,7 @@ class PlaywrightPage:
                         raise LookupError(f"no checkbox {part!r}")
                     box = group.nth(idx)
                 self._approach(box.first)
-                box.first.check(force=not box.first.is_visible())
+                self._choose_input(box.first)
                 self._pause(0.3, 0.9)
             return
         if kind == "buttons":                        # Ashby yes/no: the button inside the question
@@ -416,7 +416,7 @@ class PlaywrightPage:
                 loc = group.nth(idx)
             loc = loc.first
             self._approach(loc)
-            loc.check(force=not loc.is_visible())
+            self._choose_input(loc)
         else:
             # Ashby's consent box is a hidden <input> under a drawn square: check() needs force there
             # (seen live on a Snowflake form, 2026-12-05).
@@ -424,6 +424,24 @@ class PlaywrightPage:
             self._approach(loc)
             self._tick(loc, not is_negative(option))   # "Yes", "I agree", "I've read it": not a no
         self._pause()
+
+    def _choose_input(self, loc) -> None:
+        """Select a radio or tick a checkbox. Custom-drawn ones (Recruitee, Radix) hide the <input> with
+        display:none, and even a forced check() cannot click what has no box («Element is not visible»; 18
+        failed fills in the worker log, last on 2026-12-12). The label that draws it is clicked instead, and
+        the state is read back: a click that changed nothing is a failure, not a filled form."""
+        try:
+            loc.check(force=not loc.is_visible(), timeout=5000)
+            return
+        except Exception as first:
+            label = loc.locator("xpath=ancestor::label[1]")
+            if label.count() == 0 and (ident := loc.get_attribute("id")):
+                label = self._page.locator(f'label[for="{ident}"]')
+            if label.count() == 0:
+                raise
+            label.first.click(timeout=10000)
+            if not loc.is_checked():
+                raise first
 
     def _tick(self, loc, on: bool) -> None:
         """Check or uncheck a box. A Radix box is a hidden <input> next to a <button role=checkbox> that
