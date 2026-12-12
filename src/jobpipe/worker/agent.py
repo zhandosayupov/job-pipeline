@@ -115,10 +115,14 @@ class Core:
             try:
                 r = self.client.post("/worker/result", files=files)
                 r.raise_for_status()
+                log.info("result %s %s: %s", kind, task.get("app_id"), outcome_text(result))
                 return r.json()
             except httpx.HTTPError as e:
                 last = e
+                if attempt == 0:
+                    log.warning("result %s %s not delivered yet: %s", kind, task.get("app_id"), type(e).__name__)
                 time.sleep(min(5 * (attempt + 1), 20))
+        log.error("result %s %s LOST after 12 tries: %s", kind, task.get("app_id"), outcome_text(result))
         raise last  # type: ignore[misc]
 
 
@@ -275,8 +279,7 @@ class Worker:
             if task["type"] == "apply.fill":
                 return self.core.result(task, "fill", {"ok": False, "error": err}, shot)
             # during or after the click the outcome is unknown; before it nothing went out
-            res = ({"clicked": True, "confirmed": False, "error": err} if self._clicking
-                   else {"clicked": False, "error": err})
+            res = _submit_failure(e, err, self._clicking, acfg.click_on_submit)
             return self.core.result(task, "submit", res, shot)
         finally:
             page.close()
@@ -327,8 +330,7 @@ class Worker:
             log.exception("submit failed")
             _safe_shot(page, shot)
             err = f"{type(e).__name__}: {str(e)[:200]}"
-            res = ({"clicked": True, "confirmed": False, "error": err} if self._clicking
-                   else {"clicked": False, "error": err})
+            res = _submit_failure(e, err, self._clicking, applier.cfg.click_on_submit)
             return self.core.result(sub, "submit", res, shot)
 
     def _submit(self, task, applier, page, tmp, shot) -> dict:
@@ -479,13 +481,64 @@ class Worker:
                 if task:
                     self.sleep(human_pause(self.rng, 0, 2))   # a random breath between tasks
                     log.info("task %s %s", task["type"], task.get("app_id") or task.get("source"))
+                    began = time.monotonic()
                     self.handle(task)
+                    log.info("task done %s %s in %.0f s", task["type"], task.get("app_id") or task.get("source"),
+                             time.monotonic() - began)
             except httpx.HTTPError as e:
                 log.warning("core unreachable: %s", type(e).__name__)
                 self.sleep(30)
             except Exception:
                 log.exception("worker loop error")
                 self.sleep(30)
+
+
+_CLICK_HAPPENED = re.compile(r"performing \w+ action|\w+ action done|scheduled navigations|navigations have finished")
+
+
+def click_never_happened(e: Exception) -> bool:
+    """A Playwright click that timed out while it was still waiting for the element (hidden, covered, disabled):
+    its call log never reaches «performing click action», so nothing was pressed and nothing went out. All 76
+    click timeouts in the worker log of 2026-12-01..12 were of this kind, and each was reported as «may have
+    been sent» (submit_unknown): 4 applications waited for the owner for nothing."""
+    msg = str(e)
+    return (type(e).__name__ == "TimeoutError" and re.match(r"(?:Locator|Page|Frame)\.click: Timeout", msg) is not None
+            and _CLICK_HAPPENED.search(msg) is None)
+
+
+def click_reason(e: Exception) -> str:
+    msg = str(e)
+    cover = re.search(r"<([^>\n]{0,60})[^\n]{0,160}intercepts pointer events", msg)
+    if cover:
+        return f"covered by <{cover.group(1).strip()}>"
+    if "element is not visible" in msg:
+        return "it stayed hidden"
+    if "not enabled" in msg:
+        return "it stayed disabled"
+    return "it never became clickable"
+
+
+def _submit_failure(e: Exception, err: str, clicking: bool, click_is_the_response: bool = False) -> dict:
+    """The result for a submit that raised: after the click the outcome is unknown, before it nothing went out.
+    Where an earlier click may itself be the response (hh: click_on_submit) a later timeout proves nothing."""
+    if clicking and not click_is_the_response and click_never_happened(e):
+        return {"clicked": False, "error": f"the submit button could not be clicked ({click_reason(e)}): "
+                                          "nothing was pressed"}
+    if clicking:
+        return {"clicked": True, "confirmed": False, "error": err}
+    return {"clicked": False, "error": err}
+
+
+def outcome_text(result: dict) -> str:
+    """One short line for the worker log: what a task ended with."""
+    if "clicked" in result or "confirmed" in result:
+        head = ("confirmed" if result.get("confirmed")
+                else "clicked, NOT confirmed" if result.get("clicked") else "not sent")
+    else:
+        head = "ok" if result.get("ok", True) else "failed"
+    flags = [k for k in ("captcha", "infra", "gone", "login", "changed") if result.get(k)]
+    err = " ".join(str(result.get("error") or "").split())[:110]
+    return " ".join([head, *flags] + ([f"[{err}]"] if err else []))
 
 
 def _safe_shot(page: Page, shot: Path) -> None:

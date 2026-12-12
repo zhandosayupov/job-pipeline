@@ -422,6 +422,122 @@ def test_worker_crash_during_click_is_unknown(env, app_cfg, clock):
     assert state(conn) == "submit_unknown"
 
 
+HIDDEN_CLICK = (
+    "Locator.click: Timeout 30000ms exceeded.\nCall log:\n"
+    '  - waiting for locator("button[type=submit]").first\n'
+    '    - locator resolved to <button type="submit" class="hidden" id="hcaptchaSubmitBtn"></button>\n'
+    "  - attempting click action\n    2 x waiting for element to be visible, enabled and stable\n"
+    "      - element is not visible\n    - retrying click action\n      - waiting 500ms\n")
+CLICKED_THEN_STUCK = (
+    "Locator.click: Timeout 30000ms exceeded.\nCall log:\n  - attempting click action\n"
+    "  - performing click action\n  - click action done\n  - waiting for scheduled navigations to finish\n")
+
+
+def _playwright_timeout(message):
+    return type("TimeoutError", (Exception,), {})(message)      # Playwright's own class name
+
+
+def test_a_click_that_never_reached_the_button_is_a_failure_not_unknown(env, app_cfg, clock):
+    """76 of 76 click timeouts in the worker log were the hidden hCaptcha helper button (nothing pressed),
+    and every one was reported as «may have been sent» (2026-12-12)."""
+    conn, q, _api, notifier, _ = env
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, FakePage(FORM))
+
+    class Hidden(FakePage):
+        def click(self, selector):
+            raise _playwright_timeout(HIDDEN_CLICK)
+
+    assert run_next(env, Hidden(FORM))["outcome"] == "failed"
+    assert state(conn) == "apply_failed"
+    last = conn.execute("SELECT data_json FROM events WHERE entity_id = 'app:gh:acme:1' "
+                        "AND to_state = 'apply_failed' ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert "stayed hidden" in json.loads(last)["error"]
+
+
+def test_a_click_that_was_performed_before_the_timeout_stays_unknown(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, FakePage(FORM))
+
+    class Stuck(FakePage):
+        def click(self, selector):
+            raise _playwright_timeout(CLICKED_THEN_STUCK)
+
+    assert run_next(env, Stuck(FORM))["outcome"] == "unknown"
+    assert state(conn) == "submit_unknown"
+
+
+def test_click_classification_and_outcome_line():
+    from jobpipe.worker.agent import _submit_failure, click_never_happened, click_reason, outcome_text
+
+    # hh: the first click may itself be the response, so a later timeout stays «unknown»
+    assert _submit_failure(_playwright_timeout(HIDDEN_CLICK), "e", True, True)["clicked"] is True
+    assert _submit_failure(_playwright_timeout(HIDDEN_CLICK), "e", True, False)["clicked"] is False
+    assert _submit_failure(_playwright_timeout(HIDDEN_CLICK), "e", False)["clicked"] is False
+    assert click_never_happened(_playwright_timeout(HIDDEN_CLICK))
+    assert not click_never_happened(_playwright_timeout(CLICKED_THEN_STUCK))
+    assert not click_never_happened(RuntimeError(HIDDEN_CLICK))                 # only Playwright's timeout
+    assert not click_never_happened(_playwright_timeout("Page.goto: Timeout 30000ms exceeded."))
+    assert click_reason(_playwright_timeout(HIDDEN_CLICK)) == "it stayed hidden"
+    covered = ('Locator.click: Timeout 1ms.\n'
+               '  - <div class="consent-modal"> from <div> subtree intercepts pointer events')
+    assert click_reason(_playwright_timeout(covered)).startswith("covered by <div")
+    assert outcome_text({"ok": True}) == "ok"
+    assert outcome_text({"ok": False, "captcha": True, "error": "bot check"}) == "failed captcha [bot check]"
+    assert outcome_text({"clicked": True, "confirmed": False}) == "clicked, NOT confirmed"
+    assert outcome_text({"clicked": False, "error": "x"}) == "not sent [x]"
+    assert outcome_text({"clicked": True, "confirmed": True}) == "confirmed"
+
+
+def test_click_takes_the_first_visible_match_not_a_hidden_helper():
+    import random
+
+    from jobpipe.worker.page import PlaywrightPage
+
+    class El:
+        def __init__(self, visible):
+            self.visible, self.clicked = visible, False
+
+        def is_visible(self):
+            return self.visible
+
+        def click(self, delay=0):
+            self.clicked = True
+
+    class Loc:
+        def __init__(self, els):
+            self.els = els
+            self.first = els[0]
+
+        def count(self):
+            return len(self.els)
+
+        def nth(self, i):
+            return self.els[i]
+
+    class Fake:
+        def __init__(self, els):
+            self.els = els
+
+        def locator(self, selector):
+            return Loc(self.els)
+
+    hidden, shown = El(False), El(True)
+    page = PlaywrightPage.__new__(PlaywrightPage)
+    page.rng = random.Random(1)
+    page._approach = lambda loc: None
+    page._page = Fake([hidden, shown])
+    page.click("button[type=submit]")
+    assert shown.clicked and not hidden.clicked
+    only_hidden = El(False)
+    page._page = Fake([only_hidden])
+    page.click("button[type=submit]")                    # none on screen yet: wait for the first, as before
+    assert only_hidden.clicked
+
+
 def test_pause_defers_without_a_12h_wait(env, app_cfg, clock):
     conn, q, _api, notifier, _ = env
     ap.schedule(conn, clock, app_cfg, q, notifier)
