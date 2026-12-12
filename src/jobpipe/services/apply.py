@@ -40,13 +40,33 @@ from .text import norm_company
 log = logging.getLogger(__name__)
 FILL, SUBMIT = "apply.fill", "apply.submit"
 CAPTCHA_RETRIES, CAPTCHA_RETRY_MIN = 3, 30     # unsolved captcha: retry later, then give up with a note
+# The worker's `captcha_kind` (worker/sitecheck.py) as a name for a message.
+CAPTCHA_NAMES = {"hcaptcha": "hCaptcha", "recaptcha": "Google reCAPTCHA", "turnstile": "Cloudflare Turnstile",
+                 "cloudflare": "Cloudflare", "smartcaptcha": "Yandex SmartCaptcha", "arkose": "Arkose",
+                 "geetest": "GeeTest", "datadome": "DataDome", "perimeterx": "PerimeterX"}
+
+
+def captcha_name(kind: str | None) -> str:
+    """A captcha's name for a message, empty when the worker could not tell («unknown») or sent none."""
+    return CAPTCHA_NAMES.get(kind or "", "")
+
+
+def _captcha_label(r) -> str:
+    name = captcha_name(r.captcha_kind)
+    return f" ({name})" if name else ""
+
+
+def _captcha_data(r) -> dict:
+    """The kind of captcha a worker result met, for the event row (which platforms throw which, and how often)."""
+    return {"captcha_kind": r.captcha_kind} if r.captcha_kind else {}
 
 
 class FillResult(BaseModel):
     ok: bool
     error: str | None = None
     captcha: bool = False
-    gone: bool = False                      # the posting is closed/expired/404: skipped without a message
+    captcha_kind: str | None = None         # which check it was: hcaptcha, recaptcha, turnstile, ... (worker)
+    gone: bool = False                    # the posting is closed/expired/404: skipped without a message
     login: bool = False                     # the site wants the owner signed in
     blocked: bool = False                   # the service refuses us (403/429, rate limit, spam filter)
     infra: bool = False                     # the worker could not start its browser: retried later
@@ -59,6 +79,8 @@ class SubmitResult(BaseModel):
     confirmed: bool = False                 # a confirmation page/text was seen afterwards
     changed: bool = False                   # the form differs from the approved manifest: not clicked
     error: str | None = None
+    captcha: bool = False                   # a challenge stopped it (the owner away, or he did not pass it in time)
+    captcha_kind: str | None = None         # which check was met, also when the owner passed it
     gone: bool = False
     login: bool = False
     blocked: bool = False
@@ -337,17 +359,17 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
         data.deferred_until = iso(clock.now() + timedelta(minutes=CAPTCHA_RETRY_MIN))
         _save(conn, app_id, data)
         transition(conn, clock, "application", app_id, "ready", expected="filling", actor="worker",
-                   data={"deferred": ["captcha not solved"], "captcha": True})
+                   data={"deferred": ["captcha not solved"], "captcha": True, **_captcha_data(r)})
         return None
     if not r.ok:
         transition(conn, clock, "application", app_id, "apply_failed", expected="filling", actor="worker",
-                   data={"error": (r.error or "")[:300], "captcha": r.captcha})
+                   data={"error": (r.error or "")[:300], "captcha": r.captcha, **_captcha_data(r)})
         if (r.error or "").startswith("no form fields") and data.platform == "generic":
             _send(notifier, f"📝 Подай вручную: {title}\nНа странице нет формы заявки и ссылки «Apply» "
                   f"(пост в канале, тред, письмо). CV и письмо готовы.\n{job['url']}", r.screenshot)
             return None
-        _send(notifier, ("🧩 Капча/проверка: " if r.captcha else "⚠️ Не удалось заполнить форму: ") + title
-              + f"\n{r.error or ''}\n{job['url']}", r.screenshot)
+        _send(notifier, (f"🧩 Капча/проверка{_captcha_label(r)}: " if r.captcha else "⚠️ Не удалось заполнить форму: ")
+              + title + f"\n{r.error or ''}\n{job['url']}", r.screenshot)
         return None
     if not cap_allows(conn, clock, cfg, app_id):
         # Filled while the company's slots ran out (queued before the cap): it waits, nothing goes out.
@@ -591,12 +613,15 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
     if not r.clicked:
         _forget_reservation(se, key)             # failed before the click: nothing went out, may retry
         transition(conn, clock, "application", app_id, "apply_failed", expected="submitting", actor="worker",
-                   data={"error": (r.error or "")[:300]})
-        _send(notifier, f"⚠️ Не отправлено: {title}\n{r.error or ''}\n{job['url']}", r.screenshot)
+                   data={"error": (r.error or "")[:300], **({"captcha": True} if r.captcha else {}),
+                         **_captcha_data(r)})
+        _send(notifier, (f"🧩 Капча{_captcha_label(r)}, ничего не ушло: " if r.captcha else "⚠️ Не отправлено: ")
+              + f"{title}\n{r.error or ''}\n{job['url']}", r.screenshot)
         return "failed"
     if r.confirmed:
         se.mark(key, "done")
-        transition(conn, clock, "application", app_id, "applied", expected="submitting", actor="worker")
+        transition(conn, clock, "application", app_id, "applied", expected="submitting", actor="worker",
+                   data=_captcha_data(r) or None)
         _send(notifier, f"✅ Отправлено: {title}\n{job['url']}", r.screenshot)
         return "applied"
     se.mark(key, "unknown")

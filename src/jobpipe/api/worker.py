@@ -99,7 +99,8 @@ class WorkerAPI:
             self._new_code_prompt(captcha_url, info["code_since"])
         # Once per URL and kind: a captcha met while filling must not silence the code prompt of the
         # same job's submit.
-        alert_key = (captcha_url, "code" if for_code else "captcha")
+        after_click = "after the click" in str(info.get("state", ""))     # ADR 0036: its own alert, the window is up
+        alert_key = (captcha_url, "code" if for_code else "click" if after_click else "captcha")
         if captcha_url and alert_key not in self._captcha_alerted and self.notifier is not None:
             self._captcha_alerted.add(alert_key)
             if for_code:
@@ -114,10 +115,18 @@ class WorkerAPI:
                                    "Ищу письмо с кодом в почте и введу его сам. Если код не придёт или не "
                                    "подойдёт — пришли его сюда сообщением. Ждёт до 5 минут.")
             else:
-                self.notifier.send(f"🧩 Воркер упёрся в капчу/проверку: {captcha_url}\n"
-                                   "Сначала пробует локальный решатель (ADR 0031). Не получилось — окно Edge "
-                                   "само появится на экране ноута: реши проверку там, задача продолжится сама "
-                                   "(ждёт до 5 минут).")
+                name = ap.captcha_name(info.get("captcha_kind"))
+                label = f" ({name})" if name else ""
+                if after_click:
+                    # ADR 0036: no solver here, the window is already on the screen
+                    self.notifier.send(f"🧩 Капча после «Отправить»{label}: {captcha_url}\n"
+                                       "Окно Edge на экране ноута: реши проверку там, заявка отправится сама "
+                                       "(жду до 5 минут).")
+                else:
+                    self.notifier.send(f"🧩 Воркер упёрся в капчу/проверку{label}: {captcha_url}\n"
+                                       "Сначала пробует локальный решатель (ADR 0031). Не получилось — окно Edge "
+                                       "само появится на экране ноута: реши проверку там, задача продолжится сама "
+                                       "(ждёт до 5 минут).")
         with self._conn() as conn:
             conn.execute("INSERT INTO workers(id, last_seen, info_json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE "
                          "SET last_seen = excluded.last_seen, info_json = excluded.info_json",

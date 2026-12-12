@@ -309,7 +309,9 @@ the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
   for the owner; 2FA and other security checks are the owner's ([ADR 0031](adr/0031-captcha-auto-solver.md)).
   An e-mailed security code (Greenhouse) is found in the mailbox (only mail newer than the submit
   click) and entered at once; the owner is told what was entered. No solving services, proxies or
-  fingerprint changes ([ADR 0012](adr/0012-captcha-human.md)).
+  fingerprint changes ([ADR 0012](adr/0012-captcha-human.md)). A challenge that comes up after the
+  submit click is the owner's alone (no solver): the window comes on screen for up to 5 minutes, and the
+  kind of captcha is recorded ([ADR 0036](adr/0036-captcha-after-the-click.md)).
 * Logs are JSON lines to journald; emails and phone numbers of third parties and every secret value
   are masked by a logging filter ([ADR 0015](adr/0015-logging.md)).
 
@@ -330,6 +332,7 @@ the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
 | [0011](adr/0011-linkedin-discovery-only.md) | LinkedIn for discovery only; apply on the company ATS |
 | [0012](adr/0012-captcha-human.md) | captcha and security checks are solved by the owner |
 | [0031](adr/0031-captcha-auto-solver.md) | captcha: free local solver first, the owner as fallback; auto e-mail code |
+| [0036](adr/0036-captcha-after-the-click.md) | a captcha after the submit click: the owner passes it in the window; the kind of captcha is recorded |
 | [0032](adr/0032-autonomy-batch-answers-and-page-checks.md) | form questions to the LLM in batches first; `/protected` queue; gone/login/cookie page checks; hh popup; one pinned dashboard |
 | [0033](adr/0033-form-answers-by-rule.md) | form questions settled by rule (demographics, worked-at, consent, profile facts) before the LLM |
 | [0034](adr/0034-hh-chat-bot-answers.md) | hh chats: employer messages into the inbox (phase 1); answering screening bots later, off by default |

@@ -33,6 +33,7 @@ _CAPTCHA = re.compile(r"captcha|Подтвердите, что вы не роб�
 
 
 OWNER_AWAY_S = 300            # no keyboard or mouse this long: nobody can solve a captcha now
+TASK_BUDGET_S = 540           # the VM takes a task back 600 s after leasing it: never wait for the owner past that
 
 
 @dataclass
@@ -141,6 +142,7 @@ class Worker:
         self.solver_factory = solver_factory
         self.on_view = on_view          # /view, /hide in Telegram: the browser windows on or off the screen
         self.beat = time.monotonic()    # last sign of life of this loop (the process watchdog reads it)
+        self._began = time.monotonic()  # when the task in hand started (the lease runs from then)
 
     # --- one task ------------------------------------------------------------------------
 
@@ -251,6 +253,7 @@ class Worker:
             return self.read_hh_chats(task)
         platform = task["platform"]
         acfg = self.appliers.get(platform)
+        self._began = time.monotonic()
         tmp = Path(tempfile.mkdtemp(prefix="jobpipe-"))
         shot = tmp / "shot.png"
         if acfg is None:
@@ -269,6 +272,7 @@ class Worker:
         self._clicking = False
         try:
             applier = Applier(acfg, page)
+            applier.owner_solves = lambda poll: self._owner_solves(applier, task, poll)
             if task["type"] == "apply.fill":
                 return self._fill(task, applier, page, tmp, shot)
             return self._submit(task, applier, page, tmp, shot)
@@ -313,7 +317,7 @@ class Worker:
             result = {"ok": True, "manifest_hash": resolved["hash"]}
         except ApplyError as e:
             _safe_shot(page, shot)
-            result = {"ok": False, "error": str(e), "captcha": "captcha" in str(e), **_kind(e)}
+            result = {"ok": False, "error": str(e), "captcha": False, **_kind(e), **_captcha_info(e, applier)}
         if not result["ok"]:
             return self.core.result(task, "fill", result, shot)
         out = self.core.result(task, "fill", result, shot, inline=True)
@@ -338,7 +342,8 @@ class Worker:
             fields, resolved = self._prepare(task, applier, page, tmp)
         except ApplyError as e:
             _safe_shot(page, shot)
-            return self.core.result(task, "submit", {"clicked": False, "error": str(e), **_kind(e)}, shot)
+            return self.core.result(task, "submit", {"clicked": False, "error": str(e), **_kind(e),
+                                                     **_captcha_info(e, applier)}, shot)
         page.screenshot(str(shot))
         missing = [u for u in resolved.get("unanswered", []) if u.get("required")]
         if resolved["hash"] != task.get("manifest_hash") or missing:
@@ -362,7 +367,8 @@ class Worker:
             if (isinstance(e, (GoneError, LoginRequired, BlockedError)) or getattr(applier, "rejected", False)
                     or not getattr(applier, "clicked", False)):
                 # refused, a sign-in page, the questions page or a popup that never sent: nothing went out
-                return self.core.result(task, "submit", {"clicked": False, "error": str(e), **_kind(e)}, shot)
+                return self.core.result(task, "submit", {"clicked": False, "error": str(e), **_kind(e),
+                                                         **_captcha_info(e, applier)}, shot)
             if getattr(applier, "rejected", False):
                 # the site showed field errors after the click: it refused the form, nothing went out
                 return self.core.result(task, "submit", {"clicked": False, "error": str(e)}, shot)
@@ -374,6 +380,8 @@ class Worker:
             confirmed = self._wait_code(applier, task)      # the owner types the e-mailed code
         _safe_shot(page, shot)
         res = {"clicked": True, "confirmed": confirmed}
+        if applier.captcha_kind:
+            res["captcha_kind"] = applier.captcha_kind      # a challenge was met on the way (the owner passed it)
         if not confirmed and applier.asks_for_code():
             res["error"] = "e-mail verification code not entered: the application is NOT sent"
         return self.core.result(task, "submit", res, shot)
@@ -404,7 +412,8 @@ class Worker:
         clear the challenge does the Edge window come on screen for the owner."""
         solver = self._solver(applier.page)
         if solver is not None:
-            self.core.heartbeat({"captcha": task["url"], "state": "captcha: trying the local solver"})
+            self.core.heartbeat({"captcha": task["url"], "captcha_kind": applier.captcha_kind,
+                                 "state": "captcha: trying the local solver"})
             # The clock, not the sleeps: one solve() call takes minutes, and counting only the 5 s sleeps
             # held a worker tab on one captcha for hours (2026-12-06). At most 2 attempts as well.
             deadline = time.monotonic() + self.cfg.captcha_wait_s
@@ -426,12 +435,49 @@ class Worker:
             # Nobody at the laptop (at night): waiting for the owner only holds the tab. The application
             # fails now and goes back to the queue at 06:00 (requeue_failed); the tab takes the next one.
             return False
-        self.core.heartbeat({"captcha": task["url"], "state": "waiting for the owner to solve a captcha"})
+        self.core.heartbeat({"captcha": task["url"], "captcha_kind": applier.captcha_kind,
+                             "state": "waiting for the owner to solve a captcha"})
         show, hide = getattr(applier.page, "show", None), getattr(applier.page, "hide", None)
         if show:
             show()                      # the off-screen window comes onto the screen for the owner
         try:
             return self._captcha_loop(applier)
+        finally:
+            if hide:
+                hide()
+
+    def _owner_solves(self, applier: Applier, task: dict, poll: Callable[[], str]) -> bool:
+        """A challenge came up after the click (ADR 0036). The local solver stays out of it: the owner passes it in
+        the window, the page then sends the form itself. True: the challenge is gone (`poll()` says anything but
+        `captcha`) and the usual outcome check goes on; False: nobody at the laptop, no time left in the task's
+        lease, or not passed in `captcha_wait_s`: the page is closed with nothing sent."""
+        if system.idle_seconds() > OWNER_AWAY_S:
+            return False                # at night waiting would only hold the tab, as before the click
+        budget = min(self.cfg.captcha_wait_s, TASK_BUDGET_S - (time.monotonic() - self._began))
+        if budget < 30:
+            return False
+        kind = applier.captcha_kind or "unknown"
+        log.info("captcha %s after the click on %s: waiting up to %.0f s for the owner", kind, task["url"], budget)
+        self.core.heartbeat({"captcha": task["url"], "captcha_kind": kind,
+                             "state": f"waiting for the owner to solve a captcha ({kind}, after the click)"})
+        show, hide = getattr(applier.page, "show", None), getattr(applier.page, "hide", None)
+        if show:
+            show()                      # the off-screen window comes onto the screen for the owner
+        try:
+            waited, deadline = 0.0, time.monotonic() + budget      # the clock too: a slow poll must not stretch it
+            while waited < budget and time.monotonic() < deadline:
+                self.sleep(10)
+                waited += 10
+                try:
+                    now = poll()
+                except Exception:
+                    # the page is navigating: he passed it and the site took the form. Read-only, so the usual
+                    # outcome check takes over (and fails the safe way, «clicked, not confirmed», if it cannot).
+                    log.debug("captcha poll hit a navigation", exc_info=True)
+                    return True
+                if now != "captcha":
+                    return True
+            return False
         finally:
             if hide:
                 hide()
@@ -536,7 +582,9 @@ def outcome_text(result: dict) -> str:
                 else "clicked, NOT confirmed" if result.get("clicked") else "not sent")
     else:
         head = "ok" if result.get("ok", True) else "failed"
-    flags = [k for k in ("captcha", "infra", "gone", "login", "changed") if result.get(k)]
+    flags = [k for k in ("infra", "gone", "login", "changed") if result.get(k)]
+    if result.get("captcha") or result.get("captcha_kind"):         # met a challenge, of this kind
+        flags.insert(0, "captcha" + (f":{result['captcha_kind']}" if result.get("captcha_kind") else ""))
     err = " ".join(str(result.get("error") or "").split())[:110]
     return " ".join([head, *flags] + ([f"[{err}]"] if err else []))
 
@@ -544,6 +592,13 @@ def outcome_text(result: dict) -> str:
 def _safe_shot(page: Page, shot: Path) -> None:
     with contextlib.suppress(Exception):
         page.screenshot(str(shot))
+
+
+def _captcha_info(e: Exception, applier: Applier) -> dict:
+    """What the VM records when a challenge stopped the task: the flag and which captcha it was."""
+    if "captcha" not in str(e):
+        return {}
+    return {"captcha": True, **({"captcha_kind": applier.captcha_kind} if applier.captcha_kind else {})}
 
 
 def _kind(e: Exception) -> dict:
