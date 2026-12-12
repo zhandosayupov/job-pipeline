@@ -197,6 +197,7 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
     if control.is_paused(conn):
         return []
     heal_lost_fills(conn, clock)
+    heal_lost_submits(conn, clock, cfg, notifier)
     now = iso(clock.now())
     out = []
     # Every ready one is looked at, `limit` are sent: with the LIMIT in SQL the first 20 were capped or
@@ -930,3 +931,33 @@ def heal_lost_fills(conn: sqlite3.Connection, clock: Clock) -> int:
         transition(conn, clock, "application", row["id"], "ready", expected="filling", actor="apply",
                    data={"deferred": ["fill task lost"]})
     return len(rows)
+
+
+def heal_lost_submits(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, notifier: Notifier | None) -> int:
+    """An application in `submitting` for 30+ minutes with no submit task pending or running is a ghost: two of
+    them sat there on 2026-12-12, invisible in /pending. Two cases tell apart by the task of this attempt
+    (`submit:<app>:<attempt>`): none, or one that finished before the application entered `submitting`, means
+    the worker was never handed this attempt and nothing went out (reservation dropped, `apply_failed`, the
+    morning requeue takes it); one that finished after it means the click may have happened and the result was
+    lost, which is a lost lease (`submit_lost`: unknown, retried once or left to the owner)."""
+    cutoff = iso(clock.now() - timedelta(minutes=LOST_FILL_MIN))
+    se = control.SideEffects(conn, clock)
+    n = 0
+    for row in conn.execute(
+            "SELECT a.id, (SELECT max(e.ts) FROM events e WHERE e.entity = 'application' AND e.entity_id = a.id "
+            "AND e.to_state = 'submitting') AS since FROM applications a WHERE a.state = 'submitting' AND NOT EXISTS ("
+            "SELECT 1 FROM tasks t WHERE t.type = ? AND t.status IN ('pending', 'running') "
+            "AND json_extract(t.payload_json, '$.app_id') = a.id)", (SUBMIT,)).fetchall():
+        app_id, since = row["id"], row["since"]
+        if not since or since >= cutoff:
+            continue
+        task = conn.execute("SELECT updated_at FROM tasks WHERE idempotency_key = ?",
+                            (f"submit:{app_id}:{_app_data(conn, app_id).submit_attempt}",)).fetchone()
+        if task is not None and task["updated_at"] >= since:
+            submit_lost(conn, clock, notifier, app_id, cfg=cfg)
+        else:
+            _forget_reservation(se, side_effect_key(conn, app_id))
+            transition(conn, clock, "application", app_id, "apply_failed", expected="submitting", actor="apply",
+                       data={"error": "the submit task was never created for this attempt: nothing went out"})
+        n += 1
+    return n
