@@ -51,7 +51,8 @@ def test_sms_and_whatsapp_consent_takes_no(tmp_path):
 def test_privacy_notice_acknowledgement_is_ticked(tmp_path):
     kb = kb_(tmp_path)
     pol = PolicyCfg()
-    assert derive("Capco Job Candidate Privacy Notice Acknowledgement", "combobox", ["Acknowledge"], kb, pol) \n        == "Acknowledge"
+    notice = "Capco Job Candidate Privacy Notice Acknowledgement"
+    assert derive(notice, "combobox", ["Acknowledge"], kb, pol) == "Acknowledge"
     assert derive("Accept GDPR Notice", "checkbox", [], kb, pol) == "Yes"
     # not a notice: an offer to accept, or a question about the data, stays with the owner
     assert derive("Do you accept a relocation package?", "combobox", ["Yes", "No"], kb, pol) is None
