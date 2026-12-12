@@ -678,6 +678,22 @@ def test_apply_link_skips_the_boards_own_account_pages():
     assert apply_link(both, "https://jobicy.com/jobs/1-x", r"apply") == "https://acme.example/careers/7"
 
 
+def test_hacker_news_footer_apply_to_yc_is_not_the_job():
+    """Every HN page ends with «Apply to YC»: with no apply link in the post, it was the only match and the worker
+    went to YC's sign-in with the owner's e-mail, for 7 unrelated companies (2026-12-12)."""
+    from jobpipe.worker.appliers import apply_link
+
+    footer = ('<a href="item?id=1">1 day ago</a><a href="https://www.ycombinator.com/apply/">Apply to YC</a>'
+              '<a href="mailto:jobs@acme.example">Apply by e-mail</a>')
+    hn = "https://news.ycombinator.com/item?id=50357754"
+    assert apply_link(footer, hn, r"\bapply\b") is None
+    post = '<a href="https://acme.example/careers/7">Apply here</a>' + footer
+    assert apply_link(post, hn, r"\bapply\b") == "https://acme.example/careers/7"
+    # YC's job board itself is a real place to apply: only the startup application is excluded
+    jobs = '<a href="https://www.workatastartup.com/jobs/123">Apply</a>'
+    assert apply_link(jobs, hn, r"\bapply\b") == "https://www.workatastartup.com/jobs/123"
+
+
 def test_generic_applier_follows_the_apply_link_to_the_employer_form():
     from jobpipe.worker.appliers import Applier, apply_link
 
