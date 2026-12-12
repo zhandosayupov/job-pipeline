@@ -287,7 +287,7 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
     res = Resolution(fields=list(fields))
     for f in fields:
         label = " ".join(f.label.split())
-        value, source, topic = None, None, None
+        value, source, topic, mode = None, None, None, None
 
         if _EMPLOYMENT_KEY.search(f.key.lstrip("#")):
             value = employment_value(f.key, f.options, kb)
@@ -360,9 +360,12 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
             value = _pick_many(f.options, value)
         elif value is not None and f.kind in ("select", "radio", "checkbox", "combobox", "buttons"):
             picked = _pick_option(f.options, value)
-            if picked is None and source == "profile" and not topic:
+            if picked is None and ((source == "profile" and not topic)
+                                   or (source == "policy" and mode == "work_authorization")):
                 # A profile rule that does not fit the options ("8+ years ...?" -> "12" vs Yes/No, seen live
-                # 2026-12-05): the owner's own saved answer to this question, if any.
+                # 2026-12-05): the owner's own saved answer to this question, if any. Likewise a visa rule's
+                # Yes/No against a form's own list of right-to-work statuses (Monzo, Octopus, SpaceX,
+                # 2026-12-11: the saved answer was never tried and the form was filled again every 15 min).
                 a = kb.answer_for(label)
                 if a:
                     picked = _pick_option(f.options, a.answer_ru if lang == "ru" and a.answer_ru else a.answer)

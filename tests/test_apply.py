@@ -650,6 +650,30 @@ def test_visa_answer_saved_in_the_kb_is_used_and_does_not_block():
     assert _sensitive_blockers(PolicyCfg(), facts) == []
 
 
+def test_right_to_work_list_uses_the_owners_saved_answer_when_yes_no_fits_no_option():
+    """Monzo, Octopus, Twilio, SpaceX (2026-12-11): the rule answers Yes/No, the form offers its own list.
+    The rule's value fitted nothing, the saved answer was never tried, and the application was filled
+    again every 15 minutes (590 refills in a week)."""
+    from jobpipe.services.kb import Answer
+
+    options = ["I'm a citizen or have permanent residency", "I have a visa which gives me temporary right to work",
+               "I'd need Monzo to sponsor my visa to work in this location"]
+    f = [FormField(key="#rtw", label="Please confirm your Right to Work status in the location where this job "
+                   "is advertised.", kind="combobox", required=True, options=options)]
+    res = resolve(f, KB, PolicyCfg(), job_country="GB")
+    assert [a.key for a in res.answers] == [] and [u.key for u in res.unanswered] == ["#rtw"]   # nothing saved: ask
+
+    kb = KB.model_copy(deep=True)
+    kb.answers.append(Answer(topic="form", question_patterns=["right to work status"], answer=options[2]))
+    res = resolve(f, kb, PolicyCfg(), job_country="GB")
+    assert {a.key: a.value for a in res.answers} == {"#rtw": options[2]} and res.unanswered == []
+    # the rule's own Yes/No still wins when the form has such options
+    yn = [FormField(key="#a", label="Are you legally authorized to work in the United Kingdom?", kind="select",
+                    required=True, options=["Yes", "No"])]
+    kb.answers.append(Answer(topic="form", question_patterns=["legally authorized"], answer="Yes"))
+    assert {a.key: a.value for a in resolve(yn, kb, PolicyCfg(), job_country="GB").answers} == {"#a": "No"}
+
+
 def test_similar_roles_can_be_allowed():
     from jobpipe.services.policy import ApplyFacts, Route, decide_apply
 
