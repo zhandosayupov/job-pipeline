@@ -196,6 +196,7 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
     """Send ready (and approved) applications to the worker. Returns the app ids scheduled."""
     if control.is_paused(conn):
         return []
+    heal_lost_fills(conn, clock)
     now = iso(clock.now())
     out = []
     # Every ready one is looked at, `limit` are sent: with the LIMIT in SQL the first 20 were capped or
@@ -907,6 +908,25 @@ def requeue_failed(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, *, fo
                    data={"requeue": today})
         queue.enqueue(FILL, {"app_id": app_id, "platform": data.platform or platform_of(job["url"], job["source"]),
                              "url": form_url(job), "title": job["title"]},
-                      idempotency_key=f"fill:{app_id}:requeue-{today}", max_attempts=2)
+                      idempotency_key=f"fill:{app_id}:requeue-{today}-{data.requeues}", max_attempts=2)
         n += 1
     return n
+
+
+LOST_FILL_MIN = 30
+
+
+def heal_lost_fills(conn: sqlite3.Connection, clock: Clock) -> int:
+    """An application in `filling` with no fill task pending or running will never be filled: its task was a
+    no-op or died unreported. On 2026-12-06 requeue_failed ran twice in a day, the second enqueue reused the
+    first one's idempotency key and returned the finished task: 47 applications sat in `filling` for 6 days,
+    seen by nobody. Back to `ready`: the next schedule() fills them again under a new key."""
+    cutoff = iso(clock.now() - timedelta(minutes=LOST_FILL_MIN))
+    rows = conn.execute(
+        "SELECT a.id FROM applications a WHERE a.state = 'filling' AND a.updated_at < ? AND NOT EXISTS ("
+        "SELECT 1 FROM tasks t WHERE t.type = ? AND t.status IN ('pending', 'running') "
+        "AND json_extract(t.payload_json, '$.app_id') = a.id)", (cutoff, FILL)).fetchall()
+    for row in rows:
+        transition(conn, clock, "application", row["id"], "ready", expected="filling", actor="apply",
+                   data={"deferred": ["fill task lost"]})
+    return len(rows)

@@ -1807,6 +1807,42 @@ def test_failed_applications_go_back_once_a_day_from_six(env, app_cfg, clock):
     assert ap.requeue_failed(conn, clock, app_cfg) == 0             # once a day
 
 
+def test_a_second_requeue_in_a_day_still_creates_a_fill_task(env, app_cfg, clock):
+    """2026-12-06: requeue_failed ran twice in a day; the second enqueue reused the first one's idempotency key,
+    got the finished task back and created none: 47 applications sat in `filling` for 6 days."""
+    conn, q, _api, notifier, _ = env
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    q.complete(q.lease("w").id)
+    transition(conn, clock, "application", "app:gh:acme:1", "apply_failed", expected="filling")
+    app_cfg.settings.timezone = "Asia/Almaty"
+    clock.set(datetime(2026, 11, 26, 1, 5, tzinfo=UTC))
+    assert ap.requeue_failed(conn, clock, app_cfg) == 1
+    q.complete(q.lease("w").id)                                       # the first requeue's fill ran and failed again
+    transition(conn, clock, "application", "app:gh:acme:1", "apply_failed", expected="filling")
+    assert ap.requeue_failed(conn, clock, app_cfg, force=True) == 1   # the same day
+    again = q.lease("w")
+    assert again is not None and again.payload["app_id"] == "app:gh:acme:1"
+
+
+def test_a_filling_application_without_a_fill_task_goes_back_to_ready(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    transition(conn, clock, "application", "app:gh:acme:1", "filling", expected="ready")     # no task exists
+    assert ap.heal_lost_fills(conn, clock) == 0 and state(conn) == "filling"                 # young: may be en route
+    clock.advance(31 * 60)
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]              # healed, filled again
+    assert state(conn) == "filling" and q.lease("w").payload["app_id"] == "app:gh:acme:1"
+    healed = conn.execute("SELECT data_json FROM events WHERE entity_id = 'app:gh:acme:1' AND to_state = 'ready' "
+                          "ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert "fill task lost" in healed
+
+
+def test_a_filling_application_with_a_live_task_is_left_alone(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    ap.schedule(conn, clock, app_cfg, q, notifier)                                           # filling, task pending
+    clock.advance(3 * 3600)                                                                   # a long backlog
+    assert ap.heal_lost_fills(conn, clock) == 0 and state(conn) == "filling"
+
+
 def test_captcha_with_nobody_at_the_laptop_does_not_hold_the_tab(env, app_cfg, clock, monkeypatch):
     # 2026-12-06 at night: every tab waited for an owner who was asleep. Away: no owner wait, the
     # application is deferred at once and the tab takes the next task.
