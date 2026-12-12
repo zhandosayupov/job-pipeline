@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Protocol
 
 from ..adapters.captcha import widget_solved
-from .sitecheck import COOKIE_DECLINE, COOKIE_SAVE, COOKIE_SETTINGS, GONE_NET, GoneError
+from .sitecheck import COOKIE_DECLINE, COOKIE_SAVE, COOKIE_SETTINGS, GONE_NET, GoneError, captcha_kind
 
 OFFSCREEN = (-32000, -32000)
 ONSCREEN = {"left": 80, "top": 60, "width": 1280, "height": 900}
@@ -528,12 +528,8 @@ class PlaywrightPage:
                                    "input[autocomplete='one-time-code']:visible").first
         field.fill(code)
 
-    def challenge_visible(self) -> bool:
-        """A captcha a person has to solve is on the screen: a visible challenge frame (reCAPTCHA,
-        hCaptcha, Turnstile) of real size. Invisible widgets and the reCAPTCHA badge do not count.
-        An already-solved widget does not count either: the reCAPTCHA checkbox and hCaptcha frames
-        stay visible after the token is granted, and counting them made the worker click the anchor
-        (which unchecks it) until the whole window ran out."""
+    def _challenge_frame(self) -> str | None:
+        """The URL of the challenge frame a person has to solve on the screen, None when there is none."""
         frames = self._page.locator("iframe[src*='recaptcha'], iframe[src*='hcaptcha'], "
                                     "iframe[src*='challenges.cloudflare.com']")
         for i in range(frames.count()):
@@ -549,8 +545,22 @@ class PlaywrightPage:
                 continue                             # the badge / an invisible widget
             if widget_solved(self._page):
                 continue                             # token granted: the check passed, this is done
-            return True
-        return False
+            return src
+        return None
+
+    def challenge_visible(self) -> bool:
+        """A captcha a person has to solve is on the screen: a visible challenge frame (reCAPTCHA,
+        hCaptcha, Turnstile) of real size. Invisible widgets and the reCAPTCHA badge do not count.
+        An already-solved widget does not count either: the reCAPTCHA checkbox and hCaptcha frames
+        stay visible after the token is granted, and counting them made the worker click the anchor
+        (which unchecks it) until the whole window ran out."""
+        return self._challenge_frame() is not None
+
+    def challenge_kind(self) -> str | None:
+        """Which captcha the challenge on the screen is (`captcha_kind` of its frame), None without one.
+        The page's invisible widgets (Ashby's reCAPTCHA, Lever's hCaptcha) never decide it."""
+        src = self._challenge_frame()
+        return captcha_kind(src) if src is not None else None
 
     def exists(self, selector: str) -> bool:
         return self._page.locator(selector).count() > 0

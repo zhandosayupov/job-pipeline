@@ -1912,6 +1912,151 @@ def test_captcha_with_nobody_at_the_laptop_does_not_hold_the_tab(env, app_cfg, c
     assert state(conn) == "ready" and not any(a[0] == "show" for a in page.actions)
 
 
+class ChallengeAfterClick(FakePage):
+    """Lever-like: the click itself shows a challenge, and the site takes the form once the owner has passed it."""
+
+    def __init__(self, html):
+        super().__init__(html)
+        self.up, self.window = False, []
+
+    def click(self, selector):
+        self.actions.append(("click", selector))
+        if "submit" in selector:
+            self.up = True
+
+    def html(self):
+        return ('<div class="h-captcha"></div>' if self.up else "") + self.page_html
+
+    def challenge_visible(self):
+        return self.up
+
+    def show(self):
+        self.window.append("show")
+
+    def hide(self):
+        self.window.append("hide")
+
+    def pass_it(self):
+        self.up, self.page_html = False, CONFIRM
+
+
+def _submit_with_owner(env, page, passes_on=None, **cfg):
+    """The queued submit, with an owner who passes the challenge on his `passes_on`-th look (one look every 10 s)."""
+    _conn, _q, api, _notifier, appliers = env
+    looks = []
+
+    def sleep(seconds):
+        if page.up and seconds == 10:
+            looks.append(seconds)
+            if passes_on and len(looks) == passes_on:
+                page.pass_it()
+
+    core = FakeCore(api)
+    worker = Worker(WorkerCfg(core_url="x", token="t", **cfg), appliers, core, lambda p: page, sleep=sleep)
+    task = core.lease()
+    assert task, "a submit task was expected"
+    return worker.handle(task), looks
+
+
+def _event(conn, to_state):
+    row = conn.execute("SELECT data_json FROM events WHERE entity_id = 'app:gh:acme:1' AND to_state = ? "
+                       "ORDER BY id DESC LIMIT 1", (to_state,)).fetchone()
+    return json.loads(row[0] or "{}")
+
+
+def _queued_submit(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, FakePage(FORM))                               # the fill; the submit waits in the queue
+
+
+def test_a_challenge_after_the_click_waits_for_the_owner_who_passes_it(env, app_cfg, clock):
+    """Lever (Palantir 3 of 3) and arbeitnow: the click brought hCaptcha up, the window stayed off the screen and the
+    application failed at once with «nothing went out», the owner at the laptop or not (ADR 0036)."""
+    conn, _q, _api, notifier, _ = env
+    _queued_submit(env, app_cfg, clock)
+    page = ChallengeAfterClick(FORM)
+    out, looks = _submit_with_owner(env, page, passes_on=3)
+    assert out["outcome"] == "applied" and state(conn) == "applied"
+    assert page.window == ["show", "hide"] and len(looks) == 3
+    assert any("Капча после «Отправить» (hCaptcha)" in m for m in notifier.messages)
+    assert _event(conn, "applied")["captcha_kind"] == "hcaptcha"           # which captcha it was is on record
+
+
+def test_a_challenge_nobody_passes_sends_nothing_and_says_which_captcha(env, app_cfg, clock):
+    conn, _q, _api, notifier, _ = env
+    _queued_submit(env, app_cfg, clock)
+    page = ChallengeAfterClick(FORM)
+    out, looks = _submit_with_owner(env, page, captcha_wait_s=30)
+    assert out["outcome"] == "failed" and state(conn) == "apply_failed"
+    assert page.window == ["show", "hide"] and len(looks) == 3
+    assert control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") is None     # nothing went out
+    failed = _event(conn, "apply_failed")
+    assert failed["captcha"] is True and failed["captcha_kind"] == "hcaptcha" and "after the click" in failed["error"]
+    assert any("Капча (hCaptcha), ничего не ушло" in m for m in notifier.messages)
+
+
+def test_a_challenge_after_the_click_with_nobody_at_the_laptop_fails_at_once(env, app_cfg, clock, monkeypatch):
+    from jobpipe.worker import system
+
+    monkeypatch.setattr(system, "idle_seconds", lambda: 3600.0)           # at night: the tab is not held
+    conn, _q, _api, _notifier, _ = env
+    _queued_submit(env, app_cfg, clock)
+    page = ChallengeAfterClick(FORM)
+    out, looks = _submit_with_owner(env, page, passes_on=1)
+    assert out["outcome"] == "failed" and state(conn) == "apply_failed"
+    assert page.window == [] and looks == [] and _event(conn, "apply_failed")["captcha_kind"] == "hcaptcha"
+
+
+def test_a_captcha_before_the_click_records_which_one(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, FakePage(FORM, captcha=True))                          # nobody passes it: retried in 30 minutes
+    assert state(conn) == "ready"
+    assert _event(conn, "ready")["captcha"] is True and _event(conn, "ready")["captcha_kind"] == "recaptcha"
+
+
+def test_a_fill_the_captcha_stopped_names_the_captcha_in_the_message(env, app_cfg, clock):
+    conn, notifier, app_id = _filling_app(env, app_cfg, clock)
+    q = ap.Queue(conn, clock, app_cfg.settings.queue)
+    result = ap.FillResult(ok=False, captcha=True, captcha_kind="turnstile", error="captcha or bot check")
+    for _ in range(ap.CAPTCHA_RETRIES):
+        ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id, result)
+        transition(conn, clock, "application", app_id, "filling")
+    ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id, result)
+    assert state(conn) == "apply_failed"
+    assert notifier.messages[-1].startswith("🧩 Капча/проверка (Cloudflare Turnstile): ")
+    assert _event(conn, "apply_failed")["captcha_kind"] == "turnstile"
+    transition(conn, clock, "application", app_id, "filling")                # the morning requeue
+    ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id, ap.FillResult(ok=False, captcha=True, error="x"))
+    assert notifier.messages[-1].startswith("🧩 Капча/проверка: ")            # no kind known: no brackets
+
+
+def test_the_alert_after_the_click_is_its_own_message_and_names_the_captcha(env):
+    _conn, _q, api, notifier, _ = env
+    api.heartbeat("laptop", {"captcha": "https://x/job", "captcha_kind": "recaptcha",
+                             "state": "captcha: trying the local solver"})
+    assert "(Google reCAPTCHA)" in notifier.messages[-1] and "локальный решатель" in notifier.messages[-1]
+    after = {"captcha": "https://x/job", "captcha_kind": "hcaptcha",
+             "state": "waiting for the owner to solve a captcha (hcaptcha, after the click)"}
+    api.heartbeat("laptop", after)                  # the same job: the fill's alert does not silence this one
+    assert "после «Отправить» (hCaptcha)" in notifier.messages[-1] and "решатель" not in notifier.messages[-1]
+    count = len(notifier.messages)
+    api.heartbeat("laptop", after)
+    assert len(notifier.messages) == count                                   # and it is said once
+
+
+def test_the_log_line_says_which_captcha_it_was():
+    from jobpipe.worker.agent import outcome_text
+
+    assert outcome_text({"clicked": False, "captcha": True, "captcha_kind": "hcaptcha", "error": "x"}) == \
+        "not sent captcha:hcaptcha [x]"
+    assert outcome_text({"clicked": True, "confirmed": True, "captcha_kind": "recaptcha"}) == \
+        "confirmed captcha:recaptcha"                                        # met, and the owner passed it
+    assert outcome_text({"ok": False, "captcha": True, "error": "bot check"}) == "failed captcha [bot check]"
+
+
 def test_company_cap_stops_applications_once_the_slots_are_used(env, app_cfg, clock):
     # OpenAI refuses a 6th application within 180 days (seen 2026-12-06): policy.company_caps.
     conn, _q, _api, _notifier, _ = env

@@ -40,6 +40,33 @@ LIMIT_TEXT = re.compile(r"reached (?:your|the) application limit|may not apply m
 CAPTCHA_TEXT = re.compile(r"complete the (?:verification|captcha|security) challenge|"
                           r"verify (?:that )?you are (?:a )?human|подтвердите, что вы не робот", re.I)
 
+# Which check it is, from a challenge frame's URL or from the page. First match wins: the page-wide Cloudflare
+# interstitial before the widgets (it embeds Turnstile too), Turnstile before the generic Cloudflare frame URL.
+CAPTCHA_KINDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple((kind, re.compile(rx, re.I)) for kind, rx in (
+    ("cloudflare", r"cf-challenge-running|<title>Just a moment\.\.\.</title>|Checking your browser before"),
+    ("turnstile", r"cf-turnstile|challenges\.cloudflare\.com/\S*turnstile"),
+    ("hcaptcha", r"hcaptcha|h-captcha"),
+    ("recaptcha", r"recaptcha"),
+    ("smartcaptcha", r"smartcaptcha|smart-captcha"),
+    ("arkose", r"arkoselabs|funcaptcha"),
+    ("geetest", r"geetest"),
+    ("datadome", r"captcha-delivery\.com|datadome"),
+    ("perimeterx", r"px-captcha|perimeterx"),
+))
+
+
+def captcha_kind(*where: str) -> str:
+    """Which captcha a challenge is: `hcaptcha`, `recaptcha` (Google), `turnstile`, `cloudflare` (the «Just a
+    moment» page), `smartcaptcha` (Yandex), `arkose`, `geetest`, `datadome`, `perimeterx`, or `unknown` when only
+    the wording says «verify you are human». `where`: a challenge frame's URL, the page's HTML, its visible text,
+    most trusted first: a page may carry an invisible widget of another kind (Ashby loads reCAPTCHA, Lever an
+    hCaptcha) next to the challenge, so the frame the person sees is asked before the page. Best effort."""
+    for source in where:
+        for kind, rx in CAPTCHA_KINDS:
+            if rx.search(source or ""):
+                return kind
+    return "unknown"
+
 
 def blocked(status: int | None, text: str) -> str | None:
     if status in BLOCKED_STATUS:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -26,6 +27,7 @@ from .sitecheck import (
     GoneError,
     LoginRequired,
     blocked,
+    captcha_kind,
     gone,
     left_the_job,
     login_wall,
@@ -197,6 +199,12 @@ class Applier:
         self.page = page
         self.letter: str | None = None
         self.job_title: str = ""
+        # Which captcha the page showed last (`sitecheck.captcha_kind`): hcaptcha, recaptcha, turnstile, ...
+        # The worker puts it in the heartbeat, the log and the result; None while no challenge was met.
+        self.captcha_kind: str | None = None
+        # Set by the worker: waits for the owner to pass a challenge that came up after the click (ADR 0036).
+        # It gets a `poll()` that returns the current outcome; True = the challenge is gone, False = it is not.
+        self.owner_solves: Callable[[Callable[[], str]], bool] | None = None
 
     def text(self) -> str:
         """What a person sees on the page (scripts and hidden nodes do not count)."""
@@ -261,6 +269,13 @@ class Applier:
                 return
 
     def captcha(self) -> bool:
+        """A challenge a person has to solve is on the page now; which one is kept in `captcha_kind`."""
+        if not self._challenge_present():
+            return False
+        self._note_captcha()
+        return True
+
+    def _challenge_present(self) -> bool:
         visible = getattr(self.page, "challenge_visible", None)
         if visible is not None:                    # the real browser: what is on the screen counts,
             return visible()                       # and an already-solved widget is not a challenge
@@ -268,6 +283,14 @@ class Applier:
         if any(m.lower() in html.lower() for m in self.cfg.captcha_markers):
             return True
         return any('data-size="invisible"' not in m.group(0).lower() for m in _WIDGET.finditer(html))
+
+    def _note_captcha(self) -> str:
+        """Which captcha is on the page, remembered in `self.captcha_kind`. The real browser answers from the
+        challenge frame the person sees; a fake page or a wall with only words falls back to the page itself."""
+        seen = getattr(self.page, "challenge_kind", None)
+        kind = (seen() if seen is not None else None) or captcha_kind(self.page.html(), self.text())
+        self.captcha_kind = kind
+        return kind
 
     def scan(self) -> list[FormField]:
         self._cookies()
@@ -351,9 +374,18 @@ class Applier:
                              if re.search(p, self.text(), re.I)}            # e.g. in the job's own text
         self.clicked = True                     # from here on the outcome is unknown, whatever raises
         self.page.click(self.cfg.submit)
-        for _ in range(12):                     # one of the outcomes below, up to ~30 s
+        left, owner_asked = 12, False
+        while left:                             # one of the outcomes below, up to ~30 s
+            left -= 1
             self.page.wait(self.cfg.settle_s + 0.5)
             outcome = self.outcome(before)
+            if outcome == "captcha" and self.owner_solves is not None and not owner_asked:
+                # The click itself brought a challenge up (Lever's hCaptcha, forms behind arbeitnow). Only a person
+                # passes it: the owner gets the window and the page sends the form itself when he is done (ADR 0036).
+                owner_asked = True
+                if self.owner_solves(lambda: self.outcome(before)):
+                    left = 12                   # passed: the site now takes the form, give it its usual ~30 s
+                    continue
             if outcome == "confirmed":
                 return True
             if outcome == "code":
@@ -400,7 +432,8 @@ class Applier:
             return "login"
         visible = getattr(self.page, "challenge_visible", None)
         if CAPTCHA_TEXT.search(text) or (visible is not None and visible()):
-            self._last_error = ApplyError("captcha or bot check after the click: nothing went out")
+            kind = self._note_captcha()
+            self._last_error = ApplyError(f"captcha or bot check after the click ({kind}): nothing went out")
             return "captcha"
         m = LIMIT_TEXT.search(text)
         if m:                         # the company's own per-candidate limit: refused, nothing went out
