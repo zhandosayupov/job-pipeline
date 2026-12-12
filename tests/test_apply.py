@@ -1836,6 +1836,62 @@ def test_a_filling_application_without_a_fill_task_goes_back_to_ready(env, app_c
     assert "fill task lost" in healed
 
 
+def _submitting_ghost(env, clock, *, task_after_entering):
+    """An application in `submitting` with the reservation planned and a submit task of this attempt that is
+    already finished: before it entered `submitting` (never handed to the worker) or after (result lost)."""
+    conn, q, *_ = env
+    d = ap._app_data(conn, "app:gh:acme:1")
+    d.submit_attempt = 1
+    ap._save(conn, "app:gh:acme:1", d)
+    q.enqueue("apply.submit", {"app_id": "app:gh:acme:1"}, idempotency_key="submit:app:gh:acme:1:1")
+
+    def finish():
+        q.complete(q.lease("w", ["apply.submit"]).id)
+
+    if not task_after_entering:
+        finish()
+        clock.advance(600)
+    transition(conn, clock, "application", "app:gh:acme:1", "filling", expected="ready")
+    transition(conn, clock, "application", "app:gh:acme:1", "submitting", expected="filling")
+    control.SideEffects(conn, clock).plan("apply:acme:gh:acme:1", "submit", {"app_id": "app:gh:acme:1"})
+    if task_after_entering:
+        clock.advance(60)
+        finish()
+
+
+def test_a_submitting_ghost_never_handed_to_the_worker_is_reset(env, app_cfg, clock):
+    """2026-12-12: two applications sat in `submitting` with no submit task (jobicy 152574 since 22:40, an
+    arbeitnow one since 01:32), invisible in /pending. The task of this attempt finished before they entered
+    `submitting`: it is an earlier attempt's, so the worker never got this one and nothing went out."""
+    conn, _q, _api, notifier, _ = env
+    _submitting_ghost(env, clock, task_after_entering=False)
+    assert ap.heal_lost_submits(conn, clock, app_cfg, notifier) == 0 and state(conn) == "submitting"   # young
+    clock.advance(31 * 60)
+    assert ap.heal_lost_submits(conn, clock, app_cfg, notifier) == 1
+    assert state(conn) == "apply_failed" and control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") is None
+    assert notifier.messages == []                                          # nothing to tell: it never went out
+
+
+def test_a_submitting_ghost_whose_task_ran_is_unknown_not_reset(env, app_cfg, clock):
+    conn, _q, _api, notifier, _ = env
+    app_cfg.policy.interrupted_submits = "ask"
+    _submitting_ghost(env, clock, task_after_entering=True)
+    clock.advance(31 * 60)
+    assert ap.heal_lost_submits(conn, clock, app_cfg, notifier) == 1
+    assert state(conn) == "submit_unknown"                                  # the click may have happened
+    assert control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") == "unknown"
+    assert "Воркер пропал" in notifier.messages[-1]
+
+
+def test_a_submit_waiting_in_the_queue_is_not_a_ghost(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, FakePage(FORM))                                           # fill -> submitting, task pending
+    clock.advance(3 * 3600)
+    assert ap.heal_lost_submits(conn, clock, app_cfg, notifier) == 0 and state(conn) == "submitting"
+
+
 def test_a_filling_application_with_a_live_task_is_left_alone(env, app_cfg, clock):
     conn, q, _api, notifier, _ = env
     ap.schedule(conn, clock, app_cfg, q, notifier)                                           # filling, task pending
