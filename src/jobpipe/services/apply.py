@@ -522,6 +522,13 @@ def submit_lost(conn: sqlite3.Connection, clock: Clock, notifier: Notifier | Non
 # --- 5. submit result ---------------------------------------------------------------------------
 
 
+def _forget_reservation(se: control.SideEffects, key: str) -> None:
+    """Nothing went out: drop the reservation. None to drop (a duplicate result, or already reset) is fine:
+    it used to raise KeyError, a 500 for the worker, which then retried the post for ~3 minutes (15 times)."""
+    with contextlib.suppress(KeyError):
+        se.resolve(key, "reset", actor="apply")
+
+
 def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBase | None,
                      notifier: Notifier, app_id: str, r: SubmitResult) -> str:
     job = _job(conn, app_id)
@@ -533,7 +540,7 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
         data.screenshots = [*data.screenshots, r.screenshot]
         _save(conn, app_id, data)
     if r.changed and not r.clicked:
-        se.resolve(key, "reset", actor="apply")  # nothing went out
+        _forget_reservation(se, key)             # nothing went out
         if kb is not None and r.new_fields:
             resolve_for(conn, cfg, kb, app_id, r.new_fields)
         data = _app_data(conn, app_id)
@@ -569,15 +576,15 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
               buttons=[[("🚀 Отправить", f"s:ok:{rowid}"), ("✋ Не отправлять", f"s:no:{rowid}")]])
         return "changed"
     if not r.clicked and r.infra:
-        se.resolve(key, "reset", actor="apply")  # the browser never opened: nothing went out
+        _forget_reservation(se, key)             # the browser never opened: nothing went out
         worker_broken(conn, clock, notifier, app_id, r.error or "", expected="submitting")
         return "infra"
     if not r.clicked and (r.gone or r.login or r.blocked):
-        se.resolve(key, "reset", actor="apply")  # nothing went out
+        _forget_reservation(se, key)             # nothing went out
         _gone_or_login(conn, clock, notifier, app_id, job, r, expected="submitting")
         return "gone" if r.gone else "blocked" if r.blocked else "login"
     if not r.clicked:
-        se.resolve(key, "reset", actor="apply")  # failed before the click: nothing went out, may retry
+        _forget_reservation(se, key)             # failed before the click: nothing went out, may retry
         transition(conn, clock, "application", app_id, "apply_failed", expected="submitting", actor="worker",
                    data={"error": (r.error or "")[:300]})
         _send(notifier, f"⚠️ Не отправлено: {title}\n{r.error or ''}\n{job['url']}", r.screenshot)

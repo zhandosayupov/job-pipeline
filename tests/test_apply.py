@@ -538,6 +538,34 @@ def test_click_takes_the_first_visible_match_not_a_hidden_helper():
     assert only_hidden.clicked
 
 
+def test_a_duplicate_submit_result_is_ignored_not_a_500(env, app_cfg, clock):
+    """The answer to the first post was lost, the worker posted the same result again: the application is
+    already `applied`. That raised StaleState, a 500, and the worker retried it for ~3 minutes (2026-12)."""
+    conn, q, api, notifier, _ = env
+    control.set_flag(conn, clock, "dry_run.greenhouse", "0")
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, FakePage(FORM))
+    assert run_next(env, FakePage(FORM))["outcome"] == "applied"
+    again = {"task_id": 999, "kind": "submit", "app_id": "app:gh:acme:1",
+             "result": {"clicked": True, "confirmed": True}}
+    assert api.result(again, None) == {"outcome": "stale"}
+    assert state(conn) == "applied"                                     # nothing moved
+    assert control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") == "done"
+    late = conn.execute("SELECT data_json FROM events WHERE entity_id = 'app:gh:acme:1' AND kind = 'late_result'"
+                        ).fetchone()
+    assert late is not None and json.loads(late[0])["confirmed"] is True
+
+
+def test_a_submit_result_without_a_reservation_is_not_a_500(env, app_cfg, clock):
+    """`se.resolve(key, 'reset')` raised KeyError when the reservation was already gone (15 times in the bot log)."""
+    conn, _q, api, _notifier, _ = env
+    assert state(conn) == "ready"                                       # never reserved, never submitted
+    result = {"task_id": 999, "kind": "submit", "app_id": "app:gh:acme:1",
+              "result": {"clicked": False, "error": "the submit button could not be clicked"}}
+    assert api.result(result, None) == {"outcome": "stale"}
+    assert state(conn) == "ready"
+
+
 def test_pause_defers_without_a_12h_wait(env, app_cfg, clock):
     conn, q, _api, notifier, _ = env
     ap.schedule(conn, clock, app_cfg, q, notifier)
