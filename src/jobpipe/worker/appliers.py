@@ -145,6 +145,10 @@ PAYWALL = re.compile(r"billing|payment|checkout|subscri(?:be|ption)|pricing|paym
 # (jobicy.com/my-profile, 10 failed on 2026-12-11).
 ACCOUNT_PATH = re.compile(
     r"^/(?:my-)?(?:profile|account|login|log-in|signin|sign-in|register|signup|sign-up)(?:/|$)", re.I)
+# Site chrome that says «Apply» but is not the job: the footer of every Hacker News page links «Apply to YC», YC's
+# own startup application. With no apply link in a post the worker took it, typed the owner's e-mail into its
+# sign-in and filed 7 applications (UNICEF, CERN, Tether ...) as «clicked, not confirmed» (2026-12-12).
+NOT_THE_JOB = re.compile(r"^https?://(?:[\w-]+\.)*ycombinator\.com/apply(?:[/?#]|$)", re.I)
 
 
 def is_paywall(url: str) -> bool:
@@ -177,7 +181,7 @@ def apply_link(html: str, base_url: str, text_pattern: str) -> str | None:
             continue
         url = urljoin(base_url, href)
         parts = urlsplit(url)
-        if parts.scheme in ("http", "https") and not is_paywall(url):
+        if parts.scheme in ("http", "https") and not is_paywall(url) and not NOT_THE_JOB.match(url):
             if parts.hostname == urlsplit(base_url).hostname and ACCOUNT_PATH.match(parts.path):
                 continue
             found.append(url)
