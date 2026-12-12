@@ -24,7 +24,10 @@ _WORKED_AT = re.compile(r"(?:worked|been employed|employed)\s+(?:at|for|by|with)
                         r"previously|as an?|in a)\b|[?(,]|$)|previously worked (?:at|for) (.+?)(?:[?(,]|$)", re.I)
 _CONSENT = re.compile(r"^(?:i agree|i acknowledge|i consent|i confirm|i have read|acknowledge)|"
                       r"(?:confirm|certify) that (?:the|all) information .*(?:true|accurate|complete)|"
-                      r"have read and understand|by (?:selecting|checking|clicking) .*(?:agree|consent)", re.I)
+                      r"have read and understand|by (?:selecting|checking|clicking) .*(?:agree|consent)|"
+                      # a privacy notice's own acknowledgement box: "Accept GDPR Notice", "Capco Job Candidate
+                      # Privacy Notice Acknowledgement" (the owner ticked these by hand every time, 2026-12-11)
+                      r"(?:privacy|gdpr|data[- ]protection) (?:notice|policy|statement)(?: acknowledg\w+)?$", re.I)
 _MARKETING = re.compile(r"consent to receiv\w* (?:sms|text|whatsapp|marketing|promotional)|"
                         r"(?:sms|whatsapp) (?:messages|updates)", re.I)
 _SANCTIONS = re.compile(r"cuba|iran|north korea|syria|crimea|donetsk|luhansk", re.I)
@@ -113,7 +116,7 @@ def derive(label: str, kind: str, options: list[str], kb, policy, company: str =
     if _CONSENT.search(text):
         if not options or kind == "checkbox":
             return "Yes"
-        return _opt(options, re.compile(r"^(?:yes|i agree|i acknowledge|i confirm|agree)", re.I))
+        return _opt(options, re.compile(r"^(?:yes|i agree|i acknowledge|i confirm|agree|acknowledge)", re.I))
     if _SANCTIONS.search(text) and re.search(r"resid|live|citizen", text, re.I) and options:
         home = (kb.profile.location or "").lower()
         return _opt(options, _YES if _SANCTIONS.search(home) else _NEGATIVE)
