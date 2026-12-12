@@ -1538,7 +1538,8 @@ def test_the_sign_in_message_names_the_page_that_asks_not_the_job_site(env, app_
     q = ap.Queue(conn, clock, app_cfg.settings.queue)
     ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id,
                       ap.FillResult(ok=False, login=True, error="sign in needed on www.ycombinator.com"))
-    assert "www.ycombinator.com" in notifier.messages[0] and "greenhouse" not in notifier.messages[0]
+    assert "войти на www.ycombinator.com в браузере воркера" in notifier.messages[0]
+    assert "greenhouse" not in notifier.messages[0]
     assert control.get_flag(conn, "login.noted.www.ycombinator.com")        # one note a day per wall, not per job site
 
 
