@@ -446,9 +446,20 @@ class PlaywrightPage:
         self._pause(1.0, 2.5)
 
     def click(self, selector: str) -> None:
-        loc = self._page.locator(selector).first
+        loc = self._visible_first(selector)
         self._approach(loc)
         loc.click(delay=self.rng.randint(40, 140))   # press and release, not an instant click
+
+    def _visible_first(self, selector: str):
+        """The first match that is on screen. A selector list also matches hidden helpers (Lever's
+        `<button type=submit class=hidden id=hcaptchaSubmitBtn>` comes first in the page): `.first` clicked that
+        one and waited 30 s for it to appear (67 of 76 click timeouts in the worker log, 2026-12)."""
+        loc = self._page.locator(selector)
+        with contextlib.suppress(Exception):
+            for i in range(min(loc.count(), 10)):
+                if loc.nth(i).is_visible():
+                    return loc.nth(i)
+        return loc.first                                # none on screen yet: wait for it, as before
 
     def empty_required(self, fields: list) -> list[str]:
         """Labels of required fields that are still empty in the live page: text has no value, a file
