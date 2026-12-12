@@ -269,11 +269,15 @@ class SideEffects:
                              from_state="planned", to_state="unknown")
         return keys
 
-    def unknown(self, *, only_unnotified: bool = False) -> list[str]:
+    def unknown(self, *, only_unnotified: bool = False, exclude_kinds: tuple[str, ...] = ()) -> list[str]:
         q = "SELECT key FROM side_effects WHERE status = 'unknown'"
+        args: list[str] = []
         if only_unnotified:
             q += " AND notified_at IS NULL"
-        return [r["key"] for r in self.conn.execute(q + " ORDER BY updated_at").fetchall()]
+        if exclude_kinds:
+            q += f" AND kind NOT IN ({', '.join('?' * len(exclude_kinds))})"
+            args += list(exclude_kinds)
+        return [r["key"] for r in self.conn.execute(q + " ORDER BY updated_at", args).fetchall()]
 
     def mark_notified(self, keys: list[str]) -> None:
         with tx(self.conn):
