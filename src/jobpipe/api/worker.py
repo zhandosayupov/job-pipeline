@@ -364,7 +364,22 @@ class WorkerAPI:
                 r = ap.SubmitResult.model_validate({**payload["result"], "screenshot": str(screenshot) if screenshot
                                                     else None})
                 kb = self.kb_loader() if self.kb_loader else None
-                outcome = ap.on_submit_result(conn, self.clock, self.cfg, kb, self.notifier, app_id, r)
+                try:
+                    outcome = ap.on_submit_result(conn, self.clock, self.cfg, kb, self.notifier, app_id, r)
+                except StaleState as e:
+                    # As for a fill: a duplicate (the answer to the first post was lost, so the worker posted
+                    # again) or the late result of a superseded attempt. A 500 cannot change it and only keeps the
+                    # worker's slot busy for ~3 minutes of retries (about 85 of the bot's 500s, 2026-12). A side
+                    # effect marked before the transition stays marked: nothing is sent twice because of it.
+                    from ..services.events import record_event
+
+                    log.warning("stale submit result for %s ignored (clicked=%s confirmed=%s): %s",
+                                app_id, r.clicked, r.confirmed, e)
+                    record_event(conn, self.clock, entity="application", entity_id=app_id, kind="late_result",
+                                 actor="worker", data={"kind": "submit", "clicked": r.clicked,
+                                                       "confirmed": r.confirmed, "error": (r.error or "")[:200]})
+                    q.complete(task_id)
+                    return {"outcome": "stale"}
             q.complete(task_id)
         return {"outcome": outcome}
 
