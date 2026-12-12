@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
@@ -221,6 +222,8 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
             continue        # the company's own application limit: only its best jobs, only while slots last
         job = _job(conn, app["id"])
         platform = platform_of(job["url"], job["source"])
+        if host_paused(conn, clock, urlsplit(job["url"]).hostname or ""):
+            continue        # it refused us several times today: nothing more goes there until tomorrow
         if platform not in cfg.policy.apply_platforms:
             if not data.manual_notified:
                 notifier.send(f"Подай вручную: {job['company']} — {job['title']}\n{job['url']}\n"
@@ -630,6 +633,27 @@ def answer_questions(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, not
 
 
 LOGIN_RETRY_H, LOGIN_RETRIES, LOGIN_NOTE_H = 6, 4, 24
+BLOCK_HOST_AFTER, BLOCK_HOST_H = 3, 24
+
+
+def _note_refusal(conn: sqlite3.Connection, clock: Clock, host: str) -> int:
+    """Count one refusal (403, 429, a bot wall) by `host` within the last BLOCK_HOST_H hours; the count lives in
+    a control flag as «window start|count». Returns the count."""
+    flag = f"blocked.hits.{host}"
+    since, _, n = (control.get_flag(conn, flag) or "").partition("|")
+    if not since or not n.isdigit() or since < iso(clock.now() - timedelta(hours=BLOCK_HOST_H)):
+        since, n = iso(clock.now()), "0"
+    control.set_flag(conn, clock, flag, f"{since}|{int(n) + 1}", actor="apply")
+    return int(n) + 1
+
+
+def host_paused(conn: sqlite3.Connection, clock: Clock, host: str) -> bool:
+    """CLAUDE.md: a refusal stops the platform. Each refused application waits a day on its own; after
+    BLOCK_HOST_AFTER refusals by one host within a day nothing else is sent there either (himalayas answered
+    18 applications in a row with 403, 2026-12-11). One refusal is often a hiccup, so the pause starts at three."""
+    since, _, n = (control.get_flag(conn, f"blocked.hits.{host}") or "").partition("|") if host else ("", "", "")
+    return (bool(since) and n.isdigit() and int(n) >= BLOCK_HOST_AFTER
+            and since >= iso(clock.now() - timedelta(hours=BLOCK_HOST_H)))
 
 
 def _gone_or_login(conn, clock, notifier, app_id: str, job, r, expected: str) -> None:
@@ -647,6 +671,7 @@ def _gone_or_login(conn, clock, notifier, app_id: str, job, r, expected: str) ->
     host = urlsplit(job["url"]).hostname or "сайт"
     if r.blocked:
         # No bypassing defences (CLAUDE.md): this site waits a day, the owner hears once a day.
+        hits = _note_refusal(conn, clock, host) if host != "сайт" else 0
         data = _app_data(conn, app_id)
         data.deferred_until = iso(clock.now() + timedelta(hours=24))
         _save(conn, app_id, data)
@@ -661,8 +686,15 @@ def _gone_or_login(conn, clock, notifier, app_id: str, job, r, expected: str) ->
         if not last or last < iso(clock.now() - timedelta(hours=LOGIN_NOTE_H)):
             control.set_flag(conn, clock, flag, iso(clock.now()), actor="apply")
             _send(notifier, f"⛔ {host} отказывает в подаче ({(r.error or '')[:120]}). Обходить не буду: "
-                  "заявки туда подождут сутки и попробую снова.", r.screenshot)
+                  f"эта заявка подождёт сутки; после {BLOCK_HOST_AFTER} отказов за сутки жду по всему сайту.",
+                  r.screenshot)
+        if hits == BLOCK_HOST_AFTER:
+            log.warning("%s refused %d applications within %d h: paused", host, hits, BLOCK_HOST_H)
         return
+    # The page that asks for the sign-in is not always the job's site: the worker's message names it
+    # (Hacker News -> news.ycombinator.com, the wall is on ycombinator.com).
+    wall = re.search(r"sign in needed on ([\w.-]+)", r.error or "")
+    host = wall.group(1) if wall else host
     data = _app_data(conn, app_id)
     data.login_retries += 1
     if data.login_retries > LOGIN_RETRIES:
