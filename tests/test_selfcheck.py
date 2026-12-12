@@ -66,6 +66,17 @@ def test_superseded_scan_is_not_a_dead_task(app_cfg, clock):
     assert "dead_tasks" not in names(selfcheck.gather(conn, clock, app_cfg), ok=False)
 
 
+def test_unknown_resume_raise_is_not_an_alert(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    se = control.SideEffects(conn, clock)
+    se.plan("hh.raise:2026-12-07T12", "hh_raise")
+    se.mark("hh.raise:2026-12-07T12", "unknown")
+    assert "side_effects" not in names(selfcheck.gather(conn, clock, app_cfg), ok=False)
+    se.plan("apply:x", "submit")
+    se.mark("apply:x", "unknown")                      # a send that may have gone out still is
+    assert "side_effects" in names(selfcheck.gather(conn, clock, app_cfg), ok=False)
+
+
 def test_backup_check_and_restore_test(app_cfg, clock, tmp_path):
     conn = open_db(app_cfg.paths.db_path, clock)
     conn.execute("INSERT INTO control(key, value, updated_at) VALUES ('x', '1', 'now')")

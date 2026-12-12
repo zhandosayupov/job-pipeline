@@ -71,7 +71,8 @@ def gather(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> list[Check
                         (iso(now - timedelta(hours=24)),)).fetchone()[0]
     out.append(Check("dead_tasks", dead == 0, f"{dead} dead task(s) today: jobpipe task list --status dead" if dead
                      else ""))
-    unknown = len(control.SideEffects(conn, clock).unknown())
+    # A resume raise whose outcome is unknown (hh_raise) costs nothing to repeat: it must not keep this red.
+    unknown = len(control.SideEffects(conn, clock).unknown(exclude_kinds=("hh_raise",)))
     out.append(Check("side_effects", unknown == 0, f"{unknown} unknown outcome(s): jobpipe effects list"
                      if unknown else ""))
 
