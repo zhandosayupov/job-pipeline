@@ -42,7 +42,10 @@ def widget_solved(pw) -> bool:
     for _frame_sel, box_sel in _CHECKBOXES:
         try:
             box = pw.frame_locator(_frame_sel).locator(box_sel)
-            if (box.get_attribute("aria-checked") or "") == "true":
+            # A probe, not a wait: most pages lack one of the two checkbox frames (the challenge's own frame has
+            # no checkbox at all), and Playwright waits the whole default timeout (30 s) for a missing element:
+            # 60 s per call seen live (2026-12-12), in every poll of a captcha wait.
+            if (box.get_attribute("aria-checked", timeout=300) or "") == "true":
                 return True
         except Exception:
             pass

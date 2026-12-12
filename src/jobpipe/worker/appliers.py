@@ -289,6 +289,8 @@ class Applier:
         challenge frame the person sees; a fake page or a wall with only words falls back to the page itself."""
         seen = getattr(self.page, "challenge_kind", None)
         kind = (seen() if seen is not None else None) or captcha_kind(self.page.html(), self.text())
+        if kind == "unknown" and self.captcha_kind:
+            kind = self.captcha_kind        # the page moved on between two looks (he passed it): keep what was seen
         self.captcha_kind = kind
         return kind
 

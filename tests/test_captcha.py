@@ -315,3 +315,43 @@ def test_a_poll_that_hits_a_navigation_hands_back_to_the_outcome_check():
     does, so the usual outcome check goes on (and fails the safe way, «clicked, not confirmed», if it cannot)."""
     ok, _core, page, _asked = owner_wait([RuntimeError("Page.content: the page is navigating")])
     assert ok and page.hidden == 1
+
+
+class MissingCheckbox:
+    """A page without the checkbox frames: Playwright's `get_attribute` waits its whole default timeout for them."""
+
+    def __init__(self):
+        self.timeouts = []
+
+    def locator(self, selector):
+        return type("Tokens", (), {"all": lambda self: []})()
+
+    def frame_locator(self, selector):
+        probe = self
+
+        class Box:
+            def get_attribute(self, name, timeout=30000):          # 30 s is Playwright's default
+                probe.timeouts.append(timeout)
+                raise TimeoutError("Locator.get_attribute: Timeout exceeded")
+
+        return type("Frame", (), {"locator": lambda self, box: Box()})()
+
+
+def test_the_solved_check_does_not_wait_for_a_missing_checkbox():
+    """Live 2026-12-12: the challenge's own frame has no checkbox, and Playwright waited 30 s per provider for it:
+    60 s for each look at the page, in every poll of the captcha wait (the first live run took 74 s to notice)."""
+    from jobpipe.adapters.captcha import widget_solved
+
+    page = MissingCheckbox()
+    assert widget_solved(page) is False
+    assert len(page.timeouts) == 2 and max(page.timeouts) <= 1000
+
+
+def test_a_kind_seen_earlier_is_kept_when_the_page_has_moved_on():
+    """He passed the challenge between two looks: the thank-you page names no captcha, the one before did."""
+    cfg = CFG.model_copy(update={"captcha_markers": ["h-captcha"]})
+    a = Applier(cfg, Page(after=10**9))
+    assert a.captcha() and a.captcha_kind == "hcaptcha"
+    a.page = Page(after=0)                                          # "<form></form>": no captcha in it
+    assert a._note_captcha() == "hcaptcha" and a.captcha_kind == "hcaptcha"
+    assert Applier(cfg, Page(after=0))._note_captcha() == "unknown"        # nothing seen before: unknown
