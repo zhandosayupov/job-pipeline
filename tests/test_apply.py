@@ -726,6 +726,34 @@ def test_generic_applier_follows_the_apply_link_to_the_employer_form():
     assert Applier(appliers["generic"], page).scan()[0].label == "Full name"
 
 
+def test_generic_applier_opens_a_form_hidden_behind_its_apply_button():
+    # Recruitee (gravity9, 2026-12-13): the form is in the page, shown only after «Apply»; every field was skipped
+    # as hidden and the fill failed with «required fields still empty».
+    from jobpipe.worker.appliers import Applier
+
+    form = ('<label for="n">Full name</label><input id="n" type="text">'
+            '<label for="c">CV or resume</label><input id="c" type="file">')
+
+    class Tabbed(FakePage):
+        shown = False
+
+        def visible(self, selector):
+            return True if selector.startswith("button") else self.shown
+
+        def click(self, selector):
+            super().click(selector)
+            self.shown = True
+
+    appliers = load_appliers(REPO / "config.example" / "appliers.yaml").platforms
+    page = Tabbed(form)
+    Applier(appliers["generic"], page).open("https://gravity9.recruitee.com/o/test-engineer")
+    assert page.shown and page.actions[-1][0] == "click"
+    page = Tabbed(form)
+    page.shown = True
+    Applier(appliers["generic"], page).open("https://gravity9.recruitee.com/o/test-engineer")
+    assert [a[0] for a in page.actions] == ["goto"]                       # a shown form: nothing is clicked
+
+
 def test_captcha_markers_only_match_challenges_a_person_must_solve():
     from jobpipe.worker.appliers import Applier
 
