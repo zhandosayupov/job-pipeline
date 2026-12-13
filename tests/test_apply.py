@@ -2504,6 +2504,21 @@ def test_company_cap_stops_applications_once_the_slots_are_used(env, app_cfg, cl
     assert not ap.cap_allows(conn, clock, app_cfg, "app:gh:acme:2")
 
 
+def test_company_cap_counts_a_cyrillic_name_and_gives_the_slot_to_the_better_score(env, app_cfg, clock):
+    # 2026-12-14: SQLite lower() keeps Cyrillic, so «Яндекс» never matched «яндекс»: every such draft was
+    # withdrawn. And the best score goes first, not the oldest.
+    conn, _q, _api, _notifier, _ = env
+    app_cfg.policy.company_caps = {"default": {"max": 1, "days": 180}}
+    for n, score in ((1, 61), (2, 90)):
+        create_entity(conn, clock, "job", f"hh:{n}", columns={
+            "source": "hh", "kind": "aggregator", "company": "Яндекс", "title": "C++ Engineer",
+            "url": f"https://hh.kz/vacancy/{n}"}, data={"label": {"score": score}})
+        create_entity(conn, clock, "application", f"app:hh:{n}",
+                      columns={"job_id": f"hh:{n}", "idempotency_key": f"ya{n}"})
+    assert ap.cap_allows(conn, clock, app_cfg, "app:hh:2")
+    assert not ap.cap_allows(conn, clock, app_cfg, "app:hh:1")
+
+
 def test_skipped_ready_applications_do_not_block_the_rest(env, app_cfg, clock):
     # 2026-12-06: the first 20 ready ones were all capped or deferred and nothing was scheduled.
     conn, q, _api, notifier, _ = env
