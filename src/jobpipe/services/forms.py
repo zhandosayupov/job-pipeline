@@ -102,10 +102,11 @@ _PROFILE: list[tuple[str, re.Pattern]] = [
     ("website", re.compile(r"website|portfolio|personal (?:site|url)|сайт", re.I)),
     ("location", re.compile(r"^(?:current )?(?:location|city)|where are you (?:based|located)|город", re.I)),
 ]
-_RESUME = re.compile(r"resume|cv\b|curriculum|резюме", re.I)
+_RESUME = re.compile(r"resume|cv\b|curriculum|lebenslauf|резюме", re.I)
 _LETTER = re.compile(r"cover letter|motivation|why .*(?:join|interested|company)|^why [\w .&'-]{1,40}\?$|"
                      r"why do you want|why are you interested|what attracted you|what (?:excites|interests) you|"
-                     r"what draws you|сопроводительн|почему (?:вы )?(?:хотите|мы)", re.I)
+                     r"what draws you|anschreiben|motivationsschreiben|сопроводительн|"
+                     r"почему (?:вы )?(?:хотите|мы)", re.I)
 _YES = re.compile(r"^(yes|да)\b", re.I)
 _NO = re.compile(r"^(no|нет)\b", re.I)
 

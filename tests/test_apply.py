@@ -2208,6 +2208,13 @@ def test_number_fields_take_digits_and_only_in_the_answers_own_currency():
     assert [f.kind for f in fields] == ["number"]
 
 
+def test_german_uploads_take_the_cv_and_the_letter():
+    fields = [FormField(key="#a", label="Lebenslauf", kind="file", required=True),
+              FormField(key="#b", label="Anschreiben", kind="file", required=True)]
+    res = resolve(fields, KB, PolicyCfg(), job_country="DE", cv_path="artifact:x:pdf", letter="Hello")
+    assert [(a.key, a.source) for a in res.answers] == [("#a", "cv"), ("#b", "letter")]
+
+
 def test_notice_period_in_months_is_a_number():
     kb2 = KB.model_copy(update={"answers": [kbmod.Answer(topic="notice_period", question_patterns=["notice period"],
                                                          answer="Immediately. I have no notice period.")]})
