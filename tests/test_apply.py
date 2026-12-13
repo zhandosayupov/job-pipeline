@@ -754,6 +754,25 @@ def test_generic_applier_opens_a_form_hidden_behind_its_apply_button():
     assert [a[0] for a in page.actions] == ["goto"]                       # a shown form: nothing is clicked
 
 
+def test_generic_submit_prefers_the_application_forms_own_button():
+    from jobpipe.worker.appliers import Applier
+
+    appliers = load_appliers(REPO / "config.example" / "appliers.yaml").platforms
+    form = ('<label for="n">Full name</label><input id="n"><label for="c">CV</label><input id="c" type="file">'
+            '<button type="submit">Apply</button>')
+
+    class WithForm(FakePage):
+        def exists(self, selector):
+            return selector.startswith("form:has(") or super().exists(selector)
+
+    page = WithForm(form)
+    applier = Applier(appliers["generic"], page)
+    applier.open("https://www.arbeitnow.com/jobs/companies/heero/software-engineer-1")
+    applier.scan()
+    assert applier.submit() is True
+    assert page.actions[-1] == ("click", appliers["generic"].submit_in_form)
+
+
 def test_captcha_markers_only_match_challenges_a_person_must_solve():
     from jobpipe.worker.appliers import Applier
 
@@ -1386,6 +1405,16 @@ def test_page_rules_gone_login_cookies():
         assert not COOKIE_DECLINE.search(no), no
     assert COOKIE_SETTINGS.search("Manage preferences") and COOKIE_SAVE.search("Save my choices")
     assert "Резюме" not in visible_text('<script>var t="Резюме доставлено"</script><p>Откликнуться</p>')
+
+
+def test_greenhouse_error_redirect_is_a_closed_job():
+    from jobpipe.worker.sitecheck import left_the_job
+
+    embed = "https://job-boards.greenhouse.io/embed/job_app?for=schonfeld&token=8242761"
+    board = "https://job-boards.greenhouse.io/embed/job_board?for=schonfeld&error=true"
+    assert left_the_job(embed, board)                                 # seen 2026-12-13
+    assert left_the_job("https://job-boards.greenhouse.io/acme/jobs/1", "https://job-boards.greenhouse.io/acme?error=true")
+    assert not left_the_job(embed, embed) and not left_the_job(embed, "https://job-boards.greenhouse.io/embed/x")
 
 
 def test_gone_posting_is_skipped_without_a_message(env, app_cfg, clock):
@@ -2177,6 +2206,13 @@ def test_number_fields_take_digits_and_only_in_the_answers_own_currency():
     assert years.answers and years.answers[0].value.isdigit()
     fields = scan_form('<label for="s">Salary expectation</label><input id="s" type="number" required>')
     assert [f.kind for f in fields] == ["number"]
+
+
+def test_german_uploads_take_the_cv_and_the_letter():
+    fields = [FormField(key="#a", label="Lebenslauf", kind="file", required=True),
+              FormField(key="#b", label="Anschreiben", kind="file", required=True)]
+    res = resolve(fields, KB, PolicyCfg(), job_country="DE", cv_path="artifact:x:pdf", letter="Hello")
+    assert [(a.key, a.source) for a in res.answers] == [("#a", "cv"), ("#b", "letter")]
 
 
 def test_notice_period_in_months_is_a_number():

@@ -20,6 +20,7 @@ Radio buttons with one name are one field whose options are their labels.
 from __future__ import annotations
 
 import re
+from html import unescape
 from html.parser import HTMLParser
 
 from ..services.forms import FormField
@@ -128,6 +129,7 @@ class _Scanner(HTMLParser):
                 typ = "combobox"     # a list to pick from (Lever's location suggests cities as you type)
             el = {
                 "tag": tag, "type": typ, "id": a.get("id"), "name": a.get("name"), "aria": a.get("aria-label"),
+                "labelledby": a.get("aria-labelledby"),
                 "placeholder": a.get("placeholder"), "value": a.get("value"),
                 "required": "required" in a or a.get("aria-required") == "true",
                 "options": [], "label": None, "path": self._cid,
@@ -179,6 +181,13 @@ class _Scanner(HTMLParser):
             self._label["text"].append(data)
 
 
+def _element_text(html: str, ident: str) -> str:
+    """The text of the element with this id (up to its first closing tag of the same name)."""
+    m = re.search(rf'<(\w+)\b[^>]*\sid="{re.escape(ident)}"[^>]*>', html)
+    end = html.find(f"</{m.group(1)}>", m.end()) if m else -1
+    return _clean(unescape(re.sub(r"<[^>]+>", " ", html[m.end():end]))) if end > 0 else ""
+
+
 def scan_form(html: str) -> list[FormField]:
     s = _Scanner()
     s.feed(html)
@@ -217,6 +226,11 @@ def scan_form(html: str) -> list[FormField]:
         required = (el["required"] or marked or (el["id"] or "") in s.required_for
                     or (path or "") in s.required_for or (q_marked and not grouped and not own))
         if el["type"] == "file":
+            # Workable names its upload through aria-labelledby; the <label> around it only says «Choose file»
+            # (Modash, 2026-12-13).
+            if ref := (el.get("labelledby") or "").split():
+                named = _element_text(html, ref[0])
+                label = _split_label(named)[0] if named else label
             ident = f'{el["id"] or ""} {el["name"] or ""} {path or ""}'
             if _RESUME_ID.search(ident) and not re.search(r"resume|cv", label, re.I):
                 label = "Resume/CV"

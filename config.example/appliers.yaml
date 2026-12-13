@@ -50,6 +50,7 @@ platforms:
     follow_apply_links: true
     host_suffixes: {"jobs.lever.co": "/apply", "ashbyhq.com": "/application"}
     reveal_hidden_form: "button:text-is('Apply'), button:text-is('Apply now'), button:text-is('Apply for this job')"
+    submit_in_form: "form:has(input[type=file]) :is(button[type=submit], input[type=submit], button:text-is('Apply'), button:text-is('Submit'), button:text-is('Submit application'), button:text-is('Send application'), button:text-is('Send'))"
     submit: "button[type=submit], input[type=submit], button:has-text('Submit application'), button:has-text('Submit')"
     confirm_patterns: ["Thank you for applying", "Thanks for applying", "application (has been )?(received|submitted)",
                        "we have received your application", "Спасибо за отклик", "Отклик отправлен"]

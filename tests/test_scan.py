@@ -36,3 +36,13 @@ def test_ashby_fieldset_inside_its_field_path_is_one_required_question():
     assert (hybrid.kind, hybrid.key, hybrid.label, hybrid.required) == (
         "radio", '[name="a_d720"]', "Hybrid working commitment", True)
     assert hybrid.options == ["3+ days", "Remote only"]
+
+
+def test_workable_upload_is_named_by_aria_labelledby():
+    # Modash, 2026-12-13: the file input sits in a <label> saying «Choose file»; its field label is referenced
+    # by aria-labelledby, so the CV upload was asked of the owner as an unknown file.
+    html = ('<span><strong>*</strong></span><span id="x1_label"><strong>Resume</strong></span>'
+            '<div data-role="dropzone"><label><input type="file" id="input_files_1" required '
+            'aria-labelledby="x1_label description_input_files_1"><a>Choose file</a> or drag</label></div>')
+    fields = scan_form(html)
+    assert [(f.kind, f.label, f.required) for f in fields] == [("file", "Resume", True)]
