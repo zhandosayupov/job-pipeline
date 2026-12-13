@@ -81,8 +81,8 @@ TOPICS: list[tuple[str, re.Pattern]] = [
 _PROFILE: list[tuple[str, re.Pattern]] = [
     ("languages", re.compile(r"language skill|languages? (?:do )?you speak|spoken languages|languages? spoken|"
                              r"which languages|языки", re.I)),
-    ("years_experience", re.compile(r"years of (?:industry |professional |relevant |work |commercial )?experience|"
-                                    r"how many years|опыт\w* работы.*лет|сколько лет", re.I)),
+    ("years_experience", re.compile(r"years of (?:[\w-]+ ){0,4}experience|how many years|опыт\w* работы.*лет|"
+                                    r"сколько лет", re.I)),
     ("work_location", re.compile(r"address from which you plan|where do you plan (?:on|to) work|"
                                  r"plan(?:ning)? to work from|"
                                  r"where (?:are|will) you (?:be )?(?:based|located|working from)|payroll", re.I)),
@@ -140,6 +140,23 @@ def _years(kb: KnowledgeBase) -> str | None:
     return str(int(years)) if years >= 1 else None
 
 
+# Words a question about all the owner's years may use. Any other word names a technology or a field ("with AWS",
+# "Java experience"), and the total is no answer to it: Keyrock was told 3 years of Rust, Tokio, AWS and HFT
+# (2026-12-05).
+_GENERAL_EXPERIENCE_WORDS = frozenset(
+    "how many years year yrs of experience do you have had got possess bring total overall professional relevant "  # noqa: SIM905
+    "work working commercial industry full time paid software engineering development programming coding tech "
+    "technology it role position similar field engineer developer the a an as in within number please specify enter "
+    "state indicate what is your career required optional numeric answer "
+    "сколько лет опыт опыта опытом работы работали у вас вашего ваш общий всего коммерческий коммерческого "
+    "разработки разработке программирования профессиональный профессионального в ит".split())
+
+
+def general_experience(label: str) -> bool:
+    """«How many years of experience do you have?», not of something in particular."""
+    return all(w.isdigit() or w in _GENERAL_EXPERIENCE_WORDS for w in re.findall(r"[\w+#]+", label.lower()))
+
+
 def _projects_link(kb: KnowledgeBase) -> str | None:
     gh = kb.profile.links.get("github")
     projects = [f"{r.employer}: {r.link}" for r in kb.roles if r.kind == "project" and r.link]
@@ -190,6 +207,7 @@ _COUNTRIES = {
 _ONSITE = re.compile(r"on-?site|in[- ]person|in-office|in (?:the|our)(?: [\w.-]+){0,3} office|"
                      r"\boffice\b.{0,40}\b(?:days?|week)\b|\b(?:days?|week)\b.{0,40}\boffice\b", re.I)
 _YN_START = re.compile(r"^(?:are|do|did|have|will|would|is|can)\b", re.I)
+_YEARS_ASKED = re.compile(r"\d+\s*\+?\s*(?:years?|yrs?|лет|года?)\b", re.I)   # «5+ years of Python» is not a yes/no
 _US_PERSON = re.compile(r"\bU\.?S\.? (?:person|citizen|national)|green card|permanent resident", re.I)
 _BASED_IN = re.compile(r"(?:currently )?(?:based|located|living|residing|reside|live) in (?:the )?"
                        r"([A-Z][\w .,'-]{1,40}?)\s*\??$", re.I)
@@ -214,11 +232,15 @@ def _derived_yes(label: str, kb: KnowledgeBase, options: list[str]) -> str | Non
     if _ONSITE.search(label):
         a = kb.answer_for("remote work")
         return "Yes" if a and re.search(r"on-?site", a.answer, re.I) else None
-    if _EXPERIENCE_YN.search(label):
+    if _EXPERIENCE_YN.search(label) and not _YEARS_ASKED.search(label):
         tech = {t.lower() for f in kb.facts for t in f.tech} | {
             x.lower() for items in kb.profile.skills.values() for x in items}
-        words = [w.lower().rstrip(".,?") for w in re.findall(r"[A-Za-z][A-Za-z0-9+#./-]*", label)]
-        if any(len(w) > 1 and w in tech for w in words):
+        tokens = [w.rstrip(".,?-/") for w in re.findall(r"[A-Za-z][A-Za-z0-9+#./-]*", label)]
+        known = [w for w in tokens if len(w) > 1 and w.lower() in tech]
+        # A name the KB lacks next to one it has ("Python and AWS", "C++ and Tokio") would be claimed by «Yes».
+        foreign = [w for w in tokens[1:] if w.lower() not in tech and w not in ("I",)
+                   and (w[:1].isupper() or any(c in w for c in "+#"))]
+        if known and not foreign:
             return "Yes"
     return None
 
@@ -331,7 +353,8 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
             else:
                 for kind, rx in _PROFILE:
                     if rx.search(label):
-                        value, source = _profile_value(kind, kb), "profile"
+                        if kind != "years_experience" or general_experience(label):
+                            value, source = _profile_value(kind, kb), "profile"
                         break
                 from .derive import names_own_employer
 

@@ -135,15 +135,24 @@ class _Links(HTMLParser):
             self._href = None
 
 
+# Fields a newsletter box does not ask: with a name and an e-mail, one of these makes it an application.
+_APPLICATION_FIELD = re.compile(r"phone|mobile|telefon|телефон|linkedin|github|portfolio|website|resume|résumé|\bcv\b|"
+                                r"curriculum|lebenslauf|резюме|cover letter|anschreiben|salary|gehalt|experience|"
+                                r"erfahrung|notice period|start date|visa|authori[sz]|\bwhy\b", re.I)
+
+
 def looks_like_application(fields: list[FormField]) -> bool:
-    """An application form, not a board's newsletter box or a comment field: a file input for the CV,
-    or both a name and an e-mail field."""
+    """An application form, not a board's newsletter box or a comment field: a file input for the CV, or a
+    name and an e-mail field with something only an application asks. Name, e-mail and «may we contact you»
+    is a newsletter: G-Research's footer box was filled instead of the Workday application (2026-12-13)."""
     if any(f.kind == "file" for f in fields):
         return True
     labels = [f.label.lower() for f in fields]
     has_email = any(f.kind == "email" or "mail" in lbl for f, lbl in zip(fields, labels, strict=True))
-    has_name = any("name" in lbl for lbl in labels)
-    return has_email and has_name
+    has_name = any(re.search(r"name|naam|имя|фамили", lbl) for lbl in labels)
+    return has_email and has_name and any(
+        f.kind in ("textarea", "tel", "url") or _APPLICATION_FIELD.search(lbl)
+        for f, lbl in zip(fields, labels, strict=True))
 
 
 # Pages that ask for money (a board selling «Pro» access to apply): never followed, never filled.
@@ -323,6 +332,8 @@ class Applier:
             return []                                # hh: a response needs no form
         if not fields:
             raise ApplyError("no form fields found on the page")
+        if self.cfg.follow_apply_links and not looks_like_application(fields):
+            raise ApplyError("no form fields found on the page (only a sign-up or newsletter box)")
         read = getattr(self.page, "combobox_options", None)
         if read is not None:                     # options of list questions live only in the browser
             for f in fields:

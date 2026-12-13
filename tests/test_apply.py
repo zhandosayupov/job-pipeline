@@ -707,7 +707,8 @@ def test_generic_applier_follows_the_apply_link_to_the_employer_form():
     assert apply_link("<a href='/x'>About</a>", "https://a.com", r"apply") is None
     assert apply_link("<a href='mailto:hr@acme.example'>Apply</a>", "https://a.com", r"apply") is None
 
-    form = '<form><label for="name">Full name</label><input id="name" name="name"></form>'
+    form = ('<form><label for="name">Full name</label><input id="name" name="name">'
+            '<label for="cv">Resume</label><input id="cv" type="file" name="resume"></form>')
 
     class Hops(FakePage):
         def __init__(self):
@@ -1032,8 +1033,13 @@ def test_generic_applier_skips_a_newsletter_box_and_follows_apply():
              '<a href="https://jobs.lever.co/acme/9">Apply for this position</a>')
     assert not looks_like_application(scan_form(board))
     form = ('<form><label for="n">Full name</label><input id="n" name="name">'
-            '<label for="e">Email</label><input id="e" type="email" name="email"></form>')
+            '<label for="e">Email</label><input id="e" type="email" name="email">'
+            '<label for="p">Phone</label><input id="p" type="tel" name="phone"></form>')
     assert looks_like_application(scan_form(form))
+    newsletter = ('<label for="e">Email Address</label><input id="e" type="email">'
+                  '<label for="f">First Name</label><input id="f"><label for="l">Last Name</label><input id="l">'
+                  '<label for="c">Do you agree for Acme to contact you?</label><input id="c" type="checkbox">')
+    assert not looks_like_application(scan_form(newsletter))     # G-Research's footer box, 2026-12-13
 
     class Hops(FakePage):
         def __init__(self):
@@ -2095,6 +2101,30 @@ def test_german_name_and_phone_labels_come_from_the_profile():
     got = [a.value for a in resolve(fields, KB, PolicyCfg(), job_country="DE").answers]
     first, _, last = KB.profile.name.partition(" ")
     assert got == [KB.profile.name, KB.profile.phone, first, last]
+
+
+def test_years_of_something_in_particular_are_not_the_total():
+    # Keyrock was told 3 years of Rust, Tokio, AWS and HFT, the owner's years of work (2026-12-05).
+    def got(label, options=()):
+        kind = "radio" if options else "text"
+        res = resolve([FormField(key="#y", label=label, kind=kind, required=True, options=list(options))], KB,
+                      PolicyCfg(), job_country="US")
+        return [a.value for a in res.answers]
+
+    total = got("How many years of experience do you have?")
+    assert total and got("Total years of professional software engineering experience") == total
+    assert got("Сколько лет опыта работы у вас?") == total
+    for label in ("How many years with AWS do you have?", "How many years of Java experience do you have?",
+                  "How many years with Rust do you have (production level)?",
+                  "Years of experience in backend development"):
+        assert got(label) == [], label
+
+    yn = ("Yes", "No")
+    assert got("Do you have experience with C++?", yn) == ["Yes"]
+    assert got("Do you have experience with C++ or Python?", yn) == ["Yes"]
+    for label in ("Do you have experience with Python and Rust?", "Do you have experience with C++ and Tokio?",
+                  "Do you have 5+ years of experience with Python?"):
+        assert got(label, yn) == [], label
 
 
 def test_notice_period_in_months_is_a_number():
