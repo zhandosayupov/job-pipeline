@@ -205,6 +205,54 @@ def test_batch_never_writes_sensitive_or_unbacked_answers(app_cfg, clock):
     assert out["answered"] == 0 and out["for_owner"] == 3
 
 
+def test_batch_never_picks_an_option_on_its_own(app_cfg, clock):
+    """ADR 0044: the LLM saved «referred by a senior leader: Yes», «2 to 5 years as a Solutions Engineer» and a
+    sanctions checkbox into the owner's answers; none of it was checkable."""
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    kb = kbmod.load(app_cfg.paths.home / "kb")
+    kb.answers += [
+        kbmod.Answer(topic="form", question_patterns=[r"^how many years of experience do you have as a software "
+                                                      r"engineer\?$"], answer="3 years"),
+        kbmod.Answer(topic="form", question_patterns=[r"^can you work onsite at our kings cross office 2 days a "
+                                                      r"week\?$"], answer="Yes"),
+        kbmod.Answer(topic="form", question_patterns=[r"^do you now require visa sponsorship\?$"], answer="Yes")]
+    years, office, visa = (len(kb.answers) - 3 + i for i in range(3))
+    yn = ["Yes", "No"]
+    questions.record(conn, clock, "app:1", "Acme", [
+        {"label": "Were you referred to this position by a senior leader?", "kind": "combobox", "required": True,
+         "options": yn},
+        {"label": "How many years of experience do you have as a Solutions Engineer?", "kind": "radio",
+         "required": True, "options": ["0-1 years", "2 to 5 years", "3 years"]},
+        {"label": "Can you work onsite at our Sunnyvale office 2 days a week?", "kind": "buttons", "required": True,
+         "options": yn},
+        {"label": "Will you require visa sponsorship in the country you reside in?", "kind": "buttons",
+         "required": True, "options": yn},
+        {"label": "Years of Rust in production", "kind": "text", "required": True}])
+    router = BatchRouter({
+        "referred": {"source": "facts", "answer": "Yes", "evidence": [kb.facts[0].id]},
+        "Solutions": {"source": "saved", "saved": years, "answer": "2 to 5 years"},
+        "Sunnyvale": {"source": "saved", "saved": office, "answer": "Yes"},
+        "visa": {"source": "saved", "saved": visa, "answer": "Yes"},
+        "Rust": {"source": "facts", "answer": "3 years", "evidence": [kb.facts[0].id]}})
+    out = questions.auto_answer(conn, clock, app_cfg, router, kb)
+    assert out["answered"] == 0 and out["for_owner"] == 5
+
+
+def test_batch_repeats_a_saved_answer_to_the_same_question(app_cfg, clock):
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    kb = kbmod.load(app_cfg.paths.home / "kb")
+    kb.answers.append(kbmod.Answer(topic="form", question_patterns=[r"^can you work onsite at our kings cross office "
+                                                                   r"2 days a week\?$"], answer="Yes"))
+    parked_app(conn, clock, "app:1")
+    questions.record(conn, clock, "app:1", "Acme", [
+        {"label": "Can you work onsite at our Kings Cross office 2 days per week?", "kind": "buttons",
+         "required": True, "options": ["Yes", "No"]}])
+    router = BatchRouter({"Kings": {"source": "saved", "saved": len(kb.answers) - 1}})
+    assert questions.auto_answer(conn, clock, app_cfg, router, kb)["answered"] == 1
+
+
 def test_batch_failure_leaves_questions_for_the_next_run(app_cfg, clock):
     setup_kb(app_cfg)
     conn = open_db(app_cfg.paths.db_path, clock)
