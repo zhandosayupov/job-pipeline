@@ -254,20 +254,26 @@ class PlaywrightPage:
         loc = self._page.locator(selector)
         return any(loc.nth(i).is_visible() for i in range(min(loc.count(), 5)))
 
-    def radio_labels(self, name: str) -> list[str]:
-        """Labels of a radio group (hh: the resumes in the response popup), in page order."""
-        out = []
-        loc = self._page.locator(f"input[type=radio][name='{name}']")
-        for i in range(loc.count()):
-            out.append(" ".join(loc.nth(i).evaluate("e => (e.closest('label') || e.parentElement).innerText")
-                                .split()))
-        return out
+    def _opened_options(self, card: str, option: str):
+        """The entries of a custom dropdown (hh: the resumes in the response form), opened if they are not yet: one
+        click on the card. The list is a popover outside the card, so the entries are looked up in the whole page."""
+        opts = self._page.locator(option)
+        if opts.count() == 0 or not opts.first.is_visible():
+            self._page.locator(card).first.click(timeout=10000)
+            with contextlib.suppress(Exception):          # a card with one resume may open nothing
+                opts.first.wait_for(state="visible", timeout=3000)
+        return opts
 
-    def pick_radio(self, name: str, index: int) -> None:
-        loc = self._page.locator(f"input[type=radio][name='{name}']").nth(index)
-        target = loc.locator("xpath=ancestor::label[1]")
-        (target if target.count() else loc).click(force=True)
-        self._pause(0.4, 1.0)
+    def option_labels(self, card: str, option: str, title: str) -> list[str]:
+        """Titles of the entries of a custom dropdown, in page order; [] when the card opens no list."""
+        opts = self._opened_options(card, option)
+        return [" ".join(opts.nth(i).locator(title).first.inner_text().split()) for i in range(opts.count())]
+
+    def pick_option(self, card: str, option: str, title: str, index: int) -> str:
+        """Choose entry `index` and return the title the card shows afterwards, for the caller to check."""
+        self._opened_options(card, option).nth(index).click(timeout=8000)
+        self._pause(0.8, 1.4)                  # the page animates the warning in or out after a choice
+        return " ".join(self._page.locator(card).first.locator(title).first.inner_text().split())
 
     def html(self) -> str:
         return self._page.content()

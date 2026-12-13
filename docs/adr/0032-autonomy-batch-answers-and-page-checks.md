@@ -54,3 +54,20 @@ the answer. Other problems seen in live runs:
 * The hh selectors for the popup were read on the live site on 2026-12-05. The letter field's selector
   and the test-question markers were not seen live: a miss means no letter, or a stop before sending,
   never a false "sent".
+
+## Update (2026-12-13): the resume chooser is a dropdown, and an empty list is not «every resume is hidden»
+* The hh bullets above were written against an assumed markup: a radio group named `resumeId`. hh's popup has no
+  such radios. The chosen resume is a card; a click opens a dropdown of `label[role=option]` entries (each with a
+  radio that has no name), and the visibility warning is always in the page, collapsed to height 0 until the chosen
+  resume is hidden from the employer. The code found no radios, tried no resume and said «every resume is hidden» on
+  every hh response from 2026-12-05 to 12-13 (eight on 12-13 alone), which sent the owner to hh's settings. The
+  resumes were visible all along: checked live on 12-13, none of them shows the warning for the employer in
+  question.
+* The worker now opens the dropdown, takes the resume whose title shares the most words with the job (page order on
+  a tie), reads the card back to be sure the choice took (it never sends with another resume) and checks the
+  warning; a hidden resume is replaced by the next one. A form with no resume card, and a choice that did not take,
+  are errors of their own: «every resume is hidden» is said only after every resume was tried and showed the warning.
+* The markup is recorded in `tests/fixtures/hh/response_form.html`, and `tests/test_hh_form.py` holds the selectors
+  of `config.example/appliers.yaml` to it. The fake page of the apply tests had been built from the same assumption
+  and could not have caught this: a platform's markup is recorded before a selector is written (a read-only look
+  with every non-GET request aborted is enough), and the first look is at the real page, not at the error text.

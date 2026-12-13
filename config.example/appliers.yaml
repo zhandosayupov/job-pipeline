@@ -30,7 +30,12 @@ platforms:
     confirm_selectors: ["[data-qa=vacancy-response-link-top-again]", "[data-qa=vacancy-response-link-view-topic]",
                         "[data-qa=vacancy-response-success-standard-notification]"]
     verify_by_reload: true                                   # sent = the reloaded vacancy shows it
-    resume_radio: resumeId                                   # the popup's resume list
+    # The chosen resume is a card; a click opens a dropdown of resumes (live 2026-12-13: label[role=option], each
+    # with an unnamed radio; the list sits outside the form). The warning is always in the page, collapsed to
+    # height 0 until the chosen resume is hidden from this employer.
+    resume_card: "#RESPONSE_MODAL_FORM_ID [role=button]:has([data-qa=resume-title])"
+    resume_option: "label[role=option]:has([data-qa=resume-title])"
+    resume_title: "[data-qa=resume-title]"
     resume_hidden_warning: "[data-qa=hidden-resume-warning]" # «поменяйте видимость резюме»: take another one
     letter_toggle: "[data-qa=add-cover-letter]"
     letter_input: "[data-qa=vacancy-response-popup-form-letter-input], textarea[name=letter]"

@@ -66,9 +66,14 @@ class ApplierCfg(BaseModel):
     # submitting (never during a fill), and a page with no form fields is fine.
     click_on_submit: bool = False
     fields_optional: bool = False
-    # hh response popup (seen live 2026-12-05): a resume list (radio `resumeId`), a warning when the chosen
-    # resume is hidden from employers, «Добавить сопроводительное» and a letter textarea.
-    resume_radio: str | None = None                     # radio group name of the resumes
+    # hh response form (seen live 2026-12-13): the chosen resume is a card that opens a dropdown of
+    # `label[role=option]` entries, each with a radio that has no name; a warning that stays collapsed to nothing
+    # until the chosen resume is hidden from employers; «Добавить сопроводительное» and a letter textarea.
+    # (2026-12-05 assumed radios named `resumeId`: there are none, and the empty list was reported as «every
+    # resume is hidden» on every hh response for eight days.)
+    resume_card: str | None = None                      # the chosen resume; a click opens the list
+    resume_option: str | None = None                    # one resume in the opened list
+    resume_title: str | None = None                     # its title, inside the card and inside an option
     resume_hidden_warning: str | None = None            # selector of "make the resume visible"
     letter_toggle: str | None = None                    # opens the letter field
     letter_input: str | None = None                     # the letter field
@@ -535,16 +540,27 @@ class Applier:
     def _choose_resume(self) -> None:
         """The resume closest to the job title; one hh hides from this employer is replaced by the next
         visible one (the owner's rule: never change a resume's visibility, use a visible resume)."""
-        labels = getattr(self.page, "radio_labels", None)
-        pick = getattr(self.page, "pick_radio", None)
-        if not self.cfg.resume_radio or labels is None or pick is None:
-            if self._visible(self.cfg.resume_hidden_warning):
+        cfg = self.cfg
+        labels = getattr(self.page, "option_labels", None)
+        pick = getattr(self.page, "pick_option", None)
+        if not (cfg.resume_card and cfg.resume_option and cfg.resume_title) or labels is None or pick is None:
+            if self._visible(cfg.resume_hidden_warning):
                 raise ApplyError("hh: the chosen resume is hidden from employers and no other can be chosen")
             return
-        titles = labels(self.cfg.resume_radio)
+        if not self.page.exists(cfg.resume_card):
+            # Not «hidden»: the form has no resume to choose from at all (hh changed its markup). This used to
+            # be reported as «every resume is hidden» (2026-12-05 to 12-13), which sent the owner to hh's settings.
+            raise ApplyError("hh: the response form shows no resume to choose (the page markup changed?) — not sent")
+        titles = labels(cfg.resume_card, cfg.resume_option, cfg.resume_title)
+        if not titles:                                    # the card opens no list: one resume, take it as it is
+            if self._visible(cfg.resume_hidden_warning):
+                raise ApplyError("hh: the only resume is hidden from employers (visibility) — not sent")
+            return
         for i in rank_resumes(titles, self.job_title):
-            pick(self.cfg.resume_radio, i)
-            if not self._visible(self.cfg.resume_hidden_warning):
+            shown = pick(cfg.resume_card, cfg.resume_option, cfg.resume_title, i)
+            if titles[i] not in shown:                    # the choice did not take: never send with another resume
+                raise ApplyError(f"hh: could not choose the resume «{titles[i]}», the form shows «{shown}» — not sent")
+            if not self._visible(cfg.resume_hidden_warning):
                 self.resume = titles[i]
                 return
         raise ApplyError("hh: every resume is hidden from employers (visibility) — not sent")
