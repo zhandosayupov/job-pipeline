@@ -642,6 +642,9 @@ def _window_bounds(ctx, page, bounds: dict) -> None:
     cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": bounds})
 
 
+CLOSE_WAIT_S = 30          # how long a new browser waits for the old one on the same profile to exit
+
+
 class BrowserHosts:
     """One live browser per profile, opened once and kept between tasks; every task attaches to it over CDP
     in its own tab, so several tasks run at once with the same profile and the same sign-ins. (Two
@@ -655,6 +658,7 @@ class BrowserHosts:
         self.visible = False                 # /view in Telegram: the windows on the screen (owner watches)
         self._lock = threading.Lock()
         self._hosts: dict[str, dict] = {}
+        self._closing: dict = {}             # profile -> the thread of a browser that is still exiting
 
     def acquire(self, name: str) -> tuple[str, Path]:
         """The DevTools URL of the browser for profile `name` (started if needed) and its profile dir."""
@@ -666,6 +670,11 @@ class BrowserHosts:
         with self._lock:
             h = self._hosts.get(name)
             if h is None or not h["thread"].is_alive():
+                old = self._closing.pop(name, None)
+                if old is not None:
+                    # The profile stays locked until the old browser has exited: launching at once died with
+                    # «Failed to launch the browser process» (exit 21; hh raise looks, 2026-12-13).
+                    old.join(timeout=CLOSE_WAIT_S)
                 ready: queue.Queue = queue.Queue()
                 stop = threading.Event()
                 profile = self.profiles_dir / name
@@ -697,6 +706,7 @@ class BrowserHosts:
             for name, h in list(self._hosts.items()):
                 if h["users"] == 0 and time.time() - h["last"] > self.idle_close_s:
                     h["stop"].set()
+                    self._closing[name] = h["thread"]
                     del self._hosts[name]
 
     def close_all(self) -> None:
