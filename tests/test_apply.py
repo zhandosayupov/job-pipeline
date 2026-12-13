@@ -1388,6 +1388,16 @@ def test_page_rules_gone_login_cookies():
     assert "Резюме" not in visible_text('<script>var t="Резюме доставлено"</script><p>Откликнуться</p>')
 
 
+def test_greenhouse_error_redirect_is_a_closed_job():
+    from jobpipe.worker.sitecheck import left_the_job
+
+    embed = "https://job-boards.greenhouse.io/embed/job_app?for=schonfeld&token=8242761"
+    board = "https://job-boards.greenhouse.io/embed/job_board?for=schonfeld&error=true"
+    assert left_the_job(embed, board)                                 # seen 2026-12-13
+    assert left_the_job("https://job-boards.greenhouse.io/acme/jobs/1", "https://job-boards.greenhouse.io/acme?error=true")
+    assert not left_the_job(embed, embed) and not left_the_job(embed, "https://job-boards.greenhouse.io/embed/x")
+
+
 def test_gone_posting_is_skipped_without_a_message(env, app_cfg, clock):
     from jobpipe.services import apply as ap
 
