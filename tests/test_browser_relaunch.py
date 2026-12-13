@@ -25,6 +25,6 @@ def test_a_new_browser_waits_for_the_closed_one_to_exit(tmp_path):
     hosts.acquire("hh")
     hosts.release("hh")
     time.sleep(0.02)
-    url, profile = hosts.acquire("hh")        # closes the idle one, then starts a new one
+    _url, profile = hosts.acquire("hh")       # closes the idle one, then starts a new one
     assert profile == tmp_path / "hh"
     hosts.close_all()
