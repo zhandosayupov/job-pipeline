@@ -1499,6 +1499,8 @@ def test_hh_resumes_raised_once_per_window(env, app_cfg, clock):
     ('<form><span class="helper-text--error">This field is required.</span><button type=submit>Submit</button></form>',
      "https://job-boards.greenhouse.io/acme/jobs/1", "form_error"),
     ("<p>Please complete the verification challenge</p>", "https://job-boards.greenhouse.io/acme/jobs/1", "captcha"),
+    ('<div class="error-banner">✱ There was an error verifying your application. Please try again.</div>',
+     "https://job-boards.greenhouse.io/acme/jobs/1", "captcha_refused"),            # Lever's hCaptcha token refused
     ('<h1>Sign up to access the YC Application</h1><form><input name=email><input type="password" name=pw>'
      "<button>Sign up</button></form>", "https://job-boards.greenhouse.io/acme/jobs/1", "login"),   # HN -> YC, live
     ("<h1>Too many requests</h1>", "https://job-boards.greenhouse.io/acme/jobs/1", "blocked"),
@@ -2055,6 +2057,85 @@ def test_the_log_line_says_which_captcha_it_was():
     assert outcome_text({"clicked": True, "confirmed": True, "captcha_kind": "recaptcha"}) == \
         "confirmed captcha:recaptcha"                                        # met, and the owner passed it
     assert outcome_text({"ok": False, "captcha": True, "error": "bot check"}) == "failed captcha [bot check]"
+
+
+# Lever, as on the live Palantir form (2026-12-13): every form carries the oversize message, hidden by the stylesheet
+# until a file is too big, and a refused hCaptcha token brings the form back with this banner.
+LEVER_OVERSIZE = ('<span class="resume-upload-oversize"><p class="error-message">File exceeds the maximum upload '
+                  "size of <b>100MB</b>. Please try a smaller size.</p></span>")
+LEVER_REFUSED = ('<div class="error-banner">✱ There was an error verifying your application. Please try again.</div>'
+                 '<script src="https://js.hcaptcha.com/1/secure-api.js?host=jobs.lever.co"></script>')
+
+
+class LeverPage(FakePage):
+    """What the browser shows differs from the markup: the stylesheet hides the oversize message."""
+
+    def __init__(self, html, confirm_html=CONFIRM, oversize_shown=False):
+        super().__init__(html, confirm_html)
+        self.oversize_shown, self.window = oversize_shown, []
+
+    def visible_text(self):
+        from jobpipe.worker.sitecheck import visible_text
+
+        return visible_text(self.page_html if self.oversize_shown else self.page_html.replace(LEVER_OVERSIZE, ""))
+
+    def show(self):
+        self.window.append("show")
+
+    def hide(self):
+        self.window.append("hide")
+
+
+def test_form_errors_are_the_ones_a_person_can_read():
+    from jobpipe.worker.appliers import Applier
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["greenhouse"]
+    # in the markup, not on the screen: not an error
+    assert Applier(cfg, LeverPage(FORM + LEVER_OVERSIZE)).form_errors() == []
+    # a file really too big: the browser shows the message, and it is reported
+    big = Applier(cfg, LeverPage(FORM + LEVER_OVERSIZE, oversize_shown=True))
+    assert big.form_errors() == ["File exceeds the maximum upload size of"]
+    # entities and a stylesheet that upper-cases the text do not hide a real error
+    page = FakePage(FORM + '<div class="error">Enter a valid e-mail &amp; try again</div>')
+    assert Applier(cfg, page).form_errors() == ["Enter a valid e-mail & try again"]
+    page.visible_text = lambda: "ENTER A VALID E-MAIL & TRY AGAIN"
+    assert Applier(cfg, page).form_errors() == ["Enter a valid e-mail & try again"]
+    # the page text could not be read: the markup is all there is
+    page.visible_text = lambda: ""
+    assert Applier(cfg, page).form_errors() == ["Enter a valid e-mail & try again"]
+
+
+def test_a_refused_captcha_token_is_a_bot_check_not_a_file_size_error():
+    """Palantir on Lever, 2026-12-05, 06 and 13: «File exceeds the maximum upload size of» was reported for a 20 KB CV
+    that the form had taken («Success!»). The message is hidden markup in every Lever form; the real refusal was the
+    site rejecting the token of its hCaptcha, and there is no challenge on the screen to wait for."""
+    from jobpipe.worker.appliers import Applier, ApplyError
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["greenhouse"]
+    page = LeverPage(FORM, confirm_html=FORM + LEVER_OVERSIZE + LEVER_REFUSED)
+    a = Applier(cfg, page)
+    asked = []
+    a.owner_solves = lambda poll: asked.append(poll) or False
+    with pytest.raises(ApplyError) as refused:
+        a.submit()
+    why = str(refused.value)
+    assert "captcha or bot check after the click (hcaptcha)" in why and "error verifying your application" in why
+    assert "File exceeds" not in why
+    assert a.rejected and a.captcha_kind == "hcaptcha" and not asked and page.window == []
+
+
+def test_a_refused_token_with_the_owner_at_the_laptop_fails_at_once_and_says_hcaptcha(env, app_cfg, clock):
+    conn, _q, _api, notifier, _ = env
+    _queued_submit(env, app_cfg, clock)
+    page = LeverPage(FORM, confirm_html=FORM + LEVER_OVERSIZE + LEVER_REFUSED)
+    out = run_next(env, page)                                   # idle_seconds() is 0 in the tests: the owner is here
+    assert out["outcome"] == "failed" and state(conn) == "apply_failed" and page.window == []
+    assert control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") is None          # nothing went out
+    failed = _event(conn, "apply_failed")
+    assert failed["captcha"] is True and failed["captcha_kind"] == "hcaptcha"
+    assert "File exceeds" not in failed["error"] and "error verifying your application" in failed["error"]
+    assert any("Капча (hCaptcha), ничего не ушло" in m for m in notifier.messages)
+    assert not any("File exceeds" in m for m in notifier.messages)
 
 
 def test_company_cap_stops_applications_once_the_slots_are_used(env, app_cfg, clock):

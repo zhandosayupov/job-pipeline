@@ -39,6 +39,10 @@ LIMIT_TEXT = re.compile(r"reached (?:your|the) application limit|may not apply m
                         r"limit applications to|application limit (?:has been )?reached", re.I)
 CAPTCHA_TEXT = re.compile(r"complete the (?:verification|captcha|security) challenge|"
                           r"verify (?:that )?you are (?:a )?human|подтвердите, что вы не робот", re.I)
+# The click ran the site's captcha without a challenge on the screen, the site checked the token it produced and
+# refused it: the form comes back with a banner and nothing to solve (Lever, Palantir 2026-12-05, 06 and 13:
+# «There was an error verifying your application. Please try again.»).
+CAPTCHA_REFUSED = re.compile(r"error verifying your application", re.I)
 
 # Which check it is, from a challenge frame's URL or from the page. First match wins: the page-wide Cloudflare
 # interstitial before the widgets (it embeds Turnstile too), Turnstile before the generic Cloudflare frame URL.

@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import re
 from collections.abc import Callable
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -20,6 +21,7 @@ from ..services.forms import FormField
 from .page import Page
 from .scan import scan_form
 from .sitecheck import (
+    CAPTCHA_REFUSED,
     CAPTCHA_TEXT,
     LIMIT_TEXT,
     ApplyError,
@@ -409,9 +411,9 @@ class Applier:
         self.check_page()                         # a sign-up or sign-in page in its place stops here too
 
     def outcome(self, before: str | None = None) -> str:
-        """After the click: confirmed | code | form_error | captcha | blocked | gone | login | unknown. Each
-        platform's own success signs come from appliers.yaml (confirm_patterns / confirm_selectors); the rest
-        is common."""
+        """After the click: confirmed | code | form_error | captcha | captcha_refused | blocked | gone | login |
+        unknown. Each platform's own success signs come from appliers.yaml (confirm_patterns / confirm_selectors);
+        the rest is common."""
         if self.confirmed(before):
             return "confirmed"
         if self.asks_for_code():
@@ -437,6 +439,15 @@ class Applier:
             kind = self._note_captcha()
             self._last_error = ApplyError(f"captcha or bot check after the click ({kind}): nothing went out")
             return "captcha"
+        m = CAPTCHA_REFUSED.search(text)
+        if m:
+            # No challenge to pass: the site refused the token of its own check (Lever's hCaptcha, which does not
+            # trust an automated browser) and the form is back with its banner and the resume cleared. Waiting
+            # in the window would hold the owner for nothing, and the click is not repeated.
+            kind = self._note_captcha()
+            self._last_error = ApplyError(f"captcha or bot check after the click ({kind}): the site refused the "
+                                          f"token of its check («{m.group(0)}»), nothing went out")
+            return "captcha_refused"
         m = LIMIT_TEXT.search(text)
         if m:                         # the company's own per-candidate limit: refused, nothing went out
             self._last_error = ApplyError(f"company application limit: «{m.group(0)}»")
@@ -544,12 +555,19 @@ class Applier:
         return False
 
     def form_errors(self) -> list[str]:
-        out = []
+        """The errors the page shows after the click: elements marked error/invalid whose text a person can read.
+        Lever keeps «File exceeds the maximum upload size of 100MB» in every form, hidden until a file is too
+        big; the markup alone made it the reason a form was «refused» for a 20 KB CV (Palantir, 2026-12-13),
+        when the site had refused the hCaptcha token."""
+        shown = " ".join(unescape(self.text()).split()).casefold()     # case: CSS may upper-case what is on the screen
+        found: list[str] = []
         for m in _FIELD_ERROR.finditer(self.page.html()):
-            text = " ".join(m.group(1).split())
-            if text and not text.startswith(("{", ".", "#")) and text not in out:
-                out.append(text)
-        return out
+            text = " ".join(unescape(m.group(1)).split())
+            if text and not text.startswith(("{", ".", "#")) and text not in found:
+                found.append(text)
+        if not shown:                                   # the page text could not be read: the markup is all there is
+            return found
+        return [t for t in found if t.casefold() in shown]
 
     def asks_for_code(self) -> bool:
         """After the click the site wants a code from the owner's e-mail "to confirm you're a human"
