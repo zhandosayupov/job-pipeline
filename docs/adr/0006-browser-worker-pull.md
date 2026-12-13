@@ -28,3 +28,11 @@ The worker now drives the installed Edge (`JOBPIPE_BROWSER_CHANNEL=msedge`) in a
 off the screen (`--browser offscreen`), shown only for a captcha or a code. It works on battery and
 does not wait for the owner to be idle by default (`--ac-only` and `--min-idle N` opt back in). The
 owner reaches the core over an SSH tunnel (`jobpipe tunnel`) instead of Tailscale; both work.
+
+## Update (2026-12-13): the window never steals the focus and never flashes
+The off-screen Edge window used to ask Windows for the foreground (a new tab, `bring_to_front` for a captcha).
+Windows refuses that for a background process, so the window stayed behind the owner's apps (a captcha nobody
+saw, the wait ran out) and its taskbar button turned orange and stayed so for hours. Now `show()` raises the
+window by hand (`SetWindowPos` top-most, no activation, so no keystroke lands in it), and `hide()` puts it back; a
+hidden window's flash is cleared every 2 s by the browser host (`worker/system.py`). The owner's own Edge
+windows are never touched: windows are picked by their corner (the shown position) or by sitting off the screen.

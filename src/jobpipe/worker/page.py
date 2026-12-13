@@ -20,10 +20,12 @@ import contextlib
 import os
 import random
 import re
+import time
 from pathlib import Path
 from typing import Protocol
 
 from ..adapters.captcha import widget_solved
+from . import system
 from .sitecheck import COOKIE_DECLINE, COOKIE_SAVE, COOKIE_SETTINGS, GONE_NET, GoneError, captcha_kind
 
 OFFSCREEN = (-32000, -32000)
@@ -131,14 +133,19 @@ class PlaywrightPage:
         cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": bounds})
 
     def show(self) -> None:
-        """Bring the window onto the screen (the owner has to solve something)."""
+        """Bring the window onto the screen (the owner has to solve something): above the other windows, without
+        taking the keyboard focus. Windows does not let a background process take the foreground, so what
+        `bring_to_front` really did was leave the window behind the owner's apps with its taskbar button flashing
+        orange for hours; the window is now raised by hand and the flash cleared (`system.raise_window`)."""
         if self.mode == "offscreen":
             self._bounds(ONSCREEN)
-            self._page.bring_to_front()
+            self._page.bring_to_front()           # this task's tab becomes the one shown: the window is shared
+            system.raise_window(ONSCREEN["left"], ONSCREEN["top"])
 
     def hide(self) -> None:
         if self.mode == "offscreen":
             self._bounds({"left": OFFSCREEN[0], "top": OFFSCREEN[1]})
+            system.calm_taskbar()
 
     # --- pace ---------------------------------------------------------------------------------
 
@@ -696,7 +703,7 @@ class BrowserHosts:
             # while it is called, and a new tab opened by a task waited for it forever (every task after
             # the host went idle timed out in goto, 2026-12-05). wait_for_timeout runs its event loop.
             keeper = ctx.pages[0] if ctx.pages else ctx.new_page()
-            shown = False
+            shown, calm_at = False, 0.0
             while not stop.is_set():
                 if self.mode == "offscreen" and self.visible != shown:   # /view, /hide from Telegram
                     shown = self.visible
@@ -704,6 +711,12 @@ class BrowserHosts:
                         _window_bounds(ctx, keeper, ONSCREEN if shown else {"left": OFFSCREEN[0],
                                                                              "top": OFFSCREEN[1]})
                 keeper.wait_for_timeout(500)
+                if self.mode == "offscreen" and time.monotonic() >= calm_at:
+                    # every new tab asks Windows for the foreground, is refused, and the hidden window's taskbar
+                    # button turns orange: never let that stay (see system.py)
+                    calm_at = time.monotonic() + 2
+                    with contextlib.suppress(Exception):
+                        system.calm_taskbar()
             with contextlib.suppress(Exception):
                 ctx.close()
         except BaseException as e:   # the caller is waiting on `ready`: never leave it hanging
