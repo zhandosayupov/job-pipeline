@@ -311,7 +311,9 @@ the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
   click) and entered at once; the owner is told what was entered. No solving services, proxies or
   fingerprint changes ([ADR 0012](adr/0012-captcha-human.md)). A challenge that comes up after the
   submit click is the owner's alone (no solver): the window comes on screen for up to 5 minutes, and the
-  kind of captcha is recorded ([ADR 0036](adr/0036-captcha-after-the-click.md)).
+  kind of captcha is recorded ([ADR 0036](adr/0036-captcha-after-the-click.md)). A site that refuses the
+  token of its own check (Lever: «error verifying your application») is reported as a bot check, not
+  waited for: there is no challenge to pass.
 * Logs are JSON lines to journald; emails and phone numbers of third parties and every secret value
   are masked by a logging filter ([ADR 0015](adr/0015-logging.md)).
 

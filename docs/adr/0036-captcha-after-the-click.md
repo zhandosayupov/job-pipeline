@@ -36,3 +36,24 @@ Date: 2026-12-12 · Status: accepted by the owner · Extends ADR 0012 and ADR 00
 * The unattended path is unchanged: no solver, no relay, no bypass. Which platforms need the owner most is now a
   query over the events (`captcha_kind`), to decide where auto-apply is worth keeping.
 * hh (`click_on_submit`) has its own submit flow and no challenge classification yet.
+
+## Addendum 2026-12-13: the site refuses the token, and a hidden message is not an error
+* Lever/Palantir failed on 2026-12-05, 06 and 13 with "the form was refused: ✱ There was an error verifying your
+  application. Please try again.; File exceeds the maximum upload size of". The CV was 20 KB and the form had
+  taken it ("Success!"). The second sentence is a message every Lever form carries in its markup, hidden by the
+  stylesheet until a file is too big (`resume-upload-oversize`, 100 MB); `form_errors()` read the markup and the
+  Telegram alert named a file-size problem that never existed. The first sentence is the real refusal: the click
+  ran Lever's hCaptcha without a challenge on the screen and the site rejected the token of an automated browser.
+* `form_errors()` now keeps only the errors whose text is on the screen (the page's visible text; the markup alone
+  when that text cannot be read). `outcome()` has a new result `captcha_refused` for "error verifying your
+  application": the failure is a bot check (`captcha`, `captcha_kind` from the page, here `hcaptcha`), nothing went
+  out, and the owner is **not** asked to wait: no challenge is on the screen, the form is back with its resume
+  cleared, and the click is never repeated. Which platforms the owner can finish by hand is still read from
+  `captcha_kind` on the events. No solver, relay or bypass is added.
+* Two of Palantir's four forms of that morning showed no banner at all: the click left the form as it was, the CV
+  still attached. The hidden text had hidden that case too (it looked like a refusal); without it the result
+  would have been "clicked, cannot confirm" and a retry for a form that was never posted. Lever's own script
+  explains it: the click only asks hCaptcha for a token and posts the form when one arrives. So when the looks
+  run out and the page's token field (`hcaptchaResponseInput`) is still empty, nothing was posted: the same bot
+  check result (`apply_failed`, `captcha`, `hcaptcha`). A token that is there, or a page without the field, stays
+  an unknown outcome.
