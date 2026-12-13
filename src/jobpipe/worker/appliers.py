@@ -105,7 +105,9 @@ _CODE_PROMPT = re.compile(r"verification code (?:was|has been) sent|enter the \d
 DEFAULT_CONFIRM = [r"thank(?:s| you) for (?:your )?(?:applying|application|submitting|interest)",
                    r"application (?:has been |was )?(?:received|submitted|sent|complete)",
                    r"we(?:'|’)ve received your", r"successfully (?:submitted|applied)",
-                   r"спасибо за (?:отклик|заявку)", r"отклик отправлен", r"резюме доставлено"]
+                   r"спасибо за (?:отклик|заявку)", r"отклик отправлен", r"резюме доставлено",
+                   r"bedankt voor (?:je|jouw|uw) sollicitatie", r"dank für (?:deine|ihre) bewerbung",
+                   r"merci (?:pour|de) votre candidature"]
 _CONFIRM_URL = re.compile(r"confirm|thank|success|submitted|applied", re.I)
 # A field error shown after the click: the site refused the form, nothing went out.
 _FIELD_ERROR = re.compile(r'<[^>]+class="[^"]*(?:error|invalid)[^"]*"[^>]*>\s*([^<]{3,200}?)\s*<', re.I)

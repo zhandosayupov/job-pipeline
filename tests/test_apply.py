@@ -1134,9 +1134,11 @@ def test_cookie_buttons_declined_never_accepted():
     from jobpipe.worker.page import COOKIE_DECLINE
 
     for ok in ("Reject all", "Decline", "Only necessary cookies", "Use necessary cookies only", "Отклонить все",
-               "Только необходимые"):
+               "Только необходимые", "Agree to necessary", "Het noodzakelijke accepteren", "Alle ablehnen",
+               "Nur notwendige Cookies akzeptieren", "Tout refuser"):
         assert COOKIE_DECLINE.search(ok), ok
-    for no in ("Accept all", "Accept cookies", "Allow all", "Принять"):
+    for no in ("Accept all", "Accept cookies", "Allow all", "Принять", "Agree to all", "Agree to selected",
+               "Alles accepteren", "Alle akzeptieren", "Tout accepter"):
         assert not COOKIE_DECLINE.search(no), no
 
 
@@ -2158,6 +2160,15 @@ def test_german_name_and_phone_labels_come_from_the_profile():
     got = [a.value for a in resolve(fields, KB, PolicyCfg(), job_country="DE").answers]
     first, _, last = KB.profile.name.partition(" ")
     assert got == [KB.profile.name, KB.profile.phone, first, last]
+
+
+def test_dutch_and_french_name_and_phone_labels_come_from_the_profile():
+    # 2026-12-14 (Benchmark on Recruitee): «Volledige naam» and «Telefoonnummer» were left unanswered.
+    labels = ["Volledige naam", "Telefoonnummer", "Voornaam", "Achternaam", "Prénom", "Nom de famille", "Téléphone"]
+    got = [a.value for a in resolve([FormField(key=f"#{n}", label=label, kind="text", required=True)
+                                     for n, label in enumerate(labels)], KB, PolicyCfg(), job_country="NL").answers]
+    first, _, last = KB.profile.name.partition(" ")
+    assert got == [KB.profile.name, KB.profile.phone, first, last, first, last, KB.profile.phone]
 
 
 def test_years_of_something_in_particular_are_not_the_total():

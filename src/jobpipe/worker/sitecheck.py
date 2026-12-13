@@ -123,8 +123,14 @@ _PASSWORD = re.compile(r'<input[^>]+type=["\']?password', re.I)
 COOKIE_DECLINE = re.compile(
     r"^(?:reject(?: all| optional| non-essential| additional)?(?: cookies)?|decline(?: all| optional)?(?: cookies)?|"
     r"deny(?: all)?|refuse(?: all)?|disagree|no,? thanks|"
-    r"(?:allow |accept |use )?(?:only )?(?:strictly )?(?:necessary|essential|required)(?: cookies)?(?: only)?|"
+    r"(?:allow |accept |use |agree to )?(?:only )?(?:strictly )?"
+    r"(?:necessary|essential|required)(?: cookies)?(?: only)?|"
     r"continue without accepting|"
+    # Dutch, German and French banners (Recruitee's «Agree to necessary» and its translations, 2026-12-14)
+    r"(?:alleen )?(?:het )?noodzakelijke(?: cookies)?(?: accepteren| toestaan)|alleen noodzakelijke(?: cookies)?|"
+    r"(?:alles )?weigeren|afwijzen|(?:alle )?ablehnen|nur (?:notwendige|erforderliche|essenzielle)(?: cookies)?"
+    r"(?: akzeptieren| zulassen| erlauben)?|(?:den )?notwendigen zustimmen|(?:tout )?refuser|"
+    r"continuer sans accepter|accepter (?:uniquement )?les (?:cookies )?(?:strictement )?nécessaires|"
     r"отклонить(?: все)?|отказаться|не принимать|"
     r"(?:принять |разрешить )?только (?:необходимые|обязательные|технические)(?: (?:cookies?|куки|файлы cookie))?)$",
     re.I)
