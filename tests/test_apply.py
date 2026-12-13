@@ -2088,6 +2088,15 @@ def test_first_and_last_name_is_the_full_name_and_pronouns_text_declines():
     assert derive("Pronouns", "text", [], KB, PolicyCfg()) == "Prefer not to say"
 
 
+def test_german_name_and_phone_labels_come_from_the_profile():
+    # 2026-12-14 (ANGEHEUERT): «Vor- und Nachname» and «Telefonnummer» went to the owner as questions.
+    fields = [FormField(key=f"#{n}", label=label, kind="text", required=True) for n, label in
+              enumerate(["Vor- und Nachname", "Telefonnummer", "Vorname", "Nachname"])]
+    got = [a.value for a in resolve(fields, KB, PolicyCfg(), job_country="DE").answers]
+    first, _, last = KB.profile.name.partition(" ")
+    assert got == [KB.profile.name, KB.profile.phone, first, last]
+
+
 def test_notice_period_in_months_is_a_number():
     kb2 = KB.model_copy(update={"answers": [kbmod.Answer(topic="notice_period", question_patterns=["notice period"],
                                                          answer="Immediately. I have no notice period.")]})

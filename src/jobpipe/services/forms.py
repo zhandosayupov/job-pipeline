@@ -90,13 +90,13 @@ _PROFILE: list[tuple[str, re.Pattern]] = [
                                  r"(?:projects|work|code)", re.I)),
     # before first/last: "First and Last Name" is the full name, not the surname (Sentry, seen 2026-12-05)
     ("full_name", re.compile(r"first (?:and|&) last name|first name (?:and|&) (?:last name|surname)|"
-                             r"имя и фамилия", re.I)),
-    ("first_name", re.compile(r"first name|given name|^name \(first\)|^имя$", re.I)),
-    ("last_name", re.compile(r"last name|surname|family name|^фамилия", re.I)),
+                             r"имя и фамилия|vor-? und (?:nach|zu)name|vollständiger name", re.I)),
+    ("first_name", re.compile(r"first name|given name|^name \(first\)|^имя$|^vorname", re.I)),
+    ("last_name", re.compile(r"last name|surname|family name|^фамилия|^(?:nach|familien)name", re.I)),
     ("full_name", re.compile(r"^(?:full |legal |preferred (?:full )?)?name\b|^фио|^имя и фамилия", re.I)),
     ("country", re.compile(r"^country(?: of residence)?$|^country you (?:live|reside) in|^страна", re.I)),
     ("email", re.compile(r"e-?mail|почта", re.I)),
-    ("phone", re.compile(r"phone|mobile|телефон", re.I)),
+    ("phone", re.compile(r"phone|mobile|телефон|telefon|handynummer", re.I)),
     ("linkedin", re.compile(r"linkedin", re.I)),
     ("github", re.compile(r"github", re.I)),
     ("website", re.compile(r"website|portfolio|personal (?:site|url)|сайт", re.I)),
