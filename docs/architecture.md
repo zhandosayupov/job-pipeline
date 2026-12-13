@@ -309,7 +309,9 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
   similar application, dry run off, daily cap left; an empty `daily_caps` means no cap), otherwise
   the owner decides in `/todo` or answers the form's questions once in `/questions`
   ([ADR 0016](adr/0016-auto-apply.md), [ADR 0027](adr/0027-auto-approve-threshold.md),
-  [ADR 0030](adr/0030-form-questions-asked-once.md)). Messages default to L1; L2 only after 20 clean approvals
+  [ADR 0030](adr/0030-form-questions-asked-once.md)). The LLM never picks a form option on its own: it repeats the
+  owner's answer to the same question or writes text the truth gate can check
+  ([ADR 0044](adr/0044-llm-never-picks-an-option.md)). Messages default to L1; L2 only after 20 clean approvals
   and never for sensitive topics.
 * Idempotency: one application per (company, vacancy) forever; cooldowns only where configured;
   similar roles at the same company produce a warning ([ADR 0009](adr/0009-idempotency.md)).
@@ -375,3 +377,4 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0041](adr/0041-hh-raise-stops-at-captcha.md) | a resume raise stops at hh's captcha: only confirmed raises are counted, the owner is told once, raising waits 4 h |
 | [0042](adr/0042-deep-links-from-public-job-boards.md) | a himalayas or jobicy job opens on the employer's public Greenhouse/Lever/Ashby board when the same job is there |
 | [0043](adr/0043-truth-gate-honest-gaps.md) | the truth gate passes honest gap lists, the job's own name and a restated factor; a letter quoting its prompt is blocked |
+| [0044](adr/0044-llm-never-picks-an-option.md) | the LLM never picks a form option on its own; unbacked saved answers are set aside |

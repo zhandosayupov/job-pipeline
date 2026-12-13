@@ -307,6 +307,8 @@ def llm_answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int,
             raise                        # the queue retries it later, with backoff
         return f"LLM сейчас недоступен ({str(e)[:80]}). Ответь текстом или нажми позже."
     text = " ".join(out.data.answer.split())
+    if len(text.split()) < MIN_ANSWER_WORDS:
+        return f"LLM дал ответ «{text[:60]}», проверить его по базе знаний нечем — не сохраняю. Ответь сам."
     rep = TruthGate(kb, allowed_extra=[company]).check(text)
     if not rep.ok:
         bad = ", ".join(c.text for c in rep.unmatched)[:200]
@@ -392,30 +394,60 @@ def _choice(kind: str, options: list[str], value: str) -> str | None:
     return hit if hit in options else None
 
 
+# Saved answers on these topics hold no claim about experience: the owner's own words for them may answer
+# a rephrased question typed into a text field.
+_OWN_WORDS_TOPICS = ("notice_period", "start_date", "relocation", "reason_for_leaving", "references")
+_FILLER = frozenset("""a an the and or of to in on at for with from by as is are be been was were do does did have
+has had will would can could should you your we our us i my me it its this that these those any please if
+not""".split())  # noqa: SIM905 - a list of words reads better as text
+MIN_ANSWER_WORDS = 4     # «Yes», «3 years»: nothing in them can be checked against the facts
+
+
+def _words(text: str) -> set[str]:
+    return {w.rstrip("s") for w in re.findall(r"[\w+#]+", text.casefold()) if w not in _FILLER}
+
+
+def _same_question(label: str, asked: str, company: str) -> bool:
+    """The new question asks what the saved one asked: nearly all of its words, and every name it mentions.
+    The LLM's own matching took «years as a Solutions Engineer» for general experience and on-site days in
+    Sunnyvale for a London office."""
+    mine = _words(label) - _words(company)
+    names = {w.casefold().rstrip("s") for w in re.findall(r"(?<!^)(?<![.?!] )\b[A-Z][\w+#]*", label.strip())}
+    names -= _FILLER | _words(company)
+    return any(mine and len(mine & theirs) >= 0.8 * len(mine) and names <= theirs
+               for theirs in map(_words, asked.split(" | ")))
+
+
 def _accept(q: sqlite3.Row, item, saved: list[tuple[str, str, str]], kb, company: str) -> tuple[str, str] | None:
-    """The answer to save and where it came from, or None: the owner is asked. Sensitive topics take a
-    saved answer of the owner's only, verbatim; a facts answer must pass the truth gate and cite facts."""
+    """The answer to save and where it came from, or None: the owner is asked. The LLM never picks an option
+    on its own, because nothing can check a «Yes» against the facts (ADR 0044). It may repeat the owner's
+    saved answer to the same question, or write text that cites facts and passes the truth gate."""
     from .forms import topic_of
     from .truth import TruthGate
 
     options = json.loads(q["options_json"] or "[]")
-    sensitive = topic_of(q["label"]) is not None
+    topic = topic_of(q["label"])
+    choice = q["kind"] in _CHOICE_KINDS and bool(options)
     if item.source == "saved" and item.saved is not None and 0 <= item.saved < len(saved):
-        value = _choice(q["kind"], options, saved[item.saved][2])
-        if value is None and not sensitive and item.answer:
-            value = _choice(q["kind"], options, item.answer)   # the option the saved answer means
+        saved_topic, asked, answer_text = saved[item.saved]
+        if topic in ("visa", "citizenship"):
+            return None          # derived by rule from the job's country (ADR 0016), never matched by an LLM
+        own_words = (saved_topic in _OWN_WORDS_TOPICS
+                     and (topic == saved_topic or (topic is None and not choice and q["kind"] != "number")))
+        if not own_words and not _same_question(q["label"], asked, company):
+            return None
+        value = _choice(q["kind"], options, answer_text)
         return (value, "saved") if value else None
-    if item.source != "facts" or sensitive or not item.answer:
+    if item.source != "facts" or topic is not None or choice or q["kind"] == "number" or not item.answer:
         return None
     ids = {f.id for f in kb.facts}
     evidence = [e for e in item.evidence if e in ids]
     if not evidence:
         return None                      # no fact named: a guess, not an answer
-    value = _choice(q["kind"], options, " ".join(item.answer.split()))
-    if not value:
+    value = " ".join(item.answer.split())
+    if len(value.split()) < MIN_ANSWER_WORDS:
         return None
-    free_text = not (q["kind"] in _CHOICE_KINDS and options)
-    if free_text and not TruthGate(kb, allowed_extra=[company] if company else None).check(value).ok:
+    if not TruthGate(kb, allowed_extra=[company] if company else None).check(value).ok:
         return None
     return value, "facts"
 
