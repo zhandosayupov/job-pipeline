@@ -68,6 +68,9 @@ class FakePage:
     def exists(self, selector):
         return any(s.strip().lstrip("#") in self.page_html for s in selector.split(","))
 
+    def count(self, selector):
+        return 1 if self.exists(selector) else 0
+
     def screenshot(self, path):
         Path(path).write_bytes(b"\x89PNG fake")
 
@@ -1514,18 +1517,48 @@ def test_salary_rule_floor_abroad_and_posting_top_in_kz():
 
 
 class Resumes(FakePage):
-    """The owner's «My resumes» page: `free` resumes offer «Поднять в поиске» (hh: once in 4 hours per resume)."""
+    """The owner's «My resumes» page (hh moves /applicant/resumes to /applicant/profile/me): `free` resumes offer
+    «Поднять в поиске» (hh: once in 4 hours per resume). What a click does comes from `plan`, one word per click, "ok"
+    once it runs out: "ok" turns that resume's button into a time label (seen live 2026-12-05); "check" moves the tab to
+    hh's «Подтвердите, что вы не робот» page (seen live 2026-12-13: the third click at 12:40, the first at 13:00 and at
+    13:31); "login" to the sign-in page; "nothing" leaves the page as it was. `start`: the page the tab opens on."""
 
-    def __init__(self, free=3):
+    PROFILE = "https://almaty.hh.kz/applicant/profile/me"
+    CHECK = "https://almaty.hh.kz/account/captcha?state=x"
+    LOGIN = "https://hh.kz/account/login?backurl=%2Fapplicant%2Fresumes"
+
+    def __init__(self, free=3, plan=(), start=None):
         super().__init__("")
         self.left = free
+        self.plan = list(plan)
+        self.where = start or self.PROFILE
+        self.frame = False
+
+    def url(self):
+        return self.where
+
+    def html(self):
+        return "<title>Подтвердите, что вы не робот</title>" if self.where == self.CHECK else ""
 
     def exists(self, selector):
-        return "resume-update-button" in selector and self.left > 0
+        return self.count(selector) > 0
+
+    def count(self, selector):
+        if "iframe" in selector:
+            return 1 if self.frame else 0
+        return self.left if "resume-update-button" in selector and self.where == self.PROFILE else 0
 
     def click(self, selector):
         self.actions.append(("click", selector))
-        self.left -= 1                                   # live hh: the button turns into «Поднять в 18:41»
+        how = self.plan.pop(0) if self.plan else "ok"
+        if how == "ok":
+            self.left -= 1
+        elif how == "check":
+            self.where = self.CHECK
+        elif how == "login":
+            self.where = self.LOGIN
+        elif how == "frame":                             # a challenge drawn over the same page, the click did nothing
+            self.frame = True
 
 
 def _hh_on(app_cfg, **params):
@@ -1618,6 +1651,107 @@ def test_a_look_that_found_nothing_free_is_no_event_but_a_raise_or_an_error_is(e
     statuses = [r[0] for r in conn.execute("SELECT status FROM side_effects WHERE kind = 'hh_raise' "
                                            "ORDER BY created_at")]
     assert statuses == ["done", "done", "unknown"]               # the failed look is unknown, which selfcheck ignores
+
+
+def _raised_events(conn):
+    return [json.loads(r[0]) for r in conn.execute(
+        "SELECT data_json FROM events WHERE entity = 'hh' AND entity_id = 'resumes' AND kind = 'raised' ORDER BY id")]
+
+
+def _queue_and_run(env, app_cfg, clock, page):
+    from jobpipe.services.collect import queue_raise
+
+    assert queue_raise(env[0], clock, app_cfg) is True
+    return run_next(env, page)
+
+
+def test_hh_check_after_a_click_stops_the_look_and_is_not_counted_as_a_raise(env, app_cfg, clock):
+    """2026-12-13: hh moved the tab to «Подтвердите, что вы не робот» at the third click (12:40), at the first (13:00)
+    and at the first (13:31). No buttons were left on that page, the loop took it for the end of the list and reported
+    3, 1 and 1 raises: two resumes of seven were raised, the owner heard nothing (CLAUDE.md: a captcha stops the
+    platform and the owner is told)."""
+    from jobpipe.services.collect import RAISE_HOLD_H, queue_raise
+    from jobpipe.worker.agent import RAISE_CHECK
+
+    conn, _q, _api, notifier, _ = env
+    _hh_on(app_cfg)
+    page = Resumes(free=5, plan=["ok", "ok", "check"])
+    _queue_and_run(env, app_cfg, clock, page)
+    assert _clicks(page) == 3 and page.left == 3                  # stopped at the check: nothing was clicked again
+    assert _raised_events(conn) == [{"raised": 2, "error": RAISE_CHECK}]
+    assert len(notifier.messages) == 1 and "не робот" in notifier.messages[0] and "поднято: 2" in notifier.messages[0]
+    assert "Ничего не обхожу" in notifier.messages[0]
+    clock.advance((RAISE_HOLD_H - 1) * 3600)
+    assert queue_raise(conn, clock, app_cfg) is False             # raising waits, hh is not asked again
+    clock.advance(2 * 3600)
+    assert queue_raise(conn, clock, app_cfg) is True              # after the hold one look tries again
+
+
+def test_the_owner_hears_about_a_check_once_per_episode(env, app_cfg, clock):
+    from jobpipe.services.collect import RAISE_HOLD_H
+
+    conn, _q, _api, notifier, _ = env
+    _hh_on(app_cfg)
+    hold = (RAISE_HOLD_H * 3600) + 60
+    _queue_and_run(env, app_cfg, clock, Resumes(free=2, plan=["check"]))
+    clock.advance(hold)
+    _queue_and_run(env, app_cfg, clock, Resumes(free=2, plan=["check"]))         # hh still asks: the same episode
+    assert len(notifier.messages) == 1 and len(_raised_events(conn)) == 2
+    clock.advance(hold)
+    _queue_and_run(env, app_cfg, clock, Resumes(free=1))                          # let through: the episode is over
+    clock.advance(hold)
+    _queue_and_run(env, app_cfg, clock, Resumes(free=1, plan=["check"]))          # a new one is news again
+    assert len(notifier.messages) == 2
+
+
+def test_a_check_page_on_the_load_stops_the_look_before_any_click(env, app_cfg, clock):
+    from jobpipe.worker.agent import RAISE_CHECK
+
+    conn, _q, _api, notifier, _ = env
+    _hh_on(app_cfg)
+    page = Resumes(free=3, start=Resumes.CHECK)
+    _queue_and_run(env, app_cfg, clock, page)
+    assert _clicks(page) == 0
+    assert _raised_events(conn) == [{"raised": 0, "error": RAISE_CHECK}] and len(notifier.messages) == 1
+
+
+def test_a_click_hh_does_not_react_to_is_reported_and_not_repeated(env, app_cfg, clock):
+    from jobpipe.services.collect import RAISE_HOLD, queue_raise
+
+    conn, _q, _api, notifier, _ = env
+    _hh_on(app_cfg)
+    page = Resumes(free=3, plan=["nothing"])
+    _queue_and_run(env, app_cfg, clock, page)
+    assert _clicks(page) == 1 and page.left == 3                  # one click, no second try on the same page
+    [event] = _raised_events(conn)
+    assert event["raised"] == 0 and event["error"].startswith("hh did not react")
+    assert notifier.messages == [] and not control.get_flag(conn, RAISE_HOLD, "")     # no captcha: no hold, no message
+    clock.advance(30 * 60)
+    assert queue_raise(conn, clock, app_cfg) is True              # the next look tries again on its own
+
+
+def test_a_challenge_frame_over_the_same_page_is_a_check_too(env, app_cfg, clock):
+    from jobpipe.worker.agent import RAISE_CHECK
+
+    conn, _q, _api, notifier, _ = env
+    _hh_on(app_cfg)
+    page = Resumes(free=3, plan=["frame"])
+    _queue_and_run(env, app_cfg, clock, page)
+    assert _clicks(page) == 1
+    assert _raised_events(conn) == [{"raised": 0, "error": RAISE_CHECK}] and len(notifier.messages) == 1
+
+
+def test_a_sign_in_page_after_a_click_is_a_sign_in_not_a_captcha(env, app_cfg, clock):
+    from jobpipe.services.collect import RAISE_HOLD
+
+    conn, _q, _api, notifier, _ = env
+    _hh_on(app_cfg)
+    page = Resumes(free=3, plan=["ok", "login"])
+    _queue_and_run(env, app_cfg, clock, page)
+    assert _clicks(page) == 2
+    [event] = _raised_events(conn)
+    assert event["raised"] == 1 and event["error"].startswith("sign in to hh needed")
+    assert notifier.messages == [] and not control.get_flag(conn, RAISE_HOLD, "")
 
 
 @pytest.mark.parametrize("after, url, outcome", [
