@@ -2835,3 +2835,15 @@ def test_a_failed_application_sends_nothing_and_a_captcha_is_told_once_a_day_per
     clock.advance(24 * 3600 + 60)
     gives_up_on(app_id)                                            # a day later the first site is told again
     assert len(told()) == 3
+
+
+def test_hh_translations_are_not_a_code_prompt_and_its_picture_captcha_is_a_captcha():
+    # 2026-12-14: every unconfirmed hh response waited for an e-mail code that did not exist.
+    from jobpipe.worker.appliers import Applier
+    from jobpipe.worker.sitecheck import CAPTCHA_TEXT
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["hh"]
+    page = FakePage('<script>{"e":"Неправильный код подтверждения"}</script><p>Откликнуться</p>')
+    assert not Applier(cfg, page).asks_for_code()
+    assert Applier(cfg, FakePage("<p>Введите код подтверждения</p>")).asks_for_code()
+    assert CAPTCHA_TEXT.search("Чтобы подтвердить, что вы не робот,\xa0введите текст с картинки:")
