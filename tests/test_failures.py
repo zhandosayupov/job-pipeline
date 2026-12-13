@@ -146,10 +146,24 @@ def test_the_summary_groups_by_cause_and_says_what_became_of_each_application(co
     assert lines[0] == ("Не вышло с прошлой сводки: 9. Сейчас: ушли при повторе 1, повторю сама 7, "
                         "ждут тебя в /pending 1.")
     assert lines[1].startswith("• нет формы и ссылки Apply (пост, письмо): 5 (news.example.test 5)")    # the biggest
-    assert lines[2:5] == [f"   https://news.example.test/item?id={n}" for n in (6, 7, 8)]               # the last three
-    assert lines[5].startswith("• страница ушла с формы: 3 (jobs.example.test 3), напр. Acme — C++ Engineer")
-    assert lines[6].startswith("• hh: окно отклика: 1 (hh 1)")
-    assert len(lines) == 7
+    assert lines[2:7] == [f"   https://news.example.test/item?id={n}" for n in (4, 5, 6, 7, 8)]         # all five links
+    assert lines[7].startswith("• страница ушла с формы: 3 (jobs.example.test 3), напр. Acme — C++ Engineer")
+    assert lines[8].startswith("• hh: окно отклика: 1 (hh 1)")
+    assert len(lines) == 9
+
+
+def test_pages_without_a_form_list_their_links_up_to_the_cap_and_count_the_rest(conn, clock):
+    """These are for the owner's hands, so the links are the point; a long day does not make a long digest."""
+    posts = [make_app(conn, clock, n, url=f"https://news.example.test/item?id={n}") for n in range(1, 11)]
+    since = stamp(clock)
+    clock.advance(60)
+    for app in posts:
+        fail(conn, clock, app, "no form fields found on the page")
+    lines = failures.summary(conn, since).splitlines()
+    assert lines[1].startswith("• нет формы и ссылки Apply (пост, письмо): 10 (news.example.test 10)")
+    assert lines[2:10] == [f"   https://news.example.test/item?id={n}" for n in range(3, 11)]       # the last eight
+    assert lines[10] == "   …и ещё 2 (после третьей попытки будут в /pending)"
+    assert len(lines) == 11
 
 
 def test_an_example_carries_what_the_form_said_where_that_helps(conn, clock):

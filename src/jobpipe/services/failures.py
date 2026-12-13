@@ -25,7 +25,7 @@ from . import control
 REPORTED = "failures.reported_at"     # up to when the last summary told the owner
 WINDOW_H = 24                         # how far back the first summary looks
 MAX_CAUSES = 8                        # lines in a summary; the rest are counted
-MANUAL_LINKS = 3                      # pages without a form are listed with their links
+MANUAL_LINKS = 8                      # pages without a form are listed with their links, the rest are counted
 
 # (key, pattern on the error text, label). The first match wins. The texts are what the worker and the Applier report
 # (worker/appliers.py, worker/agent.py, worker/errors.py, services/apply.py), as seen in the events of 2026-12-10..13;
@@ -135,7 +135,10 @@ def _line(key: str, label: str, fs: list[Failed]) -> str:
         example += f": {detail}"
     out = f"• {label}: {len(fs)} ({places}), напр. {example[:130]}"
     if key == "no_form":                                       # these are for the owner's hands: he needs the links
-        out += "".join(f"\n   {f.url}" for f in fs[-MANUAL_LINKS:] if f.url)
+        shown = [f for f in fs if f.url][-MANUAL_LINKS:]
+        out += "".join(f"\n   {f.url}" for f in shown)
+        if len(fs) > len(shown):
+            out += f"\n   …и ещё {len(fs) - len(shown)} (после третьей попытки будут в /pending)"
     return out
 
 

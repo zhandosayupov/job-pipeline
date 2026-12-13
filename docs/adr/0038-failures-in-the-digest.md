@@ -26,7 +26,8 @@ Date: 2026-12-13 · Status: accepted by the owner (asked whether the failure mes
 * The **digest** (`run digest`, 09:00) carries a block built by `services/failures.py`: the applications that failed
   since the previous summary, each by its latest failure, grouped by cause, with a count per site, one example and
   what became of the group since (sent on a retry, will be retried, waits in `/pending`, withdrawn). Pages with no
-  form list their last three links, since those are for the owner's hands. Causes are a table of patterns over the
+  form list their links (the last eight, the rest counted), since those are for the owner's hands: the old
+  «📝 Подай вручную» message was the only place he saw them before the third try. Causes are a table of patterns over the
   texts the worker reports; a text no pattern knows is shown as «прочее» with its own words, so a new error is never
   hidden by the table.
 * Only an `apply_failed` event with an `error` is a failure. The one the owner sets by hand (`actor = owner`) and the
