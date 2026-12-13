@@ -55,6 +55,7 @@ log = logging.getLogger(__name__)
 COMMANDS = [
     BotCommand(command="todo", description="Разобрать вакансии по одной"),
     BotCommand(command="pending", description="Заявки, которые ждут тебя"),
+    BotCommand(command="failures", description="Что не вышло с прошлой сводки"),
     BotCommand(command="protected", description="Protected-вакансии, отдельная очередь"),
     BotCommand(command="questions", description="Вопросы из форм, по одному"),
     BotCommand(command="status", description="Состояние системы"),
@@ -77,6 +78,7 @@ HELP = (
     "Команды:\n"
     "/todo — вакансии, которые ждут решения, по одной в одном сообщении (↩️ Вернуть — отменить)\n"
     "/pending — заявки, которые ждут тебя: отправить / не отправлять / ушла или нет\n"
+    "/failures — что не вышло с прошлой сводки (сама сводка приходит с утренним дайджестом, не по одному)\n"
     "/protected — protected-компании отдельной очередью (в /todo их нет)\n"
     "/questions — вопросы из форм без ответа в базе, каждый задаётся один раз (🤖 LLM — ответ из базы)\n"
     "📌 Закреплённое сообщение — сводка, обновляется само\n"
@@ -137,6 +139,14 @@ class BotService:
             q = Queue(conn, self.clock, self.cfg.settings.queue)
             snap = status_mod.gather(conn, self.clock, q, self.cfg.settings.timezone, str(self.cfg.paths.db_path))
             return status_mod.render(snap)
+
+    def failures_text(self) -> str:
+        """What the next digest will say about failed applications (ADR 0038), on demand."""
+        from ..services import failures
+
+        with self._conn() as conn:
+            return failures.summary(conn, failures.window_start(conn, self.clock)) or \
+                "С прошлой сводки ничего не упало."
 
     def view(self, on: bool) -> str:
         from ..api.worker import VIEW_FLAG
@@ -632,6 +642,10 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     @dp.message(Command("status"))
     async def _status(message: Message) -> None:
         await message.answer(await _ui(service.status_text))
+
+    @dp.message(Command("failures"))
+    async def _failures(message: Message) -> None:
+        await message.answer(await _ui(service.failures_text))
 
     @dp.message(Command("view"))
     async def _view(message: Message) -> None:

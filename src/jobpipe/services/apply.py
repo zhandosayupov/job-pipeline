@@ -364,12 +364,12 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
     if not r.ok:
         transition(conn, clock, "application", app_id, "apply_failed", expected="filling", actor="worker",
                    data={"error": (r.error or "")[:300], "captcha": r.captcha, **_captcha_data(r)})
-        if (r.error or "").startswith("no form fields") and data.platform == "generic":
-            _send(notifier, f"📝 Подай вручную: {title}\nНа странице нет формы заявки и ссылки «Apply» "
-                  f"(пост в канале, тред, письмо). CV и письмо готовы.\n{job['url']}", r.screenshot)
-            return None
-        _send(notifier, (f"🧩 Капча/проверка{_captcha_label(r)}: " if r.captcha else "⚠️ Не удалось заполнить форму: ")
-              + title + f"\n{r.error or ''}\n{job['url']}", r.screenshot)
+        # ADR 0038: a failure is not a message. The owner hears at once only what he can pass or fix (a captcha,
+        # one message a day per site); the rest comes in the daily summary (services/failures.py) and /pending.
+        if r.captcha:
+            _notice_once(conn, clock, notifier, f"captcha.noted.{_site(data, job)}",
+                         f"🧩 Капча/проверка{_captcha_label(r)}: {title}\n{r.error or ''}\n{job['url']}"
+                         + MORE_IN_DIGEST, r.screenshot)
         return None
     if not cap_allows(conn, clock, cfg, app_id):
         # Filled while the company's slots ran out (queued before the cap): it waits, nothing goes out.
@@ -459,6 +459,29 @@ def _send(notifier, text, screenshot=None, buttons=None) -> None:
     if screenshot and getattr(notifier, "send_file", None):
         notifier.send_file(screenshot, caption="Скриншот формы")
     notifier.send(text, buttons=buttons)
+
+
+NOTICE_H = 24
+MORE_IN_DIGEST = "\nОстальные такие же за сутки придут в дайджесте."
+
+
+def _site(data: ApplicationData, job) -> str:
+    """What a notice about a whole site is about: the platform's name, or the host for the generic applier."""
+    platform = data.platform or platform_of(job["url"], job["source"])
+    if platform and platform != "generic":
+        return platform
+    return urlsplit(job["url"]).hostname or "site"
+
+
+def _notice_once(conn: sqlite3.Connection, clock: Clock, notifier, flag: str, text: str, screenshot=None) -> bool:
+    """A condition of a whole site (a captcha wall) is one fact a day, not one message per application: the owner can
+    act on it, but not eleven times (ADR 0038). The other applications that hit it are in the daily summary."""
+    last = control.get_flag(conn, flag) or ""
+    if last and last >= iso(clock.now() - timedelta(hours=NOTICE_H)):
+        return False
+    control.set_flag(conn, clock, flag, iso(clock.now()), actor="apply")
+    _send(notifier, text, screenshot)
+    return True
 
 
 # --- 4. owner decisions on cards --------------------------------------------------------------
@@ -615,8 +638,10 @@ def on_submit_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb:
         transition(conn, clock, "application", app_id, "apply_failed", expected="submitting", actor="worker",
                    data={"error": (r.error or "")[:300], **({"captcha": True} if r.captcha else {}),
                          **_captcha_data(r)})
-        _send(notifier, (f"🧩 Капча{_captcha_label(r)}, ничего не ушло: " if r.captcha else "⚠️ Не отправлено: ")
-              + f"{title}\n{r.error or ''}\n{job['url']}", r.screenshot)
+        if r.captcha:                            # ADR 0038: the rest of the failures are in the daily summary
+            _notice_once(conn, clock, notifier, f"captcha.noted.{_site(data, job)}",
+                         f"🧩 Капча{_captcha_label(r)}, ничего не ушло: {title}\n{r.error or ''}\n{job['url']}"
+                         + MORE_IN_DIGEST, r.screenshot)
         return "failed"
     if r.confirmed:
         se.mark(key, "done")
