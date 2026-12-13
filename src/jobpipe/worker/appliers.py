@@ -52,6 +52,7 @@ class ApplierCfg(BaseModel):
     reveal_clicks: list[str] = Field(default_factory=list)       # e.g. hh: the "Откликнуться" button
     form_html_selector: str | None = None                        # reserved: scan a sub-tree only
     submit: str                                                   # submit button selector
+    submit_in_form: str = ""            # the application form's own button, preferred when it is there
     confirm_patterns: list[str] = Field(default_factory=list)    # regexes on the page HTML after submit
     confirm_selectors: list[str] = Field(default_factory=list)
     captcha_markers: list[str] = Field(default_factory=lambda: list(DEFAULT_CAPTCHA))
@@ -397,20 +398,27 @@ class Applier:
         if empty:
             raise ApplyError("required fields still empty after filling: " + "; ".join(empty[:8]))
 
+    def _submit_button(self) -> str:
+        """The application form's own button first: arbeitnow's form sends with a plain «Apply», and the generic
+        selector matched a search-filter button above it (HEERO, OPEN MIND, 2026-12-13)."""
+        own = self.cfg.submit_in_form
+        return own if own and self.page.exists(own) else self.cfg.submit
+
     def submit(self) -> bool:
         """Click submit. Returns True if a confirmation is seen afterwards."""
         if self.cfg.click_on_submit:
             return self._submit_by_reveal()
-        if not self.page.exists(self.cfg.submit):
+        button = self._submit_button()
+        if not self.page.exists(button):
             self.check_page()                    # a closed job sent to the board, a block: say which
-            raise ApplyError(f"submit selector not found: {self.cfg.submit}")
+            raise ApplyError(f"submit selector not found: {button}")
         self._cookies()
         self._still_on_the_form()
         before = self.page.url()
         self._seen_before = {p for p in [*self.cfg.confirm_patterns, *DEFAULT_CONFIRM]
                              if re.search(p, self.text(), re.I)}            # e.g. in the job's own text
         self.clicked = True                     # from here on the outcome is unknown, whatever raises
-        self.page.click(self.cfg.submit)
+        self.page.click(button)
         left, owner_asked = 12, False
         while left:                             # one of the outcomes below, up to ~30 s
             left -= 1

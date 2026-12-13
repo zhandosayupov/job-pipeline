@@ -754,6 +754,25 @@ def test_generic_applier_opens_a_form_hidden_behind_its_apply_button():
     assert [a[0] for a in page.actions] == ["goto"]                       # a shown form: nothing is clicked
 
 
+def test_generic_submit_prefers_the_application_forms_own_button():
+    from jobpipe.worker.appliers import Applier
+
+    appliers = load_appliers(REPO / "config.example" / "appliers.yaml").platforms
+    form = ('<label for="n">Full name</label><input id="n"><label for="c">CV</label><input id="c" type="file">'
+            '<button type="submit">Apply</button>')
+
+    class WithForm(FakePage):
+        def exists(self, selector):
+            return selector.startswith("form:has(") or super().exists(selector)
+
+    page = WithForm(form)
+    applier = Applier(appliers["generic"], page)
+    applier.open("https://www.arbeitnow.com/jobs/companies/heero/software-engineer-1")
+    applier.scan()
+    assert applier.submit() is True
+    assert page.actions[-1] == ("click", appliers["generic"].submit_in_form)
+
+
 def test_captcha_markers_only_match_challenges_a_person_must_solve():
     from jobpipe.worker.appliers import Applier
 
