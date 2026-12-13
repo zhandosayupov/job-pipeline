@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from ..adapters.storage.db import tx
 from ..clock import Clock, iso
 from ..ports.notifier import Notifier
-from . import control, mute
+from . import control, failures, mute
 from . import text as T
 
 LIVE_STATES = ("prefiltered", "labeled", "shortlisted")
@@ -26,6 +26,7 @@ MAX_MESSAGE = 3800
 class Digest:
     messages: list[str]
     job_ids: list[str]
+    failed_until: str = ""          # the failures summary in it looked up to here (ADR 0038)
 
 
 def _priority(row: sqlite3.Row, sig: dict) -> int:
@@ -139,6 +140,11 @@ def build(conn: sqlite3.Connection, clock: Clock, tz: str, max_items: int) -> Di
     m = metrics(conn, since)
     if m:
         header += "\n" + m
+    # ADR 0038: failed applications come here, in one block, not one message each
+    failed_until = iso(clock.now())
+    failed = failures.summary(conn, failures.window_start(conn, clock), failed_until)
+    if failed:
+        header += "\n" + failed
     if unhealthy:
         header += "\nИсточники с проблемами: " + ", ".join(f"{r['source']} ({r['status']})" for r in unhealthy)
     groups = _group(items)
@@ -157,7 +163,7 @@ def build(conn: sqlite3.Connection, clock: Clock, tz: str, max_items: int) -> Di
         else:
             cur += "\n\n" + line
     messages.append(cur)
-    return Digest(messages, [r["id"] for r, _ in items])
+    return Digest(messages, [r["id"] for r, _ in items], failed_until)
 
 
 def send(conn: sqlite3.Connection, clock: Clock, notifier: Notifier, tz: str, max_items: int) -> Digest | None:
@@ -173,4 +179,5 @@ def send(conn: sqlite3.Connection, clock: Clock, notifier: Notifier, tz: str, ma
     with tx(conn):
         conn.executemany("UPDATE jobs SET digested_at = ? WHERE id = ?", [(now, j) for j in d.job_ids])
     control.set_flag(conn, clock, LAST_DIGEST, now, actor="digest")
+    failures.mark_reported(conn, clock, d.failed_until)
     return d

@@ -257,6 +257,10 @@ alerts the owner until the alert is delivered, and never retries it. The owner s
 `/mute` is the gentler switch: the work goes on, but the owner is not disturbed. Messages are held and come as one
 digest when the quiet ends, and the worker shows no window. See [ADR 0037](adr/0037-mute-mode.md).
 
+A failed application is not a message either: the failures since the last summary are a block in the morning digest
+(`/failures` shows it on demand). Only what the owner can fix at once is told at once, once per site a day: a captcha,
+a sign-in, a refusal. See [ADR 0038](adr/0038-failures-in-the-digest.md).
+
 ## 9. LLM router
 
 `services.llm_router.Router.complete(task, variables, schema=..., personal=...)`:
@@ -360,3 +364,4 @@ the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
 | [0029](adr/0029-generic-applier.md) | every site is applied to through the browser (generic applier) |
 | [0030](adr/0030-form-questions-asked-once.md) | form questions the KB cannot answer are asked once; «🤖 LLM» answers from the KB |
 | [0037](adr/0037-mute-mode.md) | `/mute`: messages held and sent as one digest, the worker's windows stay away |
+| [0038](adr/0038-failures-in-the-digest.md) | failed applications are a block in the morning digest; only a captcha, sign-in or refusal is told at once, once per site a day |

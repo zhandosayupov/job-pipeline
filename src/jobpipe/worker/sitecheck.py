@@ -149,6 +149,16 @@ def gone(status: int | None, text: str, error: str = "") -> str | None:
     return f"«{m.group(0)[:80]}»" if m else None
 
 
+ACCOUNT_URL = re.compile(r"/(?:my-profile|my-account|account|profile|dashboard|candidate)(?:[/?#]|$)", re.I)
+
+
+def sign_in_instead(url: str, text: str) -> bool:
+    """The apply link led to an account page that asks for a sign-in. jobicy.com/my-profile (2026-12-13: 26 failed
+    applications in a day, each one a message): an e-mail field and no password, so login_wall() did not see it.
+    Both signs are needed, the account URL and the sign-in words: a header's «Sign in» link alone is on every page."""
+    return bool(ACCOUNT_URL.search(urlsplit(url).path)) and bool(LOGIN_TEXT.search(text[:5000]))
+
+
 def login_wall(url: str, html: str, text: str, has_form: bool) -> bool:
     """A sign-in or sign-up page instead of the application: a login URL, or a password field. No
     application form asks for a password; one next to name and e-mail is an account being created."""

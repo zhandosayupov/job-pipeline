@@ -1772,6 +1772,49 @@ def test_submit_is_never_pressed_off_the_application_page():
     assert not any(x[0] == "click" for x in page.actions)
 
 
+def test_an_account_page_that_asks_for_a_sign_in_is_a_login_wall_not_a_failure():
+    """jobicy.com, 2026-12-13: the apply link led to /my-profile, «Sign in or create an account to continue» (an e-mail
+    field and no password, so login_wall() missed it): 26 failed applications in a day, one message each. It is the
+    owner's missing sign-in: one 🔑 a day per site. Both signs are needed, so a «Sign in» link in a page header on
+    some other page (cookie settings) stays an ordinary failure."""
+    from jobpipe.worker.appliers import Applier, ApplyError, LoginRequired
+    from jobpipe.worker.sitecheck import sign_in_instead
+
+    wall = "Welcome. Sign in or create an account to continue. Email address Continue"
+    assert sign_in_instead("https://jobs.example.test/my-profile", wall)
+    assert not sign_in_instead("https://jobs.example.test/cookie-settings", wall)          # no account URL
+    assert not sign_in_instead("https://jobs.example.test/my-profile", "Your saved jobs")    # no sign-in words
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["generic"]
+
+    class Moved(FakePage):
+        def __init__(self):
+            super().__init__(FORM)
+            self.here = "https://jobs.example.test/job/1"
+
+        def url(self):
+            return self.here
+
+        def exists(self, selector):
+            return "submit" in selector or super().exists(selector)     # a button is there, on any page
+
+    for path, error in (("/my-profile", LoginRequired), ("/cookie-settings", ApplyError)):
+        page = Moved()
+        a = Applier(cfg, page)
+        a.open("https://jobs.example.test/job/1")
+        a.scan()
+        page.here = "https://jobs.example.test" + path
+        page.page_html = ('<header><a href="/login">Sign in</a></header><h1>Welcome</h1>'
+                          '<p>Sign in or create an account to continue.</p><input name="email" placeholder="Email '
+                          'address"><button type="submit">Continue</button>')
+        with pytest.raises(error) as raised:
+            a.submit()
+        assert isinstance(raised.value, LoginRequired) == (path == "/my-profile")
+        if path == "/my-profile":
+            assert "sign in needed on jobs.example.test" in str(raised.value)
+        assert not any(x[0] == "click" for x in page.actions)
+
+
 def test_changed_form_with_new_question_goes_to_the_question_queue_not_a_card(env, app_cfg, clock):
     # Seen live 2026-12-05: a form changed by a new required question ("When can you start?") came back
     # as an Approve card the owner could not act on. The question goes to the queue; no card.
@@ -2077,7 +2120,8 @@ def test_a_fill_the_captcha_stopped_names_the_captcha_in_the_message(env, app_cf
     assert state(conn) == "apply_failed"
     assert notifier.messages[-1].startswith("🧩 Капча/проверка (Cloudflare Turnstile): ")
     assert _event(conn, "apply_failed")["captcha_kind"] == "turnstile"
-    transition(conn, clock, "application", app_id, "filling")                # the morning requeue
+    transition(conn, clock, "application", app_id, "filling")                # the morning requeue, a day later
+    clock.advance(24 * 3600 + 60)
     ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id, ap.FillResult(ok=False, captcha=True, error="x"))
     assert notifier.messages[-1].startswith("🧩 Капча/проверка: ")            # no kind known: no brackets
 
@@ -2348,7 +2392,11 @@ def test_a_browser_lost_before_the_click_sends_nothing_and_is_tried_again(env, a
     assert not any("Отправлено" in m or "Нажал" in m for m in notifier.messages)
 
 
-def test_a_timeout_reaches_the_owner_in_one_line(env, app_cfg, clock):
+def test_a_timeout_is_recorded_in_one_line_and_is_not_a_message(env, app_cfg, clock):
+    """ADR 0038: an ordinary failure is no longer a message (69 of them on 2026-12-13, each with a screenshot); it is
+    an `apply_failed` event with a one-line error, and it comes in the daily summary."""
+    from jobpipe.services import failures
+
     conn, q, _api, notifier, _ = env
     ap.schedule(conn, clock, app_cfg, q, notifier)
 
@@ -2356,7 +2404,67 @@ def test_a_timeout_reaches_the_owner_in_one_line(env, app_cfg, clock):
         def goto(self, url):
             raise _playwright_timeout('Page.goto: Timeout 30000ms exceeded.\nCall log:\n  - navigating to "https://x"')
 
+    before = len(notifier.messages)
     run_next(env, Slow(FORM))
     assert state(conn) == "apply_failed"
-    failed = next(m for m in notifier.messages if "Не удалось заполнить форму" in m)
-    assert "Timeout 30000ms exceeded." in failed and "Call log" not in failed and "navigating" not in failed
+    error = _event(conn, "apply_failed")["error"]
+    assert error == "TimeoutError: Page.goto: Timeout 30000ms exceeded."                 # no «Call log», one line
+    assert not any("Не удалось заполнить" in m or "Не отправлено" in m for m in notifier.messages[before:])
+    text = failures.summary(conn, failures.window_start(conn, clock))
+    assert "таймаут на странице: 1" in text and "Call log" not in text
+
+
+def test_a_submit_that_failed_before_the_click_sends_nothing_and_a_captcha_is_told_once_a_day(env, app_cfg, clock):
+    """The same rule on the submit side (ADR 0038): the failure is an event, a captcha is one message per site a day."""
+    conn, notifier, app_id = _filling_app(env, app_cfg, clock)
+
+    def submit(result):
+        if state(conn) == "apply_failed":                       # the next day's requeue fills it again first
+            transition(conn, clock, "application", app_id, "filling")
+        transition(conn, clock, "application", app_id, "submitting")
+        return ap.on_submit_result(conn, clock, app_cfg, None, notifier, app_id, result)
+
+    before = len(notifier.messages)
+    assert submit(ap.SubmitResult(error="submit selector not found: #submit_app")) == "failed"
+    assert state(conn) == "apply_failed" and len(notifier.messages) == before
+    assert _event(conn, "apply_failed")["error"] == "submit selector not found: #submit_app"
+    captcha = ap.SubmitResult(captcha=True, captcha_kind="hcaptcha", error="captcha or bot check")
+    assert submit(captcha) == "failed" and submit(captcha) == "failed"
+    told = [m for m in notifier.messages[before:] if "🧩 Капча (hCaptcha), ничего не ушло" in m]
+    assert len(told) == 1 and "придут в дайджесте" in told[0]
+
+
+def test_a_failed_application_sends_nothing_and_a_captcha_is_told_once_a_day_per_site(env, app_cfg, clock):
+    conn, notifier, app_id = _filling_app(env, app_cfg, clock)
+    q = ap.Queue(conn, clock, app_cfg.settings.queue)
+    before = len(notifier.messages)
+    ap.on_fill_result(conn, clock, app_cfg, q, notifier, app_id, ap.FillResult(ok=False, error="the form was refused"))
+    assert state(conn) == "apply_failed" and len(notifier.messages) == before            # not a word, not a screenshot
+
+    captcha = ap.FillResult(ok=False, captcha=True, captcha_kind="hcaptcha", error="captcha or bot check")
+
+    def gives_up_on(app: str) -> None:
+        for _ in range(ap.CAPTCHA_RETRIES + 1):                    # quiet retries first, then the failure itself
+            transition(conn, clock, "application", app, "filling")
+            ap.on_fill_result(conn, clock, app_cfg, q, notifier, app, captcha)
+            if conn.execute("SELECT state FROM applications WHERE id = ?", (app,)).fetchone()[0] == "apply_failed":
+                return
+        raise AssertionError("the application never failed")
+
+    def told() -> list[str]:
+        return [m for m in notifier.messages[before:] if "🧩 Капча/проверка (hCaptcha)" in m]
+
+    gives_up_on(app_id)
+    gives_up_on(app_id)                                            # the same site on the same day: no second message
+    assert len(told()) == 1 and "придут в дайджесте" in told()[0]
+    create_entity(conn, clock, "job", "lv:acme:1", columns={"source": "lever", "kind": "ats", "company": "Acme",
+                                                            "title": "C++ Engineer",
+                                                            "url": "https://jobs.lever.co/acme/1"})
+    create_entity(conn, clock, "application", "app:lv:acme:1", columns={"job_id": "lv:acme:1", "idempotency_key": "lv"})
+    for s in ("tailoring", "ready"):
+        transition(conn, clock, "application", "app:lv:acme:1", s)
+    gives_up_on("app:lv:acme:1")                                   # another site: it is told at once
+    assert len(told()) == 2
+    clock.advance(24 * 3600 + 60)
+    gives_up_on(app_id)                                            # a day later the first site is told again
+    assert len(told()) == 3

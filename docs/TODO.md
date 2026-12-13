@@ -10,6 +10,13 @@ Ideas and decisions parked on purpose. Each item becomes an ADR or a sprint task
   to a market-based answer instead of asking the owner every time. Until then: always ask
   (ADR 0016), or `posting_range` for postings that publish a range.
 
+## Failed applications (ADR 0038)
+
+- **Pause a platform after N failures in a row** (a site where every application fails the same way would stop being
+  tried until the owner looks). The digest already shows such a site as one line with a count; nothing pauses it.
+- **Links to Telegram posts straight to the manual list.** A post with no form ends as `no form fields found` three
+  times before `/pending`; recognising `t.me` links up front would skip the tries.
+
 ## Sources not in S1
 
 - **Sites rendered by JavaScript: parse later in the browser worker** (the laptop, Playwright, ADR 0006).

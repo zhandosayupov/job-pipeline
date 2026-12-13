@@ -33,6 +33,7 @@ from .sitecheck import (
     gone,
     left_the_job,
     login_wall,
+    sign_in_instead,
     visible_text,
 )
 
@@ -430,6 +431,8 @@ class Applier:
         scanned = getattr(self, "_form_url", None)
         moved = scanned is not None and urlsplit(here)._replace(fragment="") != urlsplit(scanned)._replace(fragment="")
         if moved or not looks_like_application(scan_form(self.page.html())):
+            if sign_in_instead(here, self.text()):      # the owner is needed: one 🔑 a day per site, not a failure
+                raise LoginRequired(f"sign in needed on {urlsplit(here).hostname}")
             raise ApplyError(f"not on the application form any more ({here[:80]}): nothing was pressed")
         self.check_page()                         # a sign-up or sign-in page in its place stops here too
 
