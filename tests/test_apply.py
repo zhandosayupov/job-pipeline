@@ -1187,13 +1187,17 @@ def test_security_code_mail_is_parsed_and_stale_codes_are_left_alone(env, app_cf
 
 
 class HHPopup(FakePage):
-    """The hh response popup as seen live on 2026-12-05: resumes (radio resumeId), a warning while the
-    chosen resume is hidden from employers, «Добавить сопроводительное», the popup's submit."""
+    """The hh response popup as seen live on 2026-12-13: the chosen resume is a card that opens a dropdown of
+    resumes (there are no radios named resumeId: the 2026-12-05 version of this double assumed them, so the code and
+    its test were wrong in the same way for eight days), a warning that stays collapsed until the chosen resume is
+    hidden from employers, «Добавить сопроводительное», the popup's submit. `listed=False`: one resume, the card
+    opens no list; `card=False`: no card at all; `shows`: what the card shows after a pick, when it is not the pick."""
 
-    def __init__(self, resumes, hidden, confirm=True, login=False):
+    def __init__(self, resumes, hidden, confirm=True, login=False, listed=True, card=True, shows=None):
         super().__init__('<h1>C++ dev</h1><a data-qa="vacancy-response-link-top">Откликнуться</a>'
                          '<script>{"i18n":"Резюме доставлено"}</script>')
         self.resumes, self.hidden, self.confirm, self.login = resumes, set(hidden), confirm, login
+        self.listed, self.card, self.shows = listed, card, shows
         self.popup, self.chosen, self.letter_open, self.sent = False, 0, False, False
 
     def exists(self, selector):
@@ -1207,6 +1211,8 @@ class HHPopup(FakePage):
             return self.popup
         if "add-cover-letter" in selector:
             return self.popup
+        if "RESPONSE_MODAL_FORM_ID" in selector:  # the card with the chosen resume
+            return self.popup and self.card
         return False
 
     def visible(self, selector):
@@ -1216,12 +1222,13 @@ class HHPopup(FakePage):
             return self.letter_open
         return self.exists(selector)
 
-    def radio_labels(self, name):
-        return list(self.resumes)
+    def option_labels(self, card, option, title):
+        return list(self.resumes) if self.listed else []
 
-    def pick_radio(self, name, index):
+    def pick_option(self, card, option, title, index):
         self.chosen = index
         self.actions.append(("resume", self.resumes[index]))
+        return self.shows if self.shows is not None else self.resumes[index]
 
     def click(self, selector):
         self.actions.append(("click", selector))
@@ -1264,6 +1271,46 @@ def test_hh_every_resume_hidden_sends_nothing():
     with __import__("pytest").raises(ApplyError, match="hidden"):
         a.submit()
     assert not a.clicked and not any("submit-popup" in str(x) for x in page.actions)
+
+
+def _hh_submit_error(page, title="Backend Developer"):
+    from jobpipe.worker.appliers import ApplyError
+
+    a = _hh(page, title)
+    a.open("https://hh.kz/vacancy/1")
+    with __import__("pytest").raises(ApplyError) as e:
+        a.submit()
+    assert not a.clicked and not any("submit-popup" in str(x) for x in page.actions)    # nothing went out
+    return str(e.value)
+
+
+def test_hh_the_resume_closest_to_the_job_is_chosen_from_the_dropdown():
+    """2026-12-13: seven resumes behind a dropdown card, the preselected one a data analyst's, the job a Java backend
+    one. The code looked for radios named resumeId, found none and reported «every resume is hidden» on every hh
+    response since 12-05 (eight on 12-13). The resume that matches the job is chosen, whatever hh preselects."""
+    page = HHPopup(["Data Analyst", "Backend Developer", "C++ Software Engineer"], hidden=set())
+    a = _hh(page, "Java Backend Developer (Middle+ / Senior)")
+    a.open("https://hh.kz/vacancy/1")
+    assert a.submit() is True
+    assert [x[1] for x in page.actions if x[0] == "resume"] == ["Backend Developer"] and a.resume == "Backend Developer"
+
+
+def test_hh_a_form_without_a_resume_card_is_not_reported_as_every_resume_hidden():
+    said = _hh_submit_error(HHPopup(["Backend Developer"], hidden=set(), card=False))
+    assert "no resume to choose" in said and "hidden" not in said
+
+
+def test_hh_a_pick_that_did_not_take_sends_nothing():
+    said = _hh_submit_error(HHPopup(["Data Analyst", "Backend Developer"], hidden=set(), shows="Data Analyst"))
+    assert "could not choose the resume «Backend Developer»" in said and "shows «Data Analyst»" in said
+
+
+def test_hh_one_resume_without_a_list_is_used_unless_it_is_hidden():
+    one = HHPopup(["Backend Developer"], hidden=set(), listed=False)
+    a = _hh(one, "Backend Developer")
+    a.open("https://hh.kz/vacancy/1")
+    assert a.submit() is True and not [x for x in one.actions if x[0] == "resume"]      # nothing to pick
+    assert "only resume is hidden" in _hh_submit_error(HHPopup(["Backend Developer"], hidden={0}, listed=False))
 
 
 def test_hh_popup_still_open_is_not_a_confirmation():
