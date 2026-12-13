@@ -49,6 +49,36 @@ def idle_seconds() -> float:
     return (ctypes.windll.kernel32.GetTickCount() - info.dwTime) / 1000.0
 
 
+_ES_CONTINUOUS, _ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+
+
+def _set_execution_state(flags: int) -> int:
+    """Windows' SetThreadExecutionState (per calling thread); 0 where it does not exist or failed."""
+    if sys.platform != "win32":
+        return 0
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.SetThreadExecutionState.argtypes = [ctypes.c_uint32]
+    kernel32.SetThreadExecutionState.restype = ctypes.c_uint32
+    return int(kernel32.SetThreadExecutionState(flags))
+
+
+@contextlib.contextmanager
+def keep_awake():
+    """The laptop does not go to sleep on its idle timer while a task runs (Windows; nothing elsewhere). The owner's
+    laptop is in connected standby most of the time: each entry cut Edge's debugging socket and the link to the VM under
+    a running task (2026-12-13, 03:13 to 03:46 UTC: 16 browser and connection errors in 30 minutes, every one at a
+    standby entry or exit). The request is the task's own: it ends with it, the lid and the power button still sleep
+    the machine, and the display may still turn off."""
+    held = _set_execution_state(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED) != 0
+    try:
+        yield
+    finally:
+        if held:
+            _set_execution_state(_ES_CONTINUOUS)
+
+
 # --- the worker's Edge windows ------------------------------------------------------------------------------------
 # A background process may not take the foreground on Windows. When Edge asks for it anyway (a new tab, a tab
 # brought to the front for the owner) the window is not raised: its taskbar button turns orange and stays so until

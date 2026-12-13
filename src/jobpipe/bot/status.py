@@ -13,7 +13,7 @@ from ..clock import Clock, iso, parse_iso
 from ..domain import states
 from ..services import control, mute
 from ..services.llm_router import provider_status
-from ..services.queue import Queue
+from ..services.queue import SUPERSEDED, Queue
 
 
 @dataclass
@@ -49,10 +49,11 @@ def needs_human_counts(conn: sqlite3.Connection) -> dict[str, int]:
         n = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {clause}{extra}", tagged).fetchone()[0]
         if n:
             out[entity] = n
-    for entity, table, col in (("task", "tasks", "status"), ("side_effect", "side_effects", "status")):
+    for entity, table, col, extra in (("task", "tasks", "status", " AND COALESCE(last_error, '') NOT LIKE ?"),
+                                      ("side_effect", "side_effects", "status", "")):
         tagged = sorted(states.states_tagged(entity, states.Attention.NEEDS_HUMAN))
-        n = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {col} IN ({', '.join('?' for _ in tagged)})",
-                         tagged).fetchone()[0]
+        n = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {col} IN ({', '.join('?' for _ in tagged)}){extra}",
+                         [*tagged, *([SUPERSEDED] if extra else [])]).fetchone()[0]
         if n:
             out[entity] = n
     return out

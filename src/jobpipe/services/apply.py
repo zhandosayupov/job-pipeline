@@ -765,6 +765,10 @@ def worker_broken(conn, clock, notifier, app_id: str, error: str, expected: str)
     last = control.get_flag(conn, "worker.broken_noted") or ""
     if notifier is not None and (not last or last < iso(clock.now() - timedelta(hours=INFRA_NOTE_H))):
         control.set_flag(conn, clock, "worker.broken_noted", iso(clock.now()), actor="apply")
+        if "closed during the task" in error:        # worker/errors.py BROWSER_LOST: not a broken install
+            _send(notifier, "🛠 Браузер воркера закрылся посреди задачи (ноутбук уходил в сон или закрыли окно): "
+                  f"заявки подождут {INFRA_RETRY_MIN} минут и повторятся сами.")
+            return
         _send(notifier, "🛠 Воркер на ноутбуке не может работать, заявки ждут и будут повторены сами.\n"
               f"{error[:300]}\nОбычно лечится: uv sync --group worker --group userbot")
 

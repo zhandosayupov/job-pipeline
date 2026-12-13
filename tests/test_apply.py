@@ -2266,3 +2266,50 @@ def test_every_company_has_the_default_cap(app_cfg):
     app_cfg.policy.company_caps = {"openai": {"max": 5, "days": 180}, "default": {"max": 5, "days": 180}}
     assert ap.company_cap(app_cfg, "Supabase") == {"max": 5, "days": 180}
     assert ap.company_cap(app_cfg, "") is None
+
+
+def _lost_browser():
+    """What Playwright raises when Edge goes away under a task (laptop standby, a closed window)."""
+    return type("TargetClosedError", (Exception,), {})(
+        'Page.goto: Target page, context or browser has been closed\nCall log:\n  - navigating to "https://x"')
+
+
+class BrowserGone(FakePage):
+    def goto(self, url):
+        raise _lost_browser()
+
+    def screenshot(self, path):
+        raise _lost_browser()
+
+
+def test_a_browser_lost_during_the_fill_is_put_back_not_counted_as_a_failure(env, app_cfg, clock):
+    """2026-12-13: the laptop went in and out of standby; every fill that was running ended as a failed
+    application, and its Playwright trace was sent to the owner (16 browser and connection errors in 30 minutes)."""
+    conn, q, _api, notifier, _ = env
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+    run_next(env, BrowserGone(FORM))
+    assert state(conn) == "ready" and data(conn)["deferred_until"]          # for a later try, no failed application
+    told = [m for m in notifier.messages if "закрылся посреди задачи" in m]
+    assert len(told) == 1 and "Call log" not in told[0] and "Traceback" not in told[0]
+
+
+def test_a_browser_lost_before_the_click_sends_nothing_and_is_tried_again(env, app_cfg, clock):
+    conn, _q, _api, notifier, _ = env
+    _queued_submit(env, app_cfg, clock)
+    run_next(env, BrowserGone(FORM))                                        # the queued submit finds no browser
+    assert state(conn) == "ready"
+    assert not any("Отправлено" in m or "Нажал" in m for m in notifier.messages)
+
+
+def test_a_timeout_reaches_the_owner_in_one_line(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    ap.schedule(conn, clock, app_cfg, q, notifier)
+
+    class Slow(FakePage):
+        def goto(self, url):
+            raise _playwright_timeout('Page.goto: Timeout 30000ms exceeded.\nCall log:\n  - navigating to "https://x"')
+
+    run_next(env, Slow(FORM))
+    assert state(conn) == "apply_failed"
+    failed = next(m for m in notifier.messages if "Не удалось заполнить форму" in m)
+    assert "Timeout 30000ms exceeded." in failed and "Call log" not in failed and "navigating" not in failed

@@ -36,3 +36,17 @@ saw, the wait ran out) and its taskbar button turned orange and stayed so for ho
 window by hand (`SetWindowPos` top-most, no activation, so no keystroke lands in it), and `hide()` puts it back; a
 hidden window's flash is cleared every 2 s by the browser host (`worker/system.py`). The owner's own Edge
 windows are never touched: windows are picked by their corner (the shown position) or by sitting off the screen.
+
+## Update (2026-12-13, later): a task keeps the laptop awake, and a lost browser is not a failed application
+* The owner's laptop idles in connected standby. Each entry and exit cut Edge's debugging socket and the tunnel to the
+  VM under a running task: 16 browser and connection errors between 03:13 and 03:46 UTC, every one at a standby event
+  in the Windows System log. A task now holds `SetThreadExecutionState(ES_SYSTEM_REQUIRED)` from lease to result
+  (`system.keep_awake`, per worker thread). The display may still turn off, the lid and the power button still sleep
+  the machine, and nothing is held while the worker waits for work.
+* A browser lost under a task (`TargetClosedError`, a closed socket) is reported with `infra`, like one that did not
+  start: the VM puts the application back for 30 minutes without counting a failed try, and the owner hears once in
+  six hours. After the click it stays an unknown outcome, as before. Errors reach the owner as one line, without
+  Playwright's «Call log» (`worker/errors.py`).
+* Recruitee's checkbox is an `<input>` one pixel wide under a `<label for=…>` that covers it. `check()` is refused,
+  and the fallback waited 30 s for a label around the input (5 failed fills on 2026-12-13). The label is clicked at its
+  edge and the state is read back; nothing waits for an element that is not there.
