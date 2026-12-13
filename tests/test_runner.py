@@ -121,5 +121,22 @@ def test_interrupted_side_effect_becomes_unknown_and_is_reported(app_cfg, clock)
     assert "/pending" in notifier.messages[0] and "1" in notifier.messages[0]   # submits: the /pending queue
 
 
+def test_a_failed_hh_resume_look_is_not_a_message_but_other_unknowns_still_are(app_cfg, clock):
+    """The resume raise looks every half hour (ADR 0039): a browser that was away would make 48 messages a day about
+    an action that costs nothing to repeat. Every other interrupted action is still told."""
+    runner, conn, notifier = make_runner(app_cfg, clock)
+    se = control.SideEffects(conn, clock)
+    assert se.plan("hh.raise:2026-12-13T12:30", "hh_raise")
+    se.mark("hh.raise:2026-12-13T12:30", "unknown")
+    summary = runner.run(max_seconds=5)
+    assert summary.unknown_side_effects == [] and not notifier.messages
+    assert se.status("hh.raise:2026-12-13T12:30") == "unknown"            # still recorded, just not announced
+    dead_run = control.start_run(conn, clock, "run queue", pid=999999)
+    control.finish_run(conn, clock, dead_run, "killed")
+    control.SideEffects(conn, clock, run_id=dead_run).plan("apply:imc:123", "submit")
+    summary = runner.run(max_seconds=5)
+    assert summary.unknown_side_effects == ["apply:imc:123"] and len(notifier.messages) == 1
+
+
 def test_paused_exception_type_is_domain_error():
     assert issubclass(Paused, Exception)

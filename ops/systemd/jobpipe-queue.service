@@ -10,6 +10,10 @@ Environment=JOBPIPE_HOME=/var/lib/jobpipe
 Environment=JOBPIPE_SECRETS=/etc/jobpipe/secrets.env
 Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/opt/jobpipe
+# Start the runner only when it has work (ADR 0040). The check needs the standard library only (~0.04 s of CPU); the
+# runner imports the whole project (~1.8 s) and found nothing to do in 1433 of 1436 starts a day. Exit code 3 of
+# the check = nothing to do = skip the unit (not a failure); any other code, a crash or a missing file = run it.
+ExecCondition=/bin/sh -c '/opt/jobpipe/.venv/bin/python -I -S /opt/jobpipe/ops/queue_due.py; test $$? -ne 3'
 ExecStart=/opt/jobpipe/.venv/bin/jobpipe run queue --max-seconds 240
 TimeoutStartSec=300
 MemoryMax=300M

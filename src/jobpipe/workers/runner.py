@@ -119,7 +119,10 @@ class Runner:
     def _notify_unknown(self, side_effects: control.SideEffects) -> list[str]:
         """Tell the owner about interrupted actions. Marked notified only once delivered, so a
         Telegram outage means the next run tries again; /status always lists them too."""
-        keys = side_effects.unknown(only_unnotified=True)
+        # Not an hh resume raise whose outcome is unknown: it costs nothing to repeat and the look comes again in
+        # half an hour, so a browser that was away would be a message every 30 minutes (ADR 0040; the self-check
+        # skips it too).
+        keys = side_effects.unknown(only_unnotified=True, exclude_kinds=("hh_raise",))
         if not keys:
             return keys
         # Application submits wait in /pending with «Ушла / Не ушла» buttons: one short line for all of

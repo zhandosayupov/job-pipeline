@@ -282,8 +282,8 @@ See [ADR 0004](adr/0004-llm-router.md).
 
 | command | timer | where |
 |---|---|---|
-| `run queue` | every minute | VM |
-| `run collect` | every 2 h, around the clock (owner, 2026-12-05) | VM |
+| `run queue` | every minute, started only when it has work or five minutes have passed (ADR 0040) | VM |
+| `run collect` | every 2 h, around the clock (owner, 2026-12-05); heavy: takes the lock below | VM |
 | `run label` | every 10 min, around the clock, `Nice=19` (stops at the LLM quota) | VM |
 | `run digest` | 09:00 | VM |
 | `run tailor` | every 5 min, around the clock, `Nice=19`; `settings.tailor.per_run` drafts, `tailor.llm_plan` | VM |
@@ -295,6 +295,11 @@ See [ADR 0004](adr/0004-llm-router.md).
 
 Timers use `OnCalendar=` with `Asia/Almaty` (label, tailor and the minutely queue need no zone);
 the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
+
+The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup` and `retention` share one `flock`
+(`/var/lib/jobpipe/heavy.lock`); the frequent ones skip a busy tick, the daily ones wait. The queue unit's
+`ExecCondition` (`ops/queue_due.py`) skips a start that would find nothing. See
+[ADR 0040](adr/0040-vm-starts-only-its-work.md).
 
 ## 11. Safety rules in code
 
@@ -366,3 +371,4 @@ the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
 | [0037](adr/0037-mute-mode.md) | `/mute`: messages held and sent as one digest, the worker's windows stay away |
 | [0038](adr/0038-failures-in-the-digest.md) | failed applications are a block in the morning digest; only a captcha, sign-in or refusal is told at once, once per site a day |
 | [0039](adr/0039-hh-raise-on-hh-clock.md) | the hh resume raise is looked for every half hour, on hh's own 4-hour clock, not once per UTC window |
+| [0040](adr/0040-vm-starts-only-its-work.md) | the VM starts the queue only when it has work, runs one heavy job at a time (a lock), and the bot has room (400M) |
