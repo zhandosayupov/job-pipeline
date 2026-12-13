@@ -161,6 +161,13 @@ def _run(cfg: AppConfig, conn, args) -> int:
         back = apply.requeue_failed(conn, SystemClock(), cfg)
         if back:
             print(f"daily requeue: {back} failed application(s) back to the worker")
+        try:
+            from .services.collect import queue_raise
+
+            if queue_raise(conn, SystemClock(), cfg):
+                print("hh: resume raise queued for the worker")
+        except Exception as e:  # the raise must never stop applications
+            log.warning("hh resume raise not queued: %s", e)
         ids = apply.schedule(conn, SystemClock(), cfg, q, _notifier(cfg), limit=args.limit or 20)
         print(f"scheduled {len(ids)} application(s) for the worker" + (": " + ", ".join(ids) if ids else ""))
         return 0

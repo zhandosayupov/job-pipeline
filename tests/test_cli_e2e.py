@@ -40,3 +40,21 @@ def test_cli_digest_dry_run_and_jobs(tmp_path, monkeypatch, capsys):
     assert "Новых вакансий нет" in capsys.readouterr().out
     assert main(["--home", home, "jobs", "list"]) == 0
     assert main(["--home", home, "jobs", "dropped"]) == 0
+
+
+def test_cli_run_apply_queues_the_hh_raise_once_per_half_hour(tmp_path, monkeypatch, capsys):
+    """`run apply` ticks every 15 minutes and asks for the resume raise (ADR 0039); the apply step swallows errors
+    of its helpers, so only an end-to-end run shows that the call is really made."""
+    monkeypatch.setenv("JOBPIPE_SECRETS", str(tmp_path / "none.env"))
+    home = str(tmp_path / "home")
+    main(["--home", home, "init"])
+    sources = tmp_path / "home" / "config" / "sources.yaml"
+    text = sources.read_text(encoding="utf-8")
+    assert "  hh:\n    enabled: false" in text
+    sources.write_text(text.replace("  hh:\n    enabled: false", "  hh:\n    enabled: true"), encoding="utf-8")
+    assert main(["--home", home, "run", "apply"]) == 0
+    assert "hh: resume raise queued for the worker" in capsys.readouterr().out
+    assert main(["--home", home, "run", "apply"]) == 0                       # the next tick, seconds later: not again
+    assert "resume raise queued" not in capsys.readouterr().out
+    assert main(["--home", home, "task", "list"]) == 0
+    assert capsys.readouterr().out.count("hh.raise") == 1

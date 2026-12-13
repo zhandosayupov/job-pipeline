@@ -31,9 +31,10 @@ log = logging.getLogger(__name__)
 LIVE_STATES = ("prefiltered", "labeled", "shortlisted")
 DESCRIPTION_CHARS = 8000
 WEB_SCAN = "scan.web"                      # leased by the laptop worker only (no VM handler)
-HH_RAISE = "hh.raise"                      # «Поднять в поиске» on the owner's hh resumes (every 4 h at most)
+HH_RAISE = "hh.raise"                      # «Поднять в поиске» on the owner's hh resumes (each once in 4 h, hh's rule)
 HH_CHATS = "hh.chats"                      # read new employer messages in the owner's hh chats (ADR 0034)
-RAISE_EVERY_H = 4
+RAISE_GAP_MIN = 25                         # at least this long between two raise attempts (ADR 0039): with the
+#                                            15-minute apply tick, every other tick, about 30 minutes
 WEB_SCAN_URLS = {"hh": hh_search_urls}
 WEB_SCAN_PARSERS = {"hh": parse_hh_search}
 
@@ -162,8 +163,6 @@ class Collector:
                 "UPDATE tasks SET status = 'dead', last_error = 'superseded by a newer scan', updated_at = ? "
                 "WHERE type = ? AND status = 'pending' AND json_extract(payload_json, '$.source') = ?",
                 (iso(self.clock.now()), WEB_SCAN, name))
-            if name == "hh" and params.get("raise_resumes", True):
-                self._queue_raise()
             if name == "hh" and params.get("read_chats", True):
                 hour = self.clock.now().strftime("%Y-%m-%dT%H")
                 Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
@@ -174,20 +173,6 @@ class Collector:
                 idempotency_key=f"{WEB_SCAN}:{name}:{hour}", max_attempts=1)
         self._record_run(res, started)
         return res
-
-    def _queue_raise(self) -> None:
-        """hh lets a resume be raised in search once every 4 hours: one task per 4-hour window, its key
-        reserved in side_effects first (an external action, at most once)."""
-        from . import control
-        from .queue import Queue
-
-        now = self.clock.now()
-        window = f"{now:%Y-%m-%d}T{now.hour // RAISE_EVERY_H * RAISE_EVERY_H:02d}"
-        key = f"hh.raise:{window}"
-        if not control.SideEffects(self.conn, self.clock).plan(key, "hh_raise", {"window": window}):
-            return
-        Queue(self.conn, self.clock, self.cfg.settings.queue).enqueue(
-            HH_RAISE, {"platform": "hh", "key": key}, idempotency_key=key, max_attempts=1)
 
     def ingest_web_scan(self, source: str, pages: list[dict]) -> SourceResult:
         """Search pages the worker read: parse each, then the usual prefilter and dedupe."""
@@ -446,3 +431,31 @@ class Collector:
             self.notifier.send(f"Источник {source}: {n} запуска подряд со статусом {rows[0]['status']}.\n{err[:500]}")
         elif len(bad) == n + 1 and not bad[0] and all(bad[1:]):
             self.notifier.send(f"Источник {source} снова работает.", silent=True)
+
+
+def queue_raise(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> bool:
+    """«Поднять в поиске» on the owner's hh resumes, on hh's own clock (ADR 0039). hh counts four hours per resume from
+    that resume's last raise, and the resumes were raised at different times, so the worker looks about every half
+    hour: a page load when nothing is free, a click on each resume that is. It used to be one attempt per 4-hour UTC
+    window, queued whenever `collect` reached hh: an attempt a few minutes before hh allowed it raised nothing and used
+    the window up (2026-12-12: 0 raised at 04:21 and 12:31, 8 h 12 min between two real raises). One attempt waits for
+    the worker at a time, so a laptop that sleeps does not collect a queue of them. Called by `run apply`, every
+    15 minutes; True when an attempt was queued."""
+    from .queue import Queue
+
+    scfg = cfg.sources.sources.get("hh")
+    if scfg is None or not scfg.enabled or not scfg.params.get("raise_resumes", True) or control.is_paused(conn):
+        return False
+    if conn.execute("SELECT 1 FROM tasks WHERE type = ? AND status IN ('pending', 'running') LIMIT 1",
+                    (HH_RAISE,)).fetchone():
+        return False
+    now = clock.now()
+    last = conn.execute("SELECT MAX(created_at) FROM tasks WHERE type = ?", (HH_RAISE,)).fetchone()[0] or ""
+    if last > iso(now - timedelta(minutes=RAISE_GAP_MIN)):
+        return False
+    key = f"hh.raise:{now:%Y-%m-%dT%H:%M}"             # an external action: its key is reserved before the task exists
+    if not control.SideEffects(conn, clock).plan(key, "hh_raise", {"at": key}):
+        return False
+    Queue(conn, clock, cfg.settings.queue).enqueue(
+        HH_RAISE, {"platform": "hh", "key": key}, idempotency_key=key, max_attempts=1)
+    return True
