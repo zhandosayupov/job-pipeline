@@ -94,7 +94,7 @@ def test_full_http_round(app_cfg, clock, tmp_path):
             return hb, task, res, art_body, out, empty
 
     hb, task, res, art_body, out, empty = run(go())
-    assert hb == {"paused": False, "view": False}
+    assert hb == {"paused": False, "view": False, "mute": False}
     assert task["type"] == "apply.fill" and task["platform"] == "greenhouse"
     assert {a["key"]: a["value"] for a in res["answers"]}["#e"] == "alex@example.com"
     assert art_body == "TEX"

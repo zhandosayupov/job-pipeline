@@ -254,6 +254,9 @@ started while paused exits at once. External side effects first write a `side_ef
 alerts the owner until the alert is delivered, and never retries it. The owner settles it with
 `jobpipe effects resolve KEY done|failed|reset`. See [ADR 0014](adr/0014-kill-switch.md).
 
+`/mute` is the gentler switch: the work goes on, but the owner is not disturbed. Messages are held and come as one
+digest when the quiet ends, and the worker shows no window. See [ADR 0037](adr/0037-mute-mode.md).
+
 ## 9. LLM router
 
 `services.llm_router.Router.complete(task, variables, schema=..., personal=...)`:
@@ -356,3 +359,4 @@ the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
 | [0028](adr/0028-quiet-bot-one-decision.md) | a quiet bot: one summary, `/todo` queue, pinned dashboard |
 | [0029](adr/0029-generic-applier.md) | every site is applied to through the browser (generic applier) |
 | [0030](adr/0030-form-questions-asked-once.md) | form questions the KB cannot answer are asked once; «🤖 LLM» answers from the KB |
+| [0037](adr/0037-mute-mode.md) | `/mute`: messages held and sent as one digest, the worker's windows stay away |

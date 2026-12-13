@@ -11,7 +11,7 @@ from .. import __version__
 from ..adapters.storage.db import current_version
 from ..clock import Clock, iso, parse_iso
 from ..domain import states
-from ..services import control
+from ..services import control, mute
 from ..services.llm_router import provider_status
 from ..services.queue import Queue
 
@@ -36,6 +36,7 @@ class StatusSnapshot:
     sources: dict[str, str] = field(default_factory=dict)  # latest status per source
     workers: list[tuple[str, bool, str]] = field(default_factory=list)  # (id, online, last_seen)
     notes: list[str] = field(default_factory=list)
+    quiet: str | None = None             # mute mode: «Тишина до HH:MM…», or None
 
 
 def needs_human_counts(conn: sqlite3.Connection) -> dict[str, int]:
@@ -106,6 +107,7 @@ def gather(conn: sqlite3.Connection, clock: Clock, queue: Queue, tz: str, db_pat
         needs_human=needs_human_counts(conn),
         sources=latest_source_status(conn),
         workers=_workers(conn, clock),
+        quiet=mute.status_line(conn, clock, tz),
     )
 
 
@@ -122,6 +124,7 @@ def render(s: StatusSnapshot) -> str:
     lines = [
         f"jobpipe {s.version} · {now_local} ({s.tz})",
         "Пауза: ВКЛЮЧЕНА — внешние действия остановлены" if s.paused else "Пауза: нет",
+        s.quiet or "Тишина: нет",
         "",
         "Очередь: "
         + (", ".join(f"{k} {v}" for k, v in sorted(s.tasks.items())) if s.tasks else "пусто")
@@ -130,7 +133,7 @@ def render(s: StatusSnapshot) -> str:
     if s.needs_human:
         names = {"job": "вакансии", "application": "заявки", "conversation": "переписки",
                  "task": "dead-задачи", "side_effect": "неизвестный исход"}
-        lines.insert(2, "Ждёт тебя: " + ", ".join(f"{names.get(k, k)} {v}" for k, v in s.needs_human.items()))
+        lines.insert(3, "Ждёт тебя: " + ", ".join(f"{names.get(k, k)} {v}" for k, v in s.needs_human.items()))
     if s.unknown_effects:
         lines.append("Исход неизвестен (реши: jobpipe effects resolve KEY done|failed|reset):")
         lines += [f"  {k}" for k in s.unknown_effects[:10]]
