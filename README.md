@@ -27,6 +27,7 @@ and submits forms in an off-screen Edge window and reads job-board search pages 
 * Everything carries an attention tag (`ok` / `needs_human` / `not_ok`), so you see what needs you.
 * Old detail is deleted or compacted to a resolution every night: the VM has 1 GB RAM.
 * `/pause` stops everything within 10 seconds. `DRY_RUN` is on per platform until you turn it off.
+* `/mute 2h` is quiet without stopping: messages are held and come as one list, the worker shows no window.
 * A visible captcha is first tried by a free local solver (checkbox click, then an open-source
   vision agent — nothing is bought or outsourced); if it cannot clear it, the browser window comes
   to you. 2FA and other security checks stay yours. No solving services, proxies or fingerprint tricks.

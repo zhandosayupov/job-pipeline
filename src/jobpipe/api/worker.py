@@ -3,7 +3,7 @@
 All routes need `Authorization: Bearer <WORKER_TOKEN>` (secrets.env). Reach it over Tailscale only:
 set settings.yaml `http.host` to the VM's Tailscale address (never open the port publicly).
 
-  POST /worker/heartbeat           {"worker": id, "info": {...}} -> {"paused": bool, "view": bool}
+  POST /worker/heartbeat           {"worker": id, "info": {...}} -> {"paused": bool, "view": bool, "mute": bool}
   GET  /worker/lease?worker=&wait= long-poll up to `wait` s (<= 25) -> {"task": {...}} or {"task": null}
   POST /worker/resolve             {"app_id", "fields": [FormField]} -> {"answers": [...], "unanswered": [...]}
   GET  /worker/artifact/{app}/{name}  CV (pdf|tex) or letter file of an application
@@ -33,7 +33,7 @@ from ..clock import Clock, SystemClock, iso
 from ..config.settings import AppConfig
 from ..domain.errors import StaleState
 from ..services import apply as ap
-from ..services import control
+from ..services import control, mute
 from ..services.app_data import ApplicationData
 from ..services.collect import HH_CHATS, HH_RAISE, WEB_SCAN
 from ..services.forms import FormField
@@ -131,7 +131,9 @@ class WorkerAPI:
             conn.execute("INSERT INTO workers(id, last_seen, info_json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE "
                          "SET last_seen = excluded.last_seen, info_json = excluded.info_json",
                          (worker[:64], iso(self.clock.now()), json.dumps(info, ensure_ascii=False)[:4000]))
-            return {"paused": control.is_paused(conn), "view": control.get_flag(conn, VIEW_FLAG) == "1"}
+            # mute: the owner asked for quiet (ADR 0037): no window comes on the screen, no captcha waits for him
+            return {"paused": control.is_paused(conn), "view": control.get_flag(conn, VIEW_FLAG) == "1",
+                    "mute": mute.is_muted(conn, self.clock)}
 
     def _new_code_prompt(self, url: str, clicked: str) -> None:
         """A new submit click waits for a code: the flags of the last prompt (the code offered then, the

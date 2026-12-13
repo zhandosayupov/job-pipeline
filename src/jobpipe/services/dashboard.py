@@ -13,7 +13,7 @@ import sqlite3
 from ..clock import Clock, iso
 from ..config.settings import AppConfig
 from ..ports.notifier import Buttons
-from . import control
+from . import control, mute
 
 KEY_ID, KEY_HASH = "dashboard.message_id", "dashboard.hash"
 PLATFORMS = ("greenhouse", "lever", "ashby", "hh")
@@ -45,6 +45,8 @@ def build(conn: sqlite3.Connection, cfg: AppConfig, clock: Clock) -> tuple[str, 
     lines = [f"📌 jobpipe · {now}"]
     if control.is_paused(conn):
         lines.append("⏸ ПАУЗА: внешние действия остановлены (/resume)")
+    if quiet := mute.status_line(conn, clock, cfg.settings.timezone):
+        lines.append(quiet)
     lines += [
         "",
         f"🗂 Вакансии ждут решения: {todo}" + (f" · 🛡 protected: {todo_prot} ← /protected" if todo_prot else ""),

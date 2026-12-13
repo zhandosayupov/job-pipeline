@@ -12,6 +12,7 @@ import re
 from collections.abc import Awaitable, Callable
 from contextlib import closing
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
 from aiogram.filters import Command, CommandObject
@@ -65,6 +66,8 @@ COMMANDS = [
     BotCommand(command="wa", description="Сообщение из WhatsApp: /wa номер, дальше текст"),
     BotCommand(command="view", description="Показать окна браузера воркера на ноуте"),
     BotCommand(command="hide", description="Спрятать окна браузера воркера"),
+    BotCommand(command="mute", description="Тишина: не отвлекать (/mute 2h)"),
+    BotCommand(command="unmute", description="Снять тишину"),
     BotCommand(command="pause", description="Стоп всех внешних действий"),
     BotCommand(command="resume", description="Снять паузу"),
     BotCommand(command="help", description="Список команд"),
@@ -88,6 +91,9 @@ HELP = (
     "/dryrun <платформа> on|off — DRY_RUN для подачи\n"
     "/reload — перечитать конфиг\n"
     "/view, /hide — показать или спрятать окна браузера воркера на ноуте\n"
+    "/mute [срок] — тишина: сообщения придерживаю (придут одним списком), окна воркера не показываю; "
+    "/mute 30m · 2h · до 18:00, без срока 2 ч, не больше суток\n"
+    "/unmute — снять тишину, придержанное придёт сразу\n"
     "/pause — остановить все внешние действия и текущие задачи (≤10 с)\n"
     "/resume — снять паузу\n"
 )
@@ -158,6 +164,61 @@ class BotService:
             was = control.is_paused(conn)
             control.set_flag(conn, self.clock, control.PAUSED, "0", actor="owner")
         return "Пауза снята." if was else "Паузы и не было."
+
+    def mute(self, arg: str) -> str:
+        """Quiet on (ADR 0037): messages are held and come as one digest, the worker shows no window."""
+        from ..services import mute as mute_mod
+
+        now = self.clock.now()
+        try:
+            end = mute_mod.parse(arg, now, self.cfg.settings.timezone)
+        except ValueError:
+            return ("Не понял срок. Примеры: /mute · /mute 30m · /mute 2h · /mute 1.5ч · /mute до 18:00 "
+                    "(без срока — 2 часа, не больше суток).")
+        with self._conn() as conn:
+            mute_mod.start(conn, self.clock, end)
+        self.refresh_dashboard_soon()
+        local = end.astimezone(ZoneInfo(self.cfg.settings.timezone)).strftime("%H:%M")
+        return (f"🔕 Тишина до {local} ({mute_mod.span(end - now)}). Сообщения придержу и пришлю одним списком, "
+                "окна браузера воркера не покажу: если сайт потребует капчу, заявка не отправится и вернётся "
+                "в очередь позже. Ответы на твои команды идут как обычно. /unmute — вернуть сразу.")
+
+    def unmute(self) -> str:
+        from ..services import mute as mute_mod
+
+        with self._conn() as conn:
+            was = mute_mod.until(conn, self.clock) is not None
+            held = mute_mod.held_count(conn)
+            mute_mod.stop(conn, self.clock)
+        self.release_held()
+        self.refresh_dashboard_soon()                 # the pin drops its «тишина» line even when nothing was held
+        if not was:
+            return "Тишины и не было." + (" Придержанное отправлено." if held else "")
+        return "🔔 Тишина снята." + (f" Придержано сообщений: {held}, список пришёл отдельным сообщением."
+                                     if held else "")
+
+    def release_held(self) -> None:
+        """The quiet may have ended by itself: what was held goes out as one digest and the pinned dashboard drops
+        its «тишина» line. The bot calls this every minute, and /unmute at once."""
+        from ..adapters.notifier.telegram import TelegramNotifier
+        from ..services import mute as mute_mod
+
+        token = self.cfg.secrets.get(self.cfg.settings.telegram.token_env)
+        owner = self.cfg.settings.telegram.owner_id
+        if not token or not owner:
+            return
+        try:
+            with self._conn() as conn:
+                if mute_mod.is_muted(conn, self.clock):
+                    return
+                over = bool(control.get_flag(conn, mute_mod.MUTE_UNTIL, ""))
+                sent = mute_mod.release(conn, self.clock, TelegramNotifier(token, owner), self.cfg.settings.timezone)
+                if over:
+                    mute_mod.stop(conn, self.clock)       # ran out by itself: the flag is cleared, the pin updates
+            if over or sent:
+                self.refresh_dashboard()
+        except Exception:
+            log.exception("held messages could not be released")
 
     # --- S2: protected pool, shortlist, funnel, cards ----------------------------------
 
@@ -580,6 +641,14 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
     async def _hide(message: Message) -> None:
         await message.answer(await _ui(service.view, False))
 
+    @dp.message(Command("mute"))
+    async def _mute(message: Message, command: CommandObject) -> None:
+        await message.answer(await _ui(service.mute, command.args or ""))
+
+    @dp.message(Command("unmute"))
+    async def _unmute(message: Message) -> None:
+        await message.answer(await _ui(service.unmute))
+
     @dp.message(Command("pause"))
     async def _pause(message: Message) -> None:
         await message.answer(await _ui(service.pause))
@@ -849,8 +918,11 @@ async def run_bot(cfg: AppConfig) -> None:
 
     from ..adapters.notifier.telegram import TelegramNotifier
     from ..api.worker import WorkerAPI
+    from ..services.mute import QuietNotifier
 
-    worker_api = WorkerAPI(cfg, notifier=TelegramNotifier(token, owner_id), kb_loader=_kb_loader(cfg))
+    # The worker's alerts and results go through the quiet filter (mute mode, ADR 0037); the dashboard does not.
+    quiet = QuietNotifier(TelegramNotifier(token, owner_id), cfg.paths.db_path, service.clock, cfg.settings.timezone)
+    worker_api = WorkerAPI(cfg, notifier=quiet, kb_loader=_kb_loader(cfg))
     runner = web.AppRunner(build_web_app(service, worker_api))
     await runner.setup()
     site = web.TCPSite(runner, cfg.settings.http.host, cfg.settings.http.port)
@@ -862,8 +934,18 @@ async def run_bot(cfg: AppConfig) -> None:
         await _ui(service.refresh_dashboard)     # no "started" message: the pin shows it
     except Exception:
         log.exception("startup message failed")
+    async def release_when_quiet_ends() -> None:
+        while True:                                   # a quiet that ends by itself sends its digest within a minute
+            await asyncio.sleep(60)
+            try:
+                await _ui(service.release_held)
+            except Exception:
+                log.exception("release of held messages failed")
+
+    releaser = asyncio.create_task(release_when_quiet_ends())
     try:
         await dp.start_polling(bot, handle_signals=True)
     finally:
+        releaser.cancel()
         await runner.cleanup()
         await bot.session.close()

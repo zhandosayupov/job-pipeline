@@ -19,6 +19,7 @@ from .ports.notifier import Notifier
 from .services import control
 from .services.inbox import mailbox_factory as _mailbox_factory
 from .services.llm_router import router_factory as _router_factory
+from .services.mute import QuietNotifier
 from .services.queue import Queue
 
 log = logging.getLogger("jobpipe")
@@ -28,7 +29,8 @@ def _notifier(cfg: AppConfig) -> Notifier:
     token = cfg.secrets.get(cfg.settings.telegram.token_env)
     owner = cfg.settings.telegram.owner_id
     if token and owner:
-        return TelegramNotifier(token, owner)
+        # mute mode (ADR 0037): while the owner asked for quiet, messages are held and come as one digest later
+        return QuietNotifier(TelegramNotifier(token, owner), cfg.paths.db_path, SystemClock(), cfg.settings.timezone)
     return LogNotifier()
 
 
@@ -215,11 +217,15 @@ def _run(cfg: AppConfig, conn, args) -> int:
               + (", daily budget reached" if res.budget_stop else ""))
         return 0 if not res.failed_batches or res.labeled else 1
     if args.what == "digest":
-        from .services import digest
+        from .services import digest, mute
 
         if args.dry_run:
             d = digest.build(conn, SystemClock(), cfg.settings.timezone, cfg.sources.digest_max_items)
             print("\n\n---\n\n".join(d.messages))
+            return 0
+        if mute.is_muted(conn, SystemClock()):
+            # a held digest would be marked as sent and then shown as one line: the jobs wait for the next digest
+            print("muted (/unmute): the digest waits, the jobs stay pending for the next digest")
             return 0
         sent = digest.send(conn, SystemClock(), _notifier(cfg), cfg.settings.timezone, cfg.sources.digest_max_items)
         if sent is None:

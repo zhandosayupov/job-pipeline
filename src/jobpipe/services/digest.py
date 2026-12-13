@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from ..adapters.storage.db import tx
 from ..clock import Clock, iso
 from ..ports.notifier import Notifier
-from . import control
+from . import control, mute
 from . import text as T
 
 LIVE_STATES = ("prefiltered", "labeled", "shortlisted")
@@ -161,7 +161,10 @@ def build(conn: sqlite3.Connection, clock: Clock, tz: str, max_items: int) -> Di
 
 
 def send(conn: sqlite3.Connection, clock: Clock, notifier: Notifier, tz: str, max_items: int) -> Digest | None:
-    """Build, send, and mark as digested only if every message was delivered."""
+    """Build, send, and mark as digested only if every message was delivered. Not while the owner asked for quiet
+    (ADR 0037): a held digest would count as delivered and reach him as one line, so the jobs wait for the next one."""
+    if mute.is_muted(conn, clock):
+        return None
     d = build(conn, clock, tz, max_items)
     for i, m in enumerate(d.messages):
         if not notifier.send(m, silent=i > 0):

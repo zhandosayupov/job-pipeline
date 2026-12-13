@@ -141,6 +141,7 @@ class Worker:
         self.rng = rng or random.Random()
         self.solver_factory = solver_factory
         self.on_view = on_view          # /view, /hide in Telegram: the browser windows on or off the screen
+        self.muted = False              # /mute (ADR 0037): no window for a captcha, no waiting for the owner
         self.beat = time.monotonic()    # last sign of life of this loop (the process watchdog reads it)
         self._began = time.monotonic()  # when the task in hand started (the lease runs from then)
 
@@ -435,8 +436,10 @@ class Worker:
             # Nobody at the laptop (at night): waiting for the owner only holds the tab. The application
             # fails now and goes back to the queue at 06:00 (requeue_failed); the tab takes the next one.
             return False
-        self.core.heartbeat({"captcha": task["url"], "captcha_kind": applier.captcha_kind,
-                             "state": "waiting for the owner to solve a captcha"})
+        hb = self.core.heartbeat({"captcha": task["url"], "captcha_kind": applier.captcha_kind,
+                                  "state": "waiting for the owner to solve a captcha"})
+        if self._owner_muted(hb):
+            return False                # he asked for quiet (/mute): no window, no wait, like an owner who is away
         show, hide = getattr(applier.page, "show", None), getattr(applier.page, "hide", None)
         if show:
             show()                      # the off-screen window comes onto the screen for the owner
@@ -458,8 +461,10 @@ class Worker:
             return False
         kind = applier.captcha_kind or "unknown"
         log.info("captcha %s after the click on %s: waiting up to %.0f s for the owner", kind, task["url"], budget)
-        self.core.heartbeat({"captcha": task["url"], "captcha_kind": kind,
-                             "state": f"waiting for the owner to solve a captcha ({kind}, after the click)"})
+        hb = self.core.heartbeat({"captcha": task["url"], "captcha_kind": kind,
+                                  "state": f"waiting for the owner to solve a captcha ({kind}, after the click)"})
+        if self._owner_muted(hb):
+            return False                # /mute: the window stays away, the page is closed with nothing sent
         show, hide = getattr(applier.page, "show", None), getattr(applier.page, "hide", None)
         if show:
             show()                      # the off-screen window comes onto the screen for the owner
@@ -481,6 +486,19 @@ class Worker:
         finally:
             if hide:
                 hide()
+
+    def apply_heartbeat(self, hb: dict) -> None:
+        """What the VM said back: /mute is remembered, and /view shows the windows unless the quiet is on."""
+        self._owner_muted(hb)
+        if self.on_view is not None and "view" in hb:
+            self.on_view(bool(hb["view"]) and not self.muted)
+
+    def _owner_muted(self, hb: object) -> bool:
+        """Mute mode (ADR 0037): the heartbeat answer says whether the owner asked for quiet. Kept between heartbeats,
+        so a captcha met mid-task asks the VM first (the heartbeat that announces it carries the answer)."""
+        if isinstance(hb, dict) and "mute" in hb:
+            self.muted = bool(hb["mute"])
+        return self.muted
 
     def _solver(self, page: Page) -> object | None:
         """The port's solver, or None (--solver none / a fake page). Injectable for tests."""
@@ -518,8 +536,7 @@ class Worker:
             try:
                 ok, why = self.ready_to_work()
                 hb = self.core.heartbeat({"ready": ok, "why": why})
-                if self.on_view is not None and "view" in hb:
-                    self.on_view(bool(hb["view"]))
+                self.apply_heartbeat(hb)
                 if hb.get("paused") or not ok:
                     self.sleep(60)
                     continue
