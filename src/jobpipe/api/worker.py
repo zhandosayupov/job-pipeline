@@ -35,7 +35,7 @@ from ..domain.errors import StaleState
 from ..services import apply as ap
 from ..services import control, mute
 from ..services.app_data import ApplicationData
-from ..services.collect import HH_CHATS, HH_RAISE, WEB_SCAN
+from ..services.collect import HH_CHATS, HH_RAISE, WEB_SCAN, end_raise_episode, hold_raise
 from ..services.forms import FormField
 from ..services.queue import Queue
 
@@ -340,6 +340,10 @@ class WorkerAPI:
                 if r.get("raised") or r.get("error"):       # a look that found nothing free is no news (ADR 0039)
                     record_event(conn, self.clock, entity="hh", entity_id="resumes", kind="raised", actor="worker",
                                  data={"raised": r.get("raised"), "error": (r.get("error") or "")[:200]})
+                if r.get("captcha"):                        # hh wants a captcha: stop, tell the owner once (ADR 0041)
+                    hold_raise(conn, self.clock, self.notifier, r.get("raised"))
+                elif r.get("raised"):
+                    end_raise_episode(conn, self.clock)
                 q.complete(task_id)
                 return {"outcome": "ok"}
             if kind == "tg_draft":

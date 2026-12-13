@@ -33,6 +33,9 @@ DESCRIPTION_CHARS = 8000
 WEB_SCAN = "scan.web"                      # leased by the laptop worker only (no VM handler)
 HH_RAISE = "hh.raise"                      # «Поднять в поиске» on the owner's hh resumes (each once in 4 h, hh's rule)
 HH_CHATS = "hh.chats"                      # read new employer messages in the owner's hh chats (ADR 0034)
+RAISE_HOLD = "hh.raise.hold_until"         # control flag: no raise look before this time (ISO, UTC), ADR 0041
+RAISE_NOTED = "hh.raise.check_noted"       # control flag "1": the owner heard about this captcha episode
+RAISE_HOLD_H = 4                          # hours raising waits after hh asked for a captcha
 RAISE_GAP_MIN = 25                         # at least this long between two raise attempts (ADR 0039): with the
 #                                            15-minute apply tick, every other tick, about 30 minutes
 WEB_SCAN_URLS = {"hh": hh_search_urls}
@@ -446,10 +449,12 @@ def queue_raise(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> bool:
     scfg = cfg.sources.sources.get("hh")
     if scfg is None or not scfg.enabled or not scfg.params.get("raise_resumes", True) or control.is_paused(conn):
         return False
+    now = clock.now()
+    if (control.get_flag(conn, RAISE_HOLD, "") or "") > iso(now):    # hh asked for a captcha: raising waits (ADR 0041)
+        return False
     if conn.execute("SELECT 1 FROM tasks WHERE type = ? AND status IN ('pending', 'running') LIMIT 1",
                     (HH_RAISE,)).fetchone():
         return False
-    now = clock.now()
     last = conn.execute("SELECT MAX(created_at) FROM tasks WHERE type = ?", (HH_RAISE,)).fetchone()[0] or ""
     if last > iso(now - timedelta(minutes=RAISE_GAP_MIN)):
         return False
@@ -459,3 +464,26 @@ def queue_raise(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> bool:
     Queue(conn, clock, cfg.settings.queue).enqueue(
         HH_RAISE, {"platform": "hh", "key": key}, idempotency_key=key, max_attempts=1)
     return True
+
+
+def hold_raise(conn: sqlite3.Connection, clock: Clock, notifier: Notifier | None, raised: int | None) -> None:
+    """hh moved the worker's tab to «Подтвердите, что вы не робот» after a raise click (seen 2026-12-13 at 12:40, 13:00
+    and 13:31; the old loop took it for the end of the list and counted each click as a raise). CLAUDE.md: a captcha
+    stops the platform and the owner is told, nothing is bypassed. Raising waits RAISE_HOLD_H hours (ADR 0041). The
+    owner hears once per episode, not at every look; the first look that raises something again ends the episode."""
+    control.set_flag(conn, clock, RAISE_HOLD, iso(clock.now() + timedelta(hours=RAISE_HOLD_H)), actor="worker")
+    if control.get_flag(conn, RAISE_NOTED, "") == "1":
+        return
+    control.set_flag(conn, clock, RAISE_NOTED, "1", actor="worker")
+    if notifier is not None:
+        done = f" До проверки поднято: {raised}." if raised else ""
+        notifier.send("🧩 hh просит подтвердить, что ты не робот, когда воркер жмёт «Поднять в поиске»." + done
+                      + f" Ничего не обхожу: подъём на паузе на {RAISE_HOLD_H} ч. Резюме можно поднять руками "
+                      "(hh.kz → «Мои резюме»); hh там же предлагает своего бота-подъёмщика: кнопка «Пусть поднимает "
+                      "бот» после ручного подъёма.")
+
+
+def end_raise_episode(conn: sqlite3.Connection, clock: Clock) -> None:
+    """A look raised something: hh lets the worker through again, the next captcha is news again."""
+    if control.get_flag(conn, RAISE_NOTED, "") == "1":
+        control.set_flag(conn, clock, RAISE_NOTED, "", actor="worker")

@@ -33,6 +33,12 @@ _STATE = re.compile(r'<template[^>]*id="HH-Lux-InitialState"[^>]*>.*?</template>
 _CAPTCHA = re.compile(r"captcha|Подтвердите, что вы не робот|не робот", re.I)
 
 
+RAISE_BUTTON = "[data-qa=resume-update-button]"   # hh «Поднять в поиске» on a resume
+RAISE_MAX = 10                                     # clicks in one look
+RAISE_REACT_S = 10                                 # how long a click gets to show its effect
+RAISE_CHECK = "hh asks to confirm you are not a robot (its captcha page): stopped, nothing bypassed"
+RAISE_CHALLENGE_FRAME = "iframe[src*=captcha i], iframe[title*=captcha i], iframe[src*=challenge i]"
+
 OWNER_AWAY_S = 300            # no keyboard or mouse this long: nobody can solve a captcha now
 TASK_BUDGET_S = 540           # the VM takes a task back 600 s after leasing it: never wait for the owner past that
 
@@ -216,27 +222,66 @@ class Worker:
         return self.core.result({**task, "app_id": "hh:chats"}, "chats",
                                 {"chats": chats, "messages": messages, "error": err}, None)
 
+    def _raise_outcome(self, page: Page, before: int) -> str:
+        """What hh did with a raise click: "raised" (the resume's button turned into «Поднять в HH:MM»: one button
+        fewer), "login" or "check" (the tab was moved off the resume pages), "nothing" (the page stayed as it was).
+        The «check» is hh's «Подтвердите, что вы не робот»: on 2026-12-13 the clicks at 12:40, 13:00 and 13:31 ended
+        there. The old loop found no buttons on that page, took it for the end of the list and counted each click as a
+        raise: the owner saw «raised 3, 1, 1» and two resumes raised out of seven."""
+        for _ in range(RAISE_REACT_S):
+            url = page.url()
+            if "/applicant/" not in url:
+                return "login" if "/account/login" in url else "check"
+            try:
+                if page.count(RAISE_BUTTON) < before:
+                    return "raised"
+            except Exception:                  # the tab is being navigated away: the next look sees where it went
+                log.debug("raise: count during a navigation", exc_info=True)
+            page.wait(1)
+        url = page.url()
+        if "/applicant/" not in url:
+            return "login" if "/account/login" in url else "check"
+        # A challenge drawn over the same page is an embedded frame. Not a search of the page's source for "captcha":
+        # hh's ordinary resume list carries that word in its scripts (the real-Edge run found it).
+        return "check" if page.exists(RAISE_CHALLENGE_FRAME) else "nothing"
+
     def raise_resumes(self, task: dict) -> dict:
         """hh «Поднять в поиске» on every resume where hh offers it now (once in 4 hours per resume).
-        A sign-in page or a check stops it; nothing else on the account is touched."""
-        raised, err, page = None, "", None
+        A sign-in page or hh's captcha stops it at once: nothing is bypassed and nothing is clicked again (CLAUDE.md,
+        ADR 0041); the VM tells the owner and holds raising for a while. Only a click that took effect is counted; a
+        click that did nothing is reported, not repeated. Nothing else on the account is touched."""
+        raised, err, check, page = None, "", False, None
         try:
             page = self.page_factory("hh")
             page.goto("https://hh.kz/applicant/resumes")
             page.wait(2)
             if page.exists("[data-qa=mainmenu_loginButton]") or "/account/login" in page.url():
                 err = "sign in to hh needed"
+            elif "/applicant/" not in page.url():       # hh answered the page itself with its check
+                raised, check, err = 0, True, RAISE_CHECK
             else:
                 # Seen live (2026-12-05): a raised resume's button is replaced by «Поднять в HH:MM», so
                 # the first button left is always the next one to raise.
                 raised = 0
-                for _ in range(10):
-                    if not page.exists("[data-qa=resume-update-button]"):
+                for _ in range(RAISE_MAX):
+                    before = page.count(RAISE_BUTTON)
+                    if before == 0:
                         break
-                    page.click("[data-qa=resume-update-button]")
+                    page.click(RAISE_BUTTON)
+                    outcome = self._raise_outcome(page, before)
+                    if outcome == "check":
+                        check, err = True, RAISE_CHECK
+                        log.warning("hh raise: the check page came after click %d (%s)", raised + 1,
+                                    page.url().split("?")[0][:80])
+                        break
+                    if outcome == "login":
+                        err = "sign in to hh needed (hh asked after a click)"
+                        break
+                    if outcome == "nothing":
+                        err = f"hh did not react to a raise click within {RAISE_REACT_S} s: stopped, not repeated"
+                        break
                     raised += 1
                     self.sleep(human_pause(self.rng, 2, 5))
-                    page.wait(1)
         except Exception as e:  # report, never retry an external action blindly
             log.exception("hh raise failed")
             err = f"{type(e).__name__}: {str(e)[:200]}"
@@ -244,7 +289,7 @@ class Worker:
             if page is not None:
                 page.close()
         return self.core.result({**task, "app_id": "hh:resumes"}, "raise",
-                                {"key": task.get("key"), "raised": raised, "error": err}, None)
+                                {"key": task.get("key"), "raised": raised, "error": err, "captcha": check}, None)
 
     def handle(self, task: dict) -> dict:
         if task["type"] == "scan.web":
