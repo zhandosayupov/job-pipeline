@@ -205,12 +205,15 @@ def cap_allows(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, app_id: s
         return True
     if left <= 0:
         return False
-    best = [r[0] for r in conn.execute(
-        "SELECT a.id FROM applications a JOIN jobs j ON j.id = a.job_id WHERE lower(trim(j.company)) = ? "
-        "AND a.state IN ('draft', 'tailoring', 'ready', 'filling', 'awaiting_approval') "
-        "ORDER BY COALESCE(json_extract(j.data_json, '$.score'), 0) DESC, a.created_at LIMIT ?",
-        ((job["company"] or "").strip().lower(), left)).fetchall()]
-    return app_id in best
+    # The name is compared in Python: SQLite's lower() leaves Cyrillic alone, so every company with a Russian
+    # name had its drafts withdrawn as «company application limit» (16 of 23 approved, 2026-12-14).
+    name = (job["company"] or "").strip().lower()
+    waiting = [app for app, company in conn.execute(
+        "SELECT a.id, j.company FROM applications a JOIN jobs j ON j.id = a.job_id "
+        "WHERE a.state IN ('draft', 'tailoring', 'ready', 'filling', 'awaiting_approval') "
+        "ORDER BY CAST(COALESCE(json_extract(j.data_json, '$.label.score'), 0) AS INTEGER) DESC, a.created_at")
+        if (company or "").strip().lower() == name]
+    return app_id in waiting[:left]
 
 
 def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queue, notifier: Notifier,

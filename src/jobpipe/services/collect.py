@@ -21,7 +21,7 @@ from ..config.settings import AppConfig
 from ..domain import states
 from ..domain.job import KIND_RANK, Posting
 from ..ports.notifier import Notifier
-from . import control
+from . import control, deeplink
 from . import text as T
 from .events import create_entity, transition
 from .prefilter import decide
@@ -72,6 +72,7 @@ class Collector:
         self.notifier = notifier
         self.registry = registry or SOURCES
         self.pool = ProtectedPool(cfg.protected)
+        self._boards: dict = {}             # job boards asked for deep links in this run (ADR 0042)
 
     def run(self, only: list[str] | None = None) -> list[SourceResult]:
         if control.is_paused(self.conn):
@@ -257,6 +258,9 @@ class Collector:
         if self._dedupe(p, fp):
             res.dropped += 1
             return
+        if self._deep_link(p):
+            res.dropped += 1
+            return
         res.kept += 1
         entry = self.pool.match(p.company, p.url, p.source, p.source_job_id)
         if entry:
@@ -267,6 +271,25 @@ class Collector:
                 f"🛡 Protected: {p.company} — {p.title}\n{p.location or ''}\n{p.url}\n"
                 f"Причина: {entry.reason}. Автоматически не подаём: разметка и карточка придут отдельно."
             )
+
+    def _deep_link(self, p: Posting) -> bool:
+        """An aggregator the worker cannot apply through (himalayas, jobicy): the job's page on the employer's
+        own board, when one is there. True when that page is a job already collected: this one is dropped."""
+        scfg = self.cfg.sources.sources.get(p.source)
+        if p.source not in deeplink.SOURCES or (scfg is not None and not scfg.params.get("deep_link", True)):
+            return False
+        url = deeplink.find(self.http, p.company, p.title, p.description, p.url, self._boards)
+        if url is None:
+            return False
+        other = self.conn.execute("SELECT id FROM jobs WHERE url = ? AND id != ?", (url, p.id)).fetchone()
+        if other is not None:
+            self._drop(p.id, "prefiltered", "duplicate", None, duplicate_of=other["id"])
+            return True
+        with tx(self.conn):
+            self.conn.execute("UPDATE jobs SET url = ?, data_json = json_set(data_json, '$.listing_url', ?) "
+                              "WHERE id = ?", (url, p.url, p.id))
+        p.url = url
+        return False
 
     def sweep_discovered(self) -> int:
         """A crash between creating a job and prefiltering it leaves it in `discovered`, and the next

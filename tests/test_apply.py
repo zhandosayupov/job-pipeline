@@ -707,7 +707,8 @@ def test_generic_applier_follows_the_apply_link_to_the_employer_form():
     assert apply_link("<a href='/x'>About</a>", "https://a.com", r"apply") is None
     assert apply_link("<a href='mailto:hr@acme.example'>Apply</a>", "https://a.com", r"apply") is None
 
-    form = '<form><label for="name">Full name</label><input id="name" name="name"></form>'
+    form = ('<form><label for="name">Full name</label><input id="name" name="name">'
+            '<label for="cv">Resume</label><input id="cv" type="file" name="resume"></form>')
 
     class Hops(FakePage):
         def __init__(self):
@@ -723,6 +724,34 @@ def test_generic_applier_follows_the_apply_link_to_the_employer_form():
     Applier(appliers["generic"], page).open("https://weworkremotely.com/remote-jobs/acme")
     assert page.actions[-1] == ("goto", "https://jobs.lever.co/acme/123/apply")     # lever: form path added
     assert Applier(appliers["generic"], page).scan()[0].label == "Full name"
+
+
+def test_generic_applier_opens_a_form_hidden_behind_its_apply_button():
+    # Recruitee (gravity9, 2026-12-13): the form is in the page, shown only after «Apply»; every field was skipped
+    # as hidden and the fill failed with «required fields still empty».
+    from jobpipe.worker.appliers import Applier
+
+    form = ('<label for="n">Full name</label><input id="n" type="text">'
+            '<label for="c">CV or resume</label><input id="c" type="file">')
+
+    class Tabbed(FakePage):
+        shown = False
+
+        def visible(self, selector):
+            return True if selector.startswith("button") else self.shown
+
+        def click(self, selector):
+            super().click(selector)
+            self.shown = True
+
+    appliers = load_appliers(REPO / "config.example" / "appliers.yaml").platforms
+    page = Tabbed(form)
+    Applier(appliers["generic"], page).open("https://gravity9.recruitee.com/o/test-engineer")
+    assert page.shown and page.actions[-1][0] == "click"
+    page = Tabbed(form)
+    page.shown = True
+    Applier(appliers["generic"], page).open("https://gravity9.recruitee.com/o/test-engineer")
+    assert [a[0] for a in page.actions] == ["goto"]                       # a shown form: nothing is clicked
 
 
 def test_captcha_markers_only_match_challenges_a_person_must_solve():
@@ -1032,8 +1061,13 @@ def test_generic_applier_skips_a_newsletter_box_and_follows_apply():
              '<a href="https://jobs.lever.co/acme/9">Apply for this position</a>')
     assert not looks_like_application(scan_form(board))
     form = ('<form><label for="n">Full name</label><input id="n" name="name">'
-            '<label for="e">Email</label><input id="e" type="email" name="email"></form>')
+            '<label for="e">Email</label><input id="e" type="email" name="email">'
+            '<label for="p">Phone</label><input id="p" type="tel" name="phone"></form>')
     assert looks_like_application(scan_form(form))
+    newsletter = ('<label for="e">Email Address</label><input id="e" type="email">'
+                  '<label for="f">First Name</label><input id="f"><label for="l">Last Name</label><input id="l">'
+                  '<label for="c">Do you agree for Acme to contact you?</label><input id="c" type="checkbox">')
+    assert not looks_like_application(scan_form(newsletter))     # G-Research's footer box, 2026-12-13
 
     class Hops(FakePage):
         def __init__(self):
@@ -2088,6 +2122,63 @@ def test_first_and_last_name_is_the_full_name_and_pronouns_text_declines():
     assert derive("Pronouns", "text", [], KB, PolicyCfg()) == "Prefer not to say"
 
 
+def test_german_name_and_phone_labels_come_from_the_profile():
+    # 2026-12-14 (ANGEHEUERT): «Vor- und Nachname» and «Telefonnummer» went to the owner as questions.
+    fields = [FormField(key=f"#{n}", label=label, kind="text", required=True) for n, label in
+              enumerate(["Vor- und Nachname", "Telefonnummer", "Vorname", "Nachname"])]
+    got = [a.value for a in resolve(fields, KB, PolicyCfg(), job_country="DE").answers]
+    first, _, last = KB.profile.name.partition(" ")
+    assert got == [KB.profile.name, KB.profile.phone, first, last]
+
+
+def test_years_of_something_in_particular_are_not_the_total():
+    # Keyrock was told 3 years of Rust, Tokio, AWS and HFT, the owner's years of work (2026-12-05).
+    def got(label, options=()):
+        kind = "radio" if options else "text"
+        res = resolve([FormField(key="#y", label=label, kind=kind, required=True, options=list(options))], KB,
+                      PolicyCfg(), job_country="US")
+        return [a.value for a in res.answers]
+
+    total = got("How many years of experience do you have?")
+    assert total and got("Total years of professional software engineering experience") == total
+    assert got("Сколько лет опыта работы у вас?") == total
+    for label in ("How many years with AWS do you have?", "How many years of Java experience do you have?",
+                  "How many years with Rust do you have (production level)?",
+                  "Years of experience in backend development"):
+        assert got(label) == [], label
+
+    yn = ("Yes", "No")
+    assert got("Do you have experience with C++?", yn) == ["Yes"]
+    assert got("Do you have experience with C++ or Python?", yn) == ["Yes"]
+    for label in ("Do you have experience with Python and Rust?", "Do you have experience with C++ and Tokio?",
+                  "Do you have 5+ years of experience with Python?"):
+        assert got(label, yn) == [], label
+
+
+def test_number_fields_take_digits_and_only_in_the_answers_own_currency():
+    from jobpipe.worker.scan import scan_form
+
+    # 13 applications failed on 2026-12-13: «200,000 USD per year» typed into <input type=number> left it empty.
+    policy = PolicyCfg(sensitive_answers={"compensation": "salary_rule"}, salary_floor_usd_year=200000,
+                       salary_market_countries=[])
+
+    def got(label, country):
+        res = resolve([FormField(key="#s", label=label, kind="number", required=True)], KB, policy, job_country=country)
+        return [a.value for a in res.answers]
+
+    assert got("What are your salary expectations?", "US") == ["200000"]
+    assert got("Desired annual salary (USD)", "DE") == ["200000"]
+    assert got("Expected monthly salary, USD", "DE") == ["16667"]
+    for label, country in (("What are your salary expectations?", "DE"), ("Salary expectations (EUR)", "US"),
+                           ("Annual salary in the local currency", "US"), ("Hourly rate expectation", "US")):
+        assert got(label, country) == [], label
+    years = resolve([FormField(key="#y", label="Years of experience", kind="number", required=True)], KB, PolicyCfg(),
+                    job_country="DE")
+    assert years.answers and years.answers[0].value.isdigit()
+    fields = scan_form('<label for="s">Salary expectation</label><input id="s" type="number" required>')
+    assert [f.kind for f in fields] == ["number"]
+
+
 def test_notice_period_in_months_is_a_number():
     kb2 = KB.model_copy(update={"answers": [kbmod.Answer(topic="notice_period", question_patterns=["notice period"],
                                                          answer="Immediately. I have no notice period.")]})
@@ -2502,6 +2593,21 @@ def test_company_cap_stops_applications_once_the_slots_are_used(env, app_cfg, cl
     create_entity(conn, clock, "application", "app:gh:acme:2", columns={"job_id": "gh:acme:2",
                                                                         "idempotency_key": "k2"})
     assert not ap.cap_allows(conn, clock, app_cfg, "app:gh:acme:2")
+
+
+def test_company_cap_counts_a_cyrillic_name_and_gives_the_slot_to_the_better_score(env, app_cfg, clock):
+    # 2026-12-14: SQLite lower() keeps Cyrillic, so «Яндекс» never matched «яндекс»: every such draft was
+    # withdrawn. And the best score goes first, not the oldest.
+    conn, _q, _api, _notifier, _ = env
+    app_cfg.policy.company_caps = {"default": {"max": 1, "days": 180}}
+    for n, score in ((1, 61), (2, 90)):
+        create_entity(conn, clock, "job", f"hh:{n}", columns={
+            "source": "hh", "kind": "aggregator", "company": "Яндекс", "title": "C++ Engineer",
+            "url": f"https://hh.kz/vacancy/{n}"}, data={"label": {"score": score}})
+        create_entity(conn, clock, "application", f"app:hh:{n}",
+                      columns={"job_id": f"hh:{n}", "idempotency_key": f"ya{n}"})
+    assert ap.cap_allows(conn, clock, app_cfg, "app:hh:2")
+    assert not ap.cap_allows(conn, clock, app_cfg, "app:hh:1")
 
 
 def test_skipped_ready_applications_do_not_block_the_rest(env, app_cfg, clock):

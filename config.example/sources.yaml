@@ -27,6 +27,7 @@ sources:
 
   himalayas:
     enabled: true
+    # new jobs open on the employer's public job board when the same job is there (ADR 0042; deep_link: false = off)
     params: {queries: ["c++", "backend"], limit: 50}
 
   jobicy:

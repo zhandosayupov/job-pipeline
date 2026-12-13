@@ -63,6 +63,7 @@ class ApplierCfg(BaseModel):
     apply_link_text: str = r"\b(apply|apply now|apply for this (job|position|role)|submit application)\b|" \
                            r"откликнуться|подать заявку|отклик"
     host_suffixes: dict[str, str] = Field(default_factory=dict)  # "jobs.lever.co": "/apply"
+    reveal_hidden_form: str = ""        # the button that shows a form kept hidden behind it (Recruitee)
     # hh: «Откликнуться» often sends the response at once, so the reveal clicks happen only when
     # submitting (never during a fill), and a page with no form fields is fine.
     click_on_submit: bool = False
@@ -135,15 +136,24 @@ class _Links(HTMLParser):
             self._href = None
 
 
+# Fields a newsletter box does not ask: with a name and an e-mail, one of these makes it an application.
+_APPLICATION_FIELD = re.compile(r"phone|mobile|telefon|телефон|linkedin|github|portfolio|website|resume|résumé|\bcv\b|"
+                                r"curriculum|lebenslauf|резюме|cover letter|anschreiben|salary|gehalt|experience|"
+                                r"erfahrung|notice period|start date|visa|authori[sz]|\bwhy\b", re.I)
+
+
 def looks_like_application(fields: list[FormField]) -> bool:
-    """An application form, not a board's newsletter box or a comment field: a file input for the CV,
-    or both a name and an e-mail field."""
+    """An application form, not a board's newsletter box or a comment field: a file input for the CV, or a
+    name and an e-mail field with something only an application asks. Name, e-mail and «may we contact you»
+    is a newsletter: G-Research's footer box was filled instead of the Workday application (2026-12-13)."""
     if any(f.kind == "file" for f in fields):
         return True
     labels = [f.label.lower() for f in fields]
     has_email = any(f.kind == "email" or "mail" in lbl for f, lbl in zip(fields, labels, strict=True))
-    has_name = any("name" in lbl for lbl in labels)
-    return has_email and has_name
+    has_name = any(re.search(r"name|naam|имя|фамили", lbl) for lbl in labels)
+    return has_email and has_name and any(
+        f.kind in ("textarea", "tel", "url") or _APPLICATION_FIELD.search(lbl)
+        for f, lbl in zip(fields, labels, strict=True))
 
 
 # Pages that ask for money (a board selling «Pro» access to apply): never followed, never filled.
@@ -252,7 +262,22 @@ class Applier:
             self.page.wait(self.cfg.settle_s)
         if self.cfg.follow_apply_links:
             self._follow_to_form()
+            self._reveal_hidden_form()
             self.check_page()
+
+    def _reveal_hidden_form(self) -> None:
+        """A form already in the page but shown only after its «Apply» button (Recruitee): filled as it was,
+        every field was skipped as hidden and reported empty (gravity9 and others, 2026-12-13)."""
+        visible = getattr(self.page, "visible", None)
+        if visible is None or not self.cfg.reveal_hidden_form:
+            return
+        fields = scan_form(self.page.html())
+        if (not looks_like_application(fields)                    # a file input is often hidden in a shown form
+                or any(visible(f.key) for f in fields if f.kind != "file")):
+            return
+        if visible(self.cfg.reveal_hidden_form):
+            self.page.click(self.cfg.reveal_hidden_form)
+            self.page.wait(self.cfg.settle_s)
 
     def _follow_to_form(self) -> None:
         """Board or careers page -> the employer's application form, through its "Apply" link."""
@@ -323,6 +348,8 @@ class Applier:
             return []                                # hh: a response needs no form
         if not fields:
             raise ApplyError("no form fields found on the page")
+        if self.cfg.follow_apply_links and not looks_like_application(fields):
+            raise ApplyError("no form fields found on the page (only a sign-up or newsletter box)")
         read = getattr(self.page, "combobox_options", None)
         if read is not None:                     # options of list questions live only in the browser
             for f in fields:

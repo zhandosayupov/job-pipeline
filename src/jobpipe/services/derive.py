@@ -139,7 +139,10 @@ def derive(label: str, kind: str, options: list[str], kb, policy, company: str =
             "us", "usa", "united states", "united states of america"):
         return "Not applicable: I am not located in the US"
     if _YEARS.search(text) and options:
-        from .forms import _years
+        from .forms import _years, general_experience
+        if not general_experience(text):
+            return None
+
         y = _years(kb)
         return _bucket(options, int(y)) if y else None
     if _HEARD.search(text) and options:

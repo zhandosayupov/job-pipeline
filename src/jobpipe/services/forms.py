@@ -24,7 +24,7 @@ class FormField(BaseModel):
     key: str                                   # selector or name the worker can fill again
     label: str
     kind: Literal["text", "textarea", "email", "tel", "url", "select", "radio", "checkbox", "checkboxes", "file",
-                  "combobox", "buttons", "date"] = "text"
+                  "combobox", "buttons", "date", "number"] = "text"
     required: bool = False
     options: list[str] = Field(default_factory=list)
 
@@ -81,8 +81,8 @@ TOPICS: list[tuple[str, re.Pattern]] = [
 _PROFILE: list[tuple[str, re.Pattern]] = [
     ("languages", re.compile(r"language skill|languages? (?:do )?you speak|spoken languages|languages? spoken|"
                              r"which languages|языки", re.I)),
-    ("years_experience", re.compile(r"years of (?:industry |professional |relevant |work |commercial )?experience|"
-                                    r"how many years|опыт\w* работы.*лет|сколько лет", re.I)),
+    ("years_experience", re.compile(r"years of (?:[\w-]+ ){0,4}experience|how many years|опыт\w* работы.*лет|"
+                                    r"сколько лет", re.I)),
     ("work_location", re.compile(r"address from which you plan|where do you plan (?:on|to) work|"
                                  r"plan(?:ning)? to work from|"
                                  r"where (?:are|will) you (?:be )?(?:based|located|working from)|payroll", re.I)),
@@ -90,13 +90,13 @@ _PROFILE: list[tuple[str, re.Pattern]] = [
                                  r"(?:projects|work|code)", re.I)),
     # before first/last: "First and Last Name" is the full name, not the surname (Sentry, seen 2026-12-05)
     ("full_name", re.compile(r"first (?:and|&) last name|first name (?:and|&) (?:last name|surname)|"
-                             r"имя и фамилия", re.I)),
-    ("first_name", re.compile(r"first name|given name|^name \(first\)|^имя$", re.I)),
-    ("last_name", re.compile(r"last name|surname|family name|^фамилия", re.I)),
+                             r"имя и фамилия|vor-? und (?:nach|zu)name|vollständiger name", re.I)),
+    ("first_name", re.compile(r"first name|given name|^name \(first\)|^имя$|^vorname", re.I)),
+    ("last_name", re.compile(r"last name|surname|family name|^фамилия|^(?:nach|familien)name", re.I)),
     ("full_name", re.compile(r"^(?:full |legal |preferred (?:full )?)?name\b|^фио|^имя и фамилия", re.I)),
     ("country", re.compile(r"^country(?: of residence)?$|^country you (?:live|reside) in|^страна", re.I)),
     ("email", re.compile(r"e-?mail|почта", re.I)),
-    ("phone", re.compile(r"phone|mobile|телефон", re.I)),
+    ("phone", re.compile(r"phone|mobile|телефон|telefon|handynummer", re.I)),
     ("linkedin", re.compile(r"linkedin", re.I)),
     ("github", re.compile(r"github", re.I)),
     ("website", re.compile(r"website|portfolio|personal (?:site|url)|сайт", re.I)),
@@ -138,6 +138,23 @@ def _years(kb: KnowledgeBase) -> str | None:
 
     years = _experience_years(kb)
     return str(int(years)) if years >= 1 else None
+
+
+# Words a question about all the owner's years may use. Any other word names a technology or a field ("with AWS",
+# "Java experience"), and the total is no answer to it: Keyrock was told 3 years of Rust, Tokio, AWS and HFT
+# (2026-12-05).
+_GENERAL_EXPERIENCE_WORDS = frozenset(
+    "how many years year yrs of experience do you have had got possess bring total overall professional relevant "  # noqa: SIM905
+    "work working commercial industry full time paid software engineering development programming coding tech "
+    "technology it role position similar field engineer developer the a an as in within number please specify enter "
+    "state indicate what is your career required optional numeric answer "
+    "сколько лет опыт опыта опытом работы работали у вас вашего ваш общий всего коммерческий коммерческого "
+    "разработки разработке программирования профессиональный профессионального в ит".split())
+
+
+def general_experience(label: str) -> bool:
+    """«How many years of experience do you have?», not of something in particular."""
+    return all(w.isdigit() or w in _GENERAL_EXPERIENCE_WORDS for w in re.findall(r"[\w+#]+", label.lower()))
 
 
 def _projects_link(kb: KnowledgeBase) -> str | None:
@@ -190,6 +207,7 @@ _COUNTRIES = {
 _ONSITE = re.compile(r"on-?site|in[- ]person|in-office|in (?:the|our)(?: [\w.-]+){0,3} office|"
                      r"\boffice\b.{0,40}\b(?:days?|week)\b|\b(?:days?|week)\b.{0,40}\boffice\b", re.I)
 _YN_START = re.compile(r"^(?:are|do|did|have|will|would|is|can)\b", re.I)
+_YEARS_ASKED = re.compile(r"\d+\s*\+?\s*(?:years?|yrs?|лет|года?)\b", re.I)   # «5+ years of Python» is not a yes/no
 _US_PERSON = re.compile(r"\bU\.?S\.? (?:person|citizen|national)|green card|permanent resident", re.I)
 _BASED_IN = re.compile(r"(?:currently )?(?:based|located|living|residing|reside|live) in (?:the )?"
                        r"([A-Z][\w .,'-]{1,40}?)\s*\??$", re.I)
@@ -214,11 +232,15 @@ def _derived_yes(label: str, kb: KnowledgeBase, options: list[str]) -> str | Non
     if _ONSITE.search(label):
         a = kb.answer_for("remote work")
         return "Yes" if a and re.search(r"on-?site", a.answer, re.I) else None
-    if _EXPERIENCE_YN.search(label):
+    if _EXPERIENCE_YN.search(label) and not _YEARS_ASKED.search(label):
         tech = {t.lower() for f in kb.facts for t in f.tech} | {
             x.lower() for items in kb.profile.skills.values() for x in items}
-        words = [w.lower().rstrip(".,?") for w in re.findall(r"[A-Za-z][A-Za-z0-9+#./-]*", label)]
-        if any(len(w) > 1 and w in tech for w in words):
+        tokens = [w.rstrip(".,?-/") for w in re.findall(r"[A-Za-z][A-Za-z0-9+#./-]*", label)]
+        known = [w for w in tokens if len(w) > 1 and w.lower() in tech]
+        # A name the KB lacks next to one it has ("Python and AWS", "C++ and Tokio") would be claimed by «Yes».
+        foreign = [w for w in tokens[1:] if w.lower() not in tech and w not in ("I",)
+                   and (w[:1].isupper() or any(c in w for c in "+#"))]
+        if known and not foreign:
             return "Yes"
     return None
 
@@ -331,7 +353,8 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
             else:
                 for kind, rx in _PROFILE:
                     if rx.search(label):
-                        value, source = _profile_value(kind, kb), "profile"
+                        if kind != "years_experience" or general_experience(label):
+                            value, source = _profile_value(kind, kb), "profile"
                         break
                 from .derive import names_own_employer
 
@@ -350,10 +373,12 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                     if langs and any(o.lower() in ("c++", "python", "rust", "java", "go") for o in f.options):
                         value, source = "; ".join(langs), "profile"
 
-        if (value is not None and topic == "notice_period" and f.kind == "text"
+        if (value is not None and topic == "notice_period" and f.kind in ("text", "number")
                 and re.search(r"\b(?:months?|weeks?|days?)\b", label, re.I)
                 and re.search(r"immediately|no notice period|right away|asap", value, re.I)):
             value = "0"      # "Notice Period (months)" with "Immediately..." saved (Ashby, 7 failed 2026-12-05)
+        if value is not None and f.kind == "number":
+            value = _as_number(value, label, topic, job_country)
         if value is not None and f.kind == "date":
             value = start_date_from(value)          # "Two weeks after..." -> a date; else asked
         elif value is not None and f.kind == "checkboxes":
@@ -379,6 +404,35 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
             continue
         res.answers.append(FieldAnswer(key=f.key, value=value, source=source, topic=topic))
     return res
+
+
+_OTHER_CURRENCY = re.compile(r"\b(?:eur|euros?|gbp|chf|pln|sek|nok|dkk|czk|huf|ron|kzt|rub|inr|cad|aud|sgd|aed)\b|"
+                             r"[€£₸₽₹]|zł|local currency", re.I)
+_MONTHLY = re.compile(r"monthly|per month|a month|/\s*month|monatlich|monatsgehalt|mensuel|в месяц|месячн", re.I)
+_SHORT_PERIOD = re.compile(r"hourly|per hour|daily|day rate|weekly|per week|почасов", re.I)
+_AMOUNT = re.compile(r"\d+(?:[ ,]\d{3})*(?:\.\d+)?(?:\s*[kк](?![a-zа-я]))?", re.I)
+
+
+def _as_number(value: str, label: str, topic: str | None, job_country: str | None) -> str | None:
+    """A number field takes digits only: «200,000 USD per year» typed into one left it empty (13 applications,
+    2026-12-13). None when the bare number would not say the same as the answer: a range, another currency than
+    the answer's (or an unnamed one outside the US), an hourly or daily rate."""
+    found = _AMOUNT.findall(value)
+    if len(found) != 1:
+        return None
+    text = found[0].rstrip("kKкК ").replace(",", "").replace(" ", "")
+    number = float(text) * (1000 if found[0].rstrip()[-1] in "kKкК" else 1)
+    if topic == "compensation" and value.strip() != found[0].strip():       # a bare number is the owner's own
+        if _OTHER_CURRENCY.search(label) or _SHORT_PERIOD.search(label):
+            return None
+        if (re.search(r"usd|\$", value, re.I) and not re.search(r"usd|\$", label, re.I)
+                and (job_country or "").upper() != "US"):
+            return None
+        if _MONTHLY.search(label) and re.search(r"year|annual|annum|год", value, re.I):
+            number /= 12
+    if number.is_integer() or topic == "compensation":
+        return str(round(number))
+    return str(number)
 
 
 def _salary_top(posting_salary: str | None) -> int | None:
