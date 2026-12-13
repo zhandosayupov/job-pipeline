@@ -54,27 +54,92 @@ def _about_them(sent: str, start: int) -> bool:
     return not _FIRST_PERSON.search(sent) or bool(_THEIRS.search(sent[:start]))
 
 
+_TECH_NAMES = frozenset(canon(t) for t in TECH) | frozenset(ALIASES)
 _TECH_RX = [(t, re.compile(rf"(?<![\w+#.]){re.escape(t)}(?![\w+#])", re.I if len(t) > 2 else 0)) for t in TECH]
 # An honest gap is a negation OF USING the technology, right before it ("I have not used Rust",
 # "no production experience with Go"). A negation elsewhere in the sentence ("never doubted my Rust",
 # "in Rust, not Python") exempts nothing (S3 review).
 _GAP_PHRASE = (r"(?:(?:have|has|had|did)\s?n[o']t\s+(?:yet\s+)?(?:used|worked\s+(?:with|in)|written|shipped)|"
                r"not\s+(?:yet\s+)?(?:used|worked\s+(?:with|in))|never\s+(?:used|worked\s+(?:with|in)|written)|"
+               r"nor\s+have\s+I\s+(?:used|worked\s+(?:with|in))|"
                r"no\s+(?:production\s+|commercial\s+|hands-on\s+)?experience\s+(?:with|in)|yet\s+to\s+(?:use|learn)|"
-               r"(?:currently\s+)?learning|new\s+to|не\s+работал[аи]?\s+с|нет\s+(?:коммерческого\s+)?опыта"
-               r"(?:\s+работы)?\s+(?:с|в)|изучаю)")
+               r"(?:currently\s+)?learning|new\s+to|не\s+работал[аи]?\s+с|не\s+использовал[аи]?|"
+               r"(?:нет|не\s+имею|не\s+было)\s+(?:коммерческого\s+|продакшен\s+)?опыта(?:\s+работы)?\s+(?:с|в)|"
+               r"не\s+могу\s+(?:гарантировать|похвастаться)|изучаю)")
+# What a gap may list after its phrase: technologies and names of things, joined by commas and "or" ("I have not
+# used Kubernetes or major cloud providers like AWS, Azure, or GCP in production yet"). Any other lowercase word,
+# a verb above all ("..., working with GCP daily"), ends the list.
+_LIST_WORDS = frozenset(
+    "or and nor any the a other major similar such as like including e.g etc cloud providers provider platforms "  # noqa: SIM905 (a word list)
+    "platform message brokers broker frameworks framework libraries library tools tool databases database stack on "
+    "technologies technology services systems in with of for production yet professionally either neither "
+    "или и а также ни с со фреймворк фреймворками фреймворков баз базами данных технологиями технологии такими как "
+    "продакшене продакшн коммерческой разработке".split())
+# A word here ends a gap: a new clause, or the owner speaking again ("I have not used Java, but Rust is daily").
+_NOT_LISTED = frozenset(
+    "i i'm i've i'd my me mine we our us but however although though whereas while instead only except unlike rather "  # noqa: SIM905
+    "which where because since so я мой моя моё мои мне мы наш наша наши но однако хотя зато кроме только лишь где "
+    "который которые потому".split())
+_LIST_TOKEN = re.compile(r"\s*(?:(?P<join>[,/&()])|(?P<word>\w(?:[\w+#'’-]|\.(?=\w))*))")
 
 
-def _gap_before(sent: str, tech_rx: re.Pattern) -> bool:
-    for m in tech_rx.finditer(sent):
-        head = sent[: m.start()]
-        if re.search(_GAP_PHRASE + r"\W+(?:[\w+#.-]+\W+){0,3}$", head, re.I):
+def _list_end(sent: str, start: int) -> int:
+    """Where the list of a gap that begins at `start` ends."""
+    pos = start
+    while (m := _LIST_TOKEN.match(sent, pos)) is not None:
+        word = m.group("word")
+        if word is not None:
+            low = word.casefold()
+            name = word[0].isupper() or canon(low.split("-")[0]) in _TECH_NAMES
+            if low in _NOT_LISTED or not (name or low in _LIST_WORDS):
+                break
+        pos = m.end()
+    return pos
+
+
+def _gap_at(sent: str, start: int) -> bool:
+    """The technology at `start` is one the owner says they have not used."""
+    for g in re.finditer(_GAP_PHRASE, sent, re.I):
+        if g.end() > start:
+            continue
+        between = sent[g.end():start]
+        if any(w in _NOT_LISTED for w in re.findall(r"[\w'’]+", between.casefold())):
+            continue
+        # "no experience with distributed Go": a word or two between, no comma; anything longer has to be a list
+        if re.fullmatch(r"[^\w,;:]+(?:[\w+#.-]+[^\w,;:]+){0,3}", between) or start < _list_end(sent, g.end()):
             return True
     return False
 
 
-_NUMBER = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)\s?(%|x|×|k|K|M|B|bn|billion|million|thousand|млрд|млн|тыс)?"
+_PREVIOUS_ITEM = re.compile(
+    "(?<![\\w+#.])(?:" + "|".join(re.escape(t) for t in sorted(TECH, key=len, reverse=True))
+    + r")\s*(?:[,/]\s*(?:or\b|and\b|или\b|и\b)?|\bor\b|\band\b|\bили\b|\bи\b)\s*$", re.I)
+
+
+def _before_list(head: str) -> int:
+    """Where a list of technologies that ends at the end of `head` begins ("your requirement for Java, Scala")."""
+    while (m := _PREVIOUS_ITEM.search(head)) is not None:
+        head = head[: m.start()]
+    return len(head)
+
+
+# Naming the job or the employer's stack is not a claim: "the Go Developer role", "позицию Java-разработчика",
+# "a Go-centric team". "As a Go developer" stays a claim.
+_ROLE_BEFORE = re.compile(r"(?:позици\w*|роль|роли|ваканси\w*|\bposition\s+of|\brole\s+of)\W+(?:[\w+#./-]+\W+){0,3}$",
+                          re.I)
+_ARTICLE_BEFORE = re.compile(r"\b(?:the|this|your|their|a|an)\W+(?:[\w+#./-]+\W+){0,3}$", re.I)
+_ROLE_AFTER = re.compile(r"^(?:\W+[\w+#./-]+){0,4}?\W+(?:role|position|opening|vacancy)\b", re.I)
+_THEIR_STACK_AFTER = re.compile(
+    r"^(?:-(?:centric|based|first|heavy|focused))?\s+(?:team|stack|codebase|environment|shop)\b", re.I)
+
+
+_NUMBER = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)[\s\u2011-]?"
+                     r"(%|x|×|k|K|M|B|bn|billion|million|thousand|млрд|млн|тыс|times\b|раза?\b|крат\w*)?"
                      r"(?![\w.]*\d)")
+# The model talking about its own input ("the provided facts have nothing on Java"): never sent.
+_META = re.compile(r"provided facts|предоставленн\w+\s+факт|as an AI\b|as a language model", re.I)
+# Hyphens a model types that look like "-" ("Go‑centric", "4,5‑раз").
+_HYPHENS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-"})
 _YEAR = re.compile(r"\b(19[89]\d|20[0-4]\d)\b")
 _EMPLOYER = re.compile(r"(?:worked at|working at|work at|while at|my time at|years at|interned at|"
                        r"работал[аи]? в|работаю в)\s+([A-ZА-Я][\w&.\-]*(?:\s+[A-ZА-Я][\w&.\-]*){0,3})")
@@ -129,6 +194,11 @@ def _experience_years(kb: KnowledgeBase, today: str | None = None) -> float:
     return round(len(months) / 12 * 2) / 2
 
 
+def _unit(unit: str | None) -> str:
+    u = (unit or "").lower()
+    return "x" if u == "times" or u.startswith(("раз", "крат")) else _SCALE.get(u, "")
+
+
 def _num_key(value: str, unit: str | None) -> str:
     v = value.replace(",", ".")
     try:
@@ -136,7 +206,7 @@ def _num_key(value: str, unit: str | None) -> str:
     except ValueError:
         return value
     v = str(int(f)) if f.is_integer() else str(f)
-    return v + (_SCALE.get((unit or "").lower(), "") if unit else "")
+    return v + _unit(unit)
 
 
 def _sentences(text: str) -> list[str]:
@@ -162,14 +232,30 @@ class TruthGate:
         # The posting itself: its stack and numbers may be named in a sentence about the employer.
         self.job = (job_text or "").lower()
         self.employers = {e.lower() for e in kb.employers()}
+        extra = list(allowed_extra or [])
+        self.company = (extra[0] if extra else "").strip()
+        self.job_title = (extra[1] if len(extra) > 1 else "").lower()
         self.titles = [r.title.lower() for r in kb.roles] + [kb.profile.headline.lower()]
         self.education = edu.lower()
         self.extra = " ".join(allowed_extra or []).lower()
         self.experience_years = _experience_years(kb)
 
+    def _tech_ok(self, sent: str, m: re.Match, name: str) -> bool:
+        """This mention of a technology the owner does not have claims nothing: the employer's, an honest gap, or
+        the name of the job."""
+        head, tail = sent[: m.start()], sent[m.end():]
+        if name.lower() in self.job and (_about_them(sent, m.start()) or _about_them(sent, _before_list(head))):
+            return True
+        if name.lower() in self.job and _THEIR_STACK_AFTER.search(tail) and _ARTICLE_BEFORE.search(head):
+            return True
+        if re.search(rf"(?<![\w+#]){re.escape(name.lower())}(?![\w+#])", self.job_title) and (
+                _ROLE_BEFORE.search(head) or (_ARTICLE_BEFORE.search(head) and _ROLE_AFTER.search(tail))):
+            return True
+        return _gap_at(sent, m.start())
+
     def check(self, text: str) -> TruthReport:
         rep = TruthReport()
-        for sent in _sentences(text):
+        for sent in _sentences(text.translate(_HYPHENS)):
             for m in _EXPERIENCE.finditer(sent):
                 n = float(m.group(1).replace(",", "."))
                 rep.claims.append(Claim("experience", m.group(0), n <= self.experience_years + 0.01))
@@ -185,12 +271,16 @@ class TruthGate:
                 ok = (fid is not None or m.group(0).strip().lower() in self.extra
                       or (m.group(1) in self.job and _about_them(sent_wo_years, m.start())))
                 rep.claims.append(Claim("number", m.group(0).strip(), ok, fid))
+            named = sent
+            if len(self.company) > 2:       # "the role at Grafana Labs" names the employer, not Grafana
+                named = re.sub(re.escape(self.company), lambda m: " " * len(m.group(0)), sent, flags=re.I)
             for name, rx in _TECH_RX:
-                m = rx.search(sent)
-                if m:
-                    known = canon(name) in self.tech
-                    theirs = name.lower() in self.job and _about_them(sent, m.start())
-                    rep.claims.append(Claim("tech", name, known or theirs or _gap_before(sent, rx)))
+                hits = [m for m in rx.finditer(named)]
+                if hits:                                    # every mention has to hold, not only the first
+                    ok = canon(name) in self.tech or all(self._tech_ok(named, m, name) for m in hits)
+                    rep.claims.append(Claim("tech", name, ok))
+            for m in _META.finditer(sent):
+                rep.claims.append(Claim("meta", m.group(0), False))
             for m in _EMPLOYER.finditer(sent):
                 org = m.group(1).strip().rstrip(".,")
                 ok = any(org.lower().startswith(e) or e.startswith(org.lower()) for e in self.employers)

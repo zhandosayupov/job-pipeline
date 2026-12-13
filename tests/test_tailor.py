@@ -345,3 +345,47 @@ def test_truth_gate_aliases(kb):
     tech = {t.lower() for t in kb.technologies()}
     if "go" in tech or "golang" in tech:
         assert TruthGate(kb).check("I built services in Golang.").ok and TruthGate(kb).check("I built it in Go.").ok
+
+
+# Every case here blocked a real letter (or guards one that must stay blocked), 2026-12-14.
+GAPS_JOB = "Rust, Java, Scala, AWS, Azure, GCP, TypeScript, Redis and Node.js. We are a Rust team at Grafana Labs."
+
+
+@pytest.mark.parametrize("text, ok", [
+    ("I have not used Kubernetes or major cloud providers like AWS, Azure, or GCP in production yet, but I am keen.",
+     True),
+    ("I have not used TypeScript, Node.js, Postgres, or AWS in production yet.", True),
+    ("I have not used message brokers such as RabbitMQ or Kafka, nor have I worked with MongoDB or Redis.", True),
+    ("Я не использовал FastAPI в продакшене.", True),
+    ("Я не имею коммерческого опыта работы с Java, Spring Boot, Vue.js или React, это ключевое.", True),
+    ("My C++ background aligns with your requirement for Java, Scala, or C++.", True),
+    ("I am eager to bring my C++ experience to a Rust-centric team.", True),
+    ("I am applying for the Senior Engineer role at Grafana Labs.", True),
+    ("I have not used Ruby on Rails or Java in production yet.", True),
+    ("У меня нет коммерческого опыта работы с Terraform, а также с Node.js и TypeScript.", True),
+    ("I am eager to bring my C++ experience to a Rust\u2011centric team.", True),
+    ("I labeled queries with large language models.", True),
+    ("I have not used Java, but Rust is my daily tool.", False),
+    ("I have not used AWS, working with GCP every day.", False),
+    ("I have no experience with Terraform because my team runs everything on Azure.", False),
+    ("As a Rust developer I ship every day.", False),
+    ("В предоставленных фактах нет информации о работе с Java.", False),
+])
+def test_gap_lists_and_job_names_are_not_claims(kb, text, ok):
+    gate = TruthGate(kb, allowed_extra=["Grafana Labs", "Senior Rust Developer"], job_text=GAPS_JOB)
+    assert gate.check(text).ok is ok, [(c.kind, c.text) for c in gate.check(text).unmatched]
+
+
+def test_naming_the_position_is_not_a_claim(kb):
+    gate = TruthGate(kb, allowed_extra=["ITK", "Junior Java Developer"])
+    assert gate.check("Меня заинтересовала позиция Junior Java Developer в ITK.").ok
+    assert gate.check("I am applying for the Junior Java Developer position.").ok
+    assert not gate.check("As a Java developer I would fit.").ok
+
+
+def test_a_times_factor_is_the_same_number_in_any_wording():
+    from jobpipe.services.truth import _NUMBER, _num_key
+
+    keys = {_num_key(*_NUMBER.search(t).groups()) for t in ("4.5x faster", "в 4,5 раза быстрее", "4,5\u2011раз",
+                                                           "4.5 times faster")}
+    assert keys == {"4.5x"}
