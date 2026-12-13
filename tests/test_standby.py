@@ -163,7 +163,7 @@ def _page_with(box):
 
 def test_a_checkbox_under_its_label_is_ticked_through_the_label():
     """check() is refused («<label> intercepts pointer events») and the fallback used to wait 30 s for a label
-    around the input: 5 failed fills on 2026-12-13."""
+    around the input: 4 failed fills on 2026-12-13."""
     box = _Input()
     _page_with(box)._tick(box, True)
     assert box.checked and box.calls == [("check", False)]                  # no forced click: the label did it

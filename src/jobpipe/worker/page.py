@@ -460,7 +460,7 @@ class PlaywrightPage:
         """Check or uncheck a box. Ashby's Radix box is a hidden <input> next to a <button role=checkbox> that holds
         the state: check() waited 30 s for a state that never came (2026-12-06), so the button is clicked. Recruitee's
         is an <input> one pixel wide under a <label for=...> that covers it: check() is refused («<label> intercepts
-        pointer events») and the fallback then waited 30 s for a label around the input (5 failed fills on 2026-12-13,
+        pointer events») and the fallback then waited 30 s for a label around the input (4 failed fills on 2026-12-13,
         each shown to the owner as a Playwright trace). The label is clicked, at its edge so that a link inside it is
         not hit, and the state is read back; nothing here waits for an element that is not there."""
         try:

@@ -48,5 +48,5 @@ windows are never touched: windows are picked by their corner (the shown positio
   six hours. After the click it stays an unknown outcome, as before. Errors reach the owner as one line, without
   Playwright's «Call log» (`worker/errors.py`).
 * Recruitee's checkbox is an `<input>` one pixel wide under a `<label for=…>` that covers it. `check()` is refused,
-  and the fallback waited 30 s for a label around the input (5 failed fills on 2026-12-13). The label is clicked at its
+  and the fallback waited 30 s for a label around the input (4 failed fills on 2026-12-13). The label is clicked at its
   edge and the state is read back; nothing waits for an element that is not there.
