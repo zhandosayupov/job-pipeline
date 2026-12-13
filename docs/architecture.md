@@ -373,3 +373,4 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0039](adr/0039-hh-raise-on-hh-clock.md) | the hh resume raise is looked for every half hour, on hh's own 4-hour clock, not once per UTC window |
 | [0040](adr/0040-vm-starts-only-its-work.md) | the VM starts the queue only when it has work, runs one heavy job at a time (a lock), and the bot has room (400M) |
 | [0041](adr/0041-hh-raise-stops-at-captcha.md) | a resume raise stops at hh's captcha: only confirmed raises are counted, the owner is told once, raising waits 4 h |
+| [0042](adr/0042-deep-links-from-public-job-boards.md) | a himalayas or jobicy job opens on the employer's public Greenhouse/Lever/Ashby board when the same job is there |

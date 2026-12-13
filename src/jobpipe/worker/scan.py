@@ -64,7 +64,8 @@ class _Scanner(HTMLParser):
         self.container_label: dict[str, list[str]] = {}
         self.elements: list[dict] = []
         self.buttons: dict[str, list[str]] = {}            # question container -> button options
-        self._stack: list[dict] = []                         # open tags: {"tag", "cid", "capture"}
+        self.field_paths: set[str] = set()                   # containers that are real data-field-path attributes
+        self._stack: list[dict] = []                         # open tags: {"tag", "cid", "capture", "field_path"}
         self._label: dict | None = None
         self._select: dict | None = None
         self._option: dict | None = None
@@ -78,6 +79,9 @@ class _Scanner(HTMLParser):
                 return fr["cid"]
         return None
 
+    def _in_field_path(self) -> bool:
+        return any(fr["field_path"] for fr in self._stack)
+
     def _capturing(self) -> str | None:
         for fr in reversed(self._stack):
             if fr["capture"]:
@@ -88,13 +92,17 @@ class _Scanner(HTMLParser):
         a = {k: (v or "") for k, v in attrs}
         cls = a.get("class", "")
         if tag not in _VOID:
-            cid, capture = None, None
+            cid, capture, field_path = None, None, False
             if a.get("data-field-path"):
-                cid = a["data-field-path"]
+                cid, field_path = a["data-field-path"], True
+                self.field_paths.add(cid)
             elif re.search(r"\bapplication-question\b", cls):
                 self._n += 1
                 cid = f"lever-q{self._n}"
-            elif tag == "fieldset":
+            elif tag == "fieldset" and not self._in_field_path():
+                # Ashby wraps a checkbox or radio question's fieldset in its data-field-path: that path keeps
+                # the question, its "required" mark and a selector that exists (Cuspai, 2026-12-14: three
+                # required questions read as optional, the submit refused).
                 # Greenhouse multi-select: <fieldset id="question_123[]"><legend>The question *</legend>
                 # and checkboxes named question_123[]. Without this the question was asked as its field
                 # name, "question_70013190[]" (2026-12-07).
@@ -103,7 +111,7 @@ class _Scanner(HTMLParser):
             elif (tag == "legend" and self._cid) or (re.search(r"\bapplication-label\b", cls) and self._cid):
                 capture = self._cid
                 self.container_label.setdefault(capture, [])
-            self._stack.append({"tag": tag, "cid": cid, "capture": capture})
+            self._stack.append({"tag": tag, "cid": cid, "capture": capture, "field_path": field_path})
         if tag == "label":
             self._label = {"for": a.get("for"), "text": [], "inputs": [], "required": "required" in cls.lower()}
         elif tag == "button" and a.get("data-option") and self._cid:
@@ -190,7 +198,9 @@ def scan_form(html: str) -> list[FormField]:
     names = [el["name"] for el in s.elements if el["type"] == "checkbox" and el["name"]]
     multi = {n for n in names if names.count(n) > 1}
     # Ashby: one question, a checkbox per option, each with its own name: group them by the question.
-    paths = [el["path"] for el in s.elements if el["type"] == "checkbox" and el["path"] and el["path"] not in done]
+    # Only real data-field-path containers: a synthetic fieldset id is no selector.
+    paths = [el["path"] for el in s.elements
+             if el["type"] == "checkbox" and el["path"] in s.field_paths and el["path"] not in done]
     multi_paths = {pth for pth in paths if paths.count(pth) > 1}
 
     for el in s.elements:
