@@ -441,30 +441,48 @@ class PlaywrightPage:
             loc.check(force=not loc.is_visible(), timeout=5000)
             return
         except Exception as first:
-            label = loc.locator("xpath=ancestor::label[1]")
-            if label.count() == 0 and (ident := loc.get_attribute("id")):
-                label = self._page.locator(f'label[for="{ident}"]')
-            if label.count() == 0:
+            label = self._label_of(loc)
+            if label is None:
                 raise
-            label.first.click(timeout=10000)
+            label.click(timeout=10000)
             if not loc.is_checked():
                 raise first
 
+    def _label_of(self, loc):
+        """The label that draws a custom checkbox or radio, or None: an ancestor of the input, or the one that points
+        at it with `for` (Recruitee puts it next to the input, not around it)."""
+        label = loc.locator("xpath=ancestor::label[1]")
+        if label.count() == 0 and (ident := loc.get_attribute("id", timeout=3000)):
+            label = self._page.locator(f'label[for="{ident}"]')
+        return label.first if label.count() else None
+
     def _tick(self, loc, on: bool) -> None:
-        """Check or uncheck a box. A Radix box is a hidden <input> next to a <button role=checkbox> that
-        holds the state: check() waited 30 s for a state that never came (2026-12-06). The button (or the
-        label) is clicked instead."""
+        """Check or uncheck a box. Ashby's Radix box is a hidden <input> next to a <button role=checkbox> that holds
+        the state: check() waited 30 s for a state that never came (2026-12-06), so the button is clicked. Recruitee's
+        is an <input> one pixel wide under a <label for=...> that covers it: check() is refused («<label> intercepts
+        pointer events») and the fallback then waited 30 s for a label around the input (5 failed fills on 2026-12-13,
+        each shown to the owner as a Playwright trace). The label is clicked, at its edge so that a link inside it is
+        not hit, and the state is read back; nothing here waits for an element that is not there."""
         try:
             (loc.check if on else loc.uncheck)(force=not loc.is_visible(), timeout=5000)
             return
-        except Exception:
-            pass
+        except Exception as first:
+            refused = first
         button = loc.locator("xpath=preceding-sibling::button[@role='checkbox'][1] | "
                              "following-sibling::button[@role='checkbox'][1] | "
                              "ancestor::*[.//button[@role='checkbox']][1]//button[@role='checkbox']").first
-        target = button if button.count() else loc.locator("xpath=ancestor::label[1]").first
-        if (target.get_attribute("aria-checked") == "true") != on:
-            target.click(timeout=10000)
+        if button.count():
+            if (button.get_attribute("aria-checked") == "true") != on:
+                button.click(timeout=10000)
+            return
+        label = self._label_of(loc)
+        if label is not None and loc.is_checked() != on:
+            label.click(position={"x": 4, "y": 4}, timeout=10000)
+        if loc.is_checked() != on:                   # nothing draws it: press the input itself
+            with contextlib.suppress(Exception):
+                (loc.check if on else loc.uncheck)(force=True, timeout=3000)
+        if loc.is_checked() != on:
+            raise refused
 
     def upload(self, key: str, path: str) -> None:
         self._page.locator(key).first.set_input_files(path)

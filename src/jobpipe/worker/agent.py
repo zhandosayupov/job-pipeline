@@ -25,6 +25,7 @@ import httpx
 
 from . import system
 from .appliers import Applier, ApplierCfg, ApplyError, BlockedError, GoneError, LoginRequired
+from .errors import browser_lost, plain_error
 from .page import Page, human_pause
 
 log = logging.getLogger("jobpipe.worker")
@@ -266,7 +267,7 @@ class Worker:
             page = self.page_factory(platform)
         except Exception as e:   # no browser (Playwright missing or broken): nothing was opened or sent
             log.exception("browser did not start")
-            err = f"browser did not start: {type(e).__name__}: {str(e)[:200]}"
+            err = f"browser did not start: {plain_error(e)}"
             res = ({"ok": False, "error": err, "infra": True} if task["type"] == "apply.fill"
                    else {"clicked": False, "error": err, "infra": True})
             return self.core.result(task, "fill" if task["type"] == "apply.fill" else "submit", res, None)
@@ -280,12 +281,13 @@ class Worker:
         except Exception as e:   # Playwright timeouts etc.: always report, never leave the app hanging
             log.exception("task failed")
             _safe_shot(page, shot)
-            err = f"{type(e).__name__}: {str(e)[:200]}"
             if task["type"] == "apply.fill":
-                return self.core.result(task, "fill", {"ok": False, "error": err}, shot)
+                # A browser that went away (laptop standby, a closed window) is not the application's fault: the VM
+                # puts it back for a later try and tells the owner once in 6 hours, like a browser that did not start.
+                res = {"ok": False, "error": plain_error(e), **({"infra": True} if browser_lost(e) else {})}
+                return self.core.result(task, "fill", res, shot)
             # during or after the click the outcome is unknown; before it nothing went out
-            res = _submit_failure(e, err, self._clicking, acfg.click_on_submit)
-            return self.core.result(task, "submit", res, shot)
+            return self.core.result(task, "submit", _failed_submit(e, self._clicking, acfg.click_on_submit), shot)
         finally:
             page.close()
 
@@ -334,9 +336,7 @@ class Worker:
         except Exception as e:   # during or after the click the outcome is unknown; before it nothing went out
             log.exception("submit failed")
             _safe_shot(page, shot)
-            err = f"{type(e).__name__}: {str(e)[:200]}"
-            res = _submit_failure(e, err, self._clicking, applier.cfg.click_on_submit)
-            return self.core.result(sub, "submit", res, shot)
+            return self.core.result(sub, "submit", _failed_submit(e, self._clicking, applier.cfg.click_on_submit), shot)
 
     def _submit(self, task, applier, page, tmp, shot) -> dict:
         try:
@@ -545,7 +545,8 @@ class Worker:
                     self.sleep(human_pause(self.rng, 0, 2))   # a random breath between tasks
                     log.info("task %s %s", task["type"], task.get("app_id") or task.get("source"))
                     began = time.monotonic()
-                    self.handle(task)
+                    with system.keep_awake():            # a task must not be cut by the laptop's standby
+                        self.handle(task)
                     log.info("task done %s %s in %.0f s", task["type"], task.get("app_id") or task.get("source"),
                              time.monotonic() - began)
             except httpx.HTTPError as e:
@@ -579,6 +580,14 @@ def click_reason(e: Exception) -> str:
     if "not enabled" in msg:
         return "it stayed disabled"
     return "it never became clickable"
+
+
+def _failed_submit(e: Exception, clicking: bool, click_is_the_response: bool = False) -> dict:
+    """The result for a submit task that raised, in plain words. A browser lost before the click is the laptop's
+    doing and nothing went out: `infra`, so the VM tries again later instead of counting a failed application."""
+    if browser_lost(e) and not clicking:
+        return {"clicked": False, "error": plain_error(e), "infra": True}
+    return _submit_failure(e, plain_error(e), clicking, click_is_the_response)
 
 
 def _submit_failure(e: Exception, err: str, clicking: bool, click_is_the_response: bool = False) -> dict:

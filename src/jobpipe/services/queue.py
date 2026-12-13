@@ -14,6 +14,10 @@ from ..clock import Clock, iso
 from ..config.settings import QueueCfg
 from .events import record_event
 
+# last_error of a task that was ended on purpose because a newer one replaced it ("superseded by a newer scan",
+# "... fill attempt"): a normal end, not a failure to show the owner.
+SUPERSEDED = "superseded by a newer %"
+
 
 def backoff_delay(attempt: int, base: float, cap: float, rng: random.Random) -> float:
     """Equal-jitter exponential backoff for the given 1-based attempt number."""
@@ -262,7 +266,10 @@ class Queue:
         ).fetchone()[0]
 
     def dead(self, limit: int = 10) -> list[Task]:
+        """The newest dead-letter tasks. Not the ones replaced on purpose by a newer scan or fill (SUPERSEDED): they
+        are a normal end, 47 of 88 in /status on 2026-12-13."""
         rows = self.conn.execute(
-            "SELECT * FROM tasks WHERE status = 'dead' ORDER BY updated_at DESC LIMIT ?", (limit,)
+            "SELECT * FROM tasks WHERE status = 'dead' AND COALESCE(last_error, '') NOT LIKE ? "
+            "ORDER BY updated_at DESC LIMIT ?", (SUPERSEDED, limit)
         ).fetchall()
         return [Task.from_row(r) for r in rows]
