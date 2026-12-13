@@ -2067,12 +2067,20 @@ LEVER_REFUSED = ('<div class="error-banner">✱ There was an error verifying you
                  '<script src="https://js.hcaptcha.com/1/secure-api.js?host=jobs.lever.co"></script>')
 
 
+# The field Lever's script fills with the hCaptcha token: the click only asks for one, the form is posted when it comes.
+LEVER_GATE = '<div id="h-captcha"></div><input type="hidden" id="hcaptchaResponseInput" name="h-captcha-response">'
+
+
 class LeverPage(FakePage):
     """What the browser shows differs from the markup: the stylesheet hides the oversize message."""
 
     def __init__(self, html, confirm_html=CONFIRM, oversize_shown=False):
         super().__init__(html, confirm_html)
         self.oversize_shown, self.window = oversize_shown, []
+        self.token = None                   # the live value of the token field; None: the page has no such field
+
+    def eval_json(self, script):
+        return self.token
 
     def visible_text(self):
         from jobpipe.worker.sitecheck import visible_text
@@ -2136,6 +2144,45 @@ def test_a_refused_token_with_the_owner_at_the_laptop_fails_at_once_and_says_hca
     assert "File exceeds" not in failed["error"] and "error verifying your application" in failed["error"]
     assert any("Капча (hCaptcha), ничего не ушло" in m for m in notifier.messages)
     assert not any("File exceeds" in m for m in notifier.messages)
+
+
+def test_a_click_that_leaves_the_form_as_it_was_and_the_token_empty_sent_nothing():
+    """Palantir, 2026-12-13: two forms stayed as they were after the click (the CV still attached, no banner, no
+    challenge). Lever posts the form only when its hCaptcha hands over a token; the empty token field proves it
+    did not. Before, the hidden oversize text made that look like a refusal, and without it the outcome would have
+    been «clicked, cannot confirm» for a form that was never posted."""
+    from jobpipe.worker.appliers import Applier, ApplyError
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["greenhouse"]
+    same = FORM + LEVER_GATE + LEVER_OVERSIZE
+
+    page = LeverPage(same, confirm_html=same)
+    page.token = ""
+    a = Applier(cfg, page)
+    with pytest.raises(ApplyError, match="gave no token") as held:
+        a.submit()
+    assert "(hcaptcha)" in str(held.value) and "File exceeds" not in str(held.value)
+    assert a.rejected and a.captcha_kind == "hcaptcha"
+
+    token = LeverPage(same, confirm_html=same)
+    token.token = "P1_a-token-is-there"            # it may be on its way to the server: the outcome stays unknown
+    assert Applier(cfg, token).submit() is False
+    nofield = LeverPage(same, confirm_html=same)    # no such field on the page (another site, or it moved on)
+    assert Applier(cfg, nofield).submit() is False
+
+
+def test_a_silent_click_on_a_gated_form_is_apply_failed_not_an_unknown_submit(env, app_cfg, clock):
+    conn, _q, _api, notifier, _ = env
+    _queued_submit(env, app_cfg, clock)
+    same = FORM + LEVER_GATE + LEVER_OVERSIZE
+    page = LeverPage(same, confirm_html=same)
+    page.token = ""
+    out = run_next(env, page)
+    assert out["outcome"] == "failed" and state(conn) == "apply_failed"
+    assert control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") is None          # nothing went out
+    assert _event(conn, "apply_failed")["captcha_kind"] == "hcaptcha"
+    assert any("Капча (hCaptcha), ничего не ушло" in m for m in notifier.messages)
+    assert not any("подтверждения не видно" in m for m in notifier.messages)
 
 
 def test_company_cap_stops_applications_once_the_slots_are_used(env, app_cfg, clock):

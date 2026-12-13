@@ -398,7 +398,25 @@ class Applier:
                 continue
             self.rejected = True                # every other outcome: the site did not take it
             raise self._last_error
+        if self._held_by_captcha():
+            kind = self._note_captcha()
+            self.rejected = True
+            raise ApplyError(f"captcha or bot check after the click ({kind}): the check gave no token and showed no "
+                             "challenge, so the form was never posted: nothing went out")
         return False
+
+    def _held_by_captcha(self) -> bool:
+        """The looks ran out with nothing on the screen. Lever's click only asks its hCaptcha for a token and posts the
+        form when one arrives, so a token field that is still empty means nothing was posted (Palantir, 2026-12-13:
+        two forms unchanged after the click, the CV still attached, no challenge). A token that is there, or a page
+        without the field, stays an unknown outcome."""
+        read = getattr(self.page, "eval_json", None)
+        if read is None:
+            return False
+        try:
+            return read("(document.getElementById('hcaptchaResponseInput') || {}).value") == ""
+        except Exception:
+            return False
 
     def _still_on_the_form(self) -> None:
         """Never press a submit button on another page: a cookie link once led from Stripe's job page to its

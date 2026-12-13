@@ -50,3 +50,10 @@ Date: 2026-12-12 · Status: accepted by the owner · Extends ADR 0012 and ADR 00
   out, and the owner is **not** asked to wait: no challenge is on the screen, the form is back with its resume
   cleared, and the click is never repeated. Which platforms the owner can finish by hand is still read from
   `captcha_kind` on the events. No solver, relay or bypass is added.
+* Two of Palantir's four forms of that morning showed no banner at all: the click left the form as it was, the CV
+  still attached. The hidden text had hidden that case too (it looked like a refusal); without it the result
+  would have been "clicked, cannot confirm" and a retry for a form that was never posted. Lever's own script
+  explains it: the click only asks hCaptcha for a token and posts the form when one arrives. So when the looks
+  run out and the page's token field (`hcaptchaResponseInput`) is still empty, nothing was posted: the same bot
+  check result (`apply_failed`, `captcha`, `hcaptcha`). A token that is there, or a page without the field, stays
+  an unknown outcome.
