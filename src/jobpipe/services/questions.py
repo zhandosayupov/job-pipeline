@@ -131,7 +131,8 @@ def sweep(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb) -> int:
     closed = 0
     for row in conn.execute("SELECT * FROM questions WHERE state = 'open'").fetchall():
         f = FormField(key="#q", label=row["label"], kind=row["kind"] if row["kind"] in (
-            "text", "textarea", "select", "radio", "checkbox", "checkboxes", "combobox", "buttons") else "text",
+            "text", "textarea", "select", "radio", "checkbox", "checkboxes", "combobox", "buttons",
+            "number") else "text",
             required=True, options=json.loads(row["options_json"] or "[]"))
         res = resolve([f], kb, cfg.policy, job_country=None)
         if res.answers:
@@ -253,6 +254,8 @@ def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, val
         conn.execute("UPDATE questions SET llm_fails = llm_fails + 1, auto_tried_at = ? WHERE id = ?",
                      (iso(clock.now()), qid))
         return "LLM не знает ответа: вопрос остаётся тебе."
+    if q["kind"] == "number" and not re.search(r"\d", value):
+        return "В это поле нужно число цифрами."
     options = json.loads(q["options_json"] or "[]")
     if options and q["kind"] in ("select", "radio", "combobox", "buttons", "checkboxes"):
         # A typed answer that fits none of the form's options would be asked again and again ("Good" for

@@ -2127,6 +2127,30 @@ def test_years_of_something_in_particular_are_not_the_total():
         assert got(label, yn) == [], label
 
 
+def test_number_fields_take_digits_and_only_in_the_answers_own_currency():
+    from jobpipe.worker.scan import scan_form
+
+    # 13 applications failed on 2026-12-13: «200,000 USD per year» typed into <input type=number> left it empty.
+    policy = PolicyCfg(sensitive_answers={"compensation": "salary_rule"}, salary_floor_usd_year=200000,
+                       salary_market_countries=[])
+
+    def got(label, country):
+        res = resolve([FormField(key="#s", label=label, kind="number", required=True)], KB, policy, job_country=country)
+        return [a.value for a in res.answers]
+
+    assert got("What are your salary expectations?", "US") == ["200000"]
+    assert got("Desired annual salary (USD)", "DE") == ["200000"]
+    assert got("Expected monthly salary, USD", "DE") == ["16667"]
+    for label, country in (("What are your salary expectations?", "DE"), ("Salary expectations (EUR)", "US"),
+                           ("Annual salary in the local currency", "US"), ("Hourly rate expectation", "US")):
+        assert got(label, country) == [], label
+    years = resolve([FormField(key="#y", label="Years of experience", kind="number", required=True)], KB, PolicyCfg(),
+                    job_country="DE")
+    assert years.answers and years.answers[0].value.isdigit()
+    fields = scan_form('<label for="s">Salary expectation</label><input id="s" type="number" required>')
+    assert [f.kind for f in fields] == ["number"]
+
+
 def test_notice_period_in_months_is_a_number():
     kb2 = KB.model_copy(update={"answers": [kbmod.Answer(topic="notice_period", question_patterns=["notice period"],
                                                          answer="Immediately. I have no notice period.")]})

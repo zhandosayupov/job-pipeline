@@ -249,7 +249,7 @@ def scan_form(html: str) -> list[FormField]:
         if key is None or not label:
             continue
         kind = {"select": "select", "textarea": "textarea", "file": "file", "checkbox": "checkbox",
-                "email": "email", "tel": "tel", "url": "url", "combobox": "combobox",
+                "email": "email", "tel": "tel", "url": "url", "combobox": "combobox", "number": "number",
                 "date": "date"}.get(el["type"], "text")
         fields.append(FormField(key=key, label=label, kind=kind, required=required, options=el["options"]))
     return fields

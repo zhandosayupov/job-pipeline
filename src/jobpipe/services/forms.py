@@ -24,7 +24,7 @@ class FormField(BaseModel):
     key: str                                   # selector or name the worker can fill again
     label: str
     kind: Literal["text", "textarea", "email", "tel", "url", "select", "radio", "checkbox", "checkboxes", "file",
-                  "combobox", "buttons", "date"] = "text"
+                  "combobox", "buttons", "date", "number"] = "text"
     required: bool = False
     options: list[str] = Field(default_factory=list)
 
@@ -373,10 +373,12 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                     if langs and any(o.lower() in ("c++", "python", "rust", "java", "go") for o in f.options):
                         value, source = "; ".join(langs), "profile"
 
-        if (value is not None and topic == "notice_period" and f.kind == "text"
+        if (value is not None and topic == "notice_period" and f.kind in ("text", "number")
                 and re.search(r"\b(?:months?|weeks?|days?)\b", label, re.I)
                 and re.search(r"immediately|no notice period|right away|asap", value, re.I)):
             value = "0"      # "Notice Period (months)" with "Immediately..." saved (Ashby, 7 failed 2026-12-05)
+        if value is not None and f.kind == "number":
+            value = _as_number(value, label, topic, job_country)
         if value is not None and f.kind == "date":
             value = start_date_from(value)          # "Two weeks after..." -> a date; else asked
         elif value is not None and f.kind == "checkboxes":
@@ -402,6 +404,35 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
             continue
         res.answers.append(FieldAnswer(key=f.key, value=value, source=source, topic=topic))
     return res
+
+
+_OTHER_CURRENCY = re.compile(r"\b(?:eur|euros?|gbp|chf|pln|sek|nok|dkk|czk|huf|ron|kzt|rub|inr|cad|aud|sgd|aed)\b|"
+                             r"[€£₸₽₹]|zł|local currency", re.I)
+_MONTHLY = re.compile(r"monthly|per month|a month|/\s*month|monatlich|monatsgehalt|mensuel|в месяц|месячн", re.I)
+_SHORT_PERIOD = re.compile(r"hourly|per hour|daily|day rate|weekly|per week|почасов", re.I)
+_AMOUNT = re.compile(r"\d+(?:[ ,]\d{3})*(?:\.\d+)?(?:\s*[kк](?![a-zа-я]))?", re.I)
+
+
+def _as_number(value: str, label: str, topic: str | None, job_country: str | None) -> str | None:
+    """A number field takes digits only: «200,000 USD per year» typed into one left it empty (13 applications,
+    2026-12-13). None when the bare number would not say the same as the answer: a range, another currency than
+    the answer's (or an unnamed one outside the US), an hourly or daily rate."""
+    found = _AMOUNT.findall(value)
+    if len(found) != 1:
+        return None
+    text = found[0].rstrip("kKкК ").replace(",", "").replace(" ", "")
+    number = float(text) * (1000 if found[0].rstrip()[-1] in "kKкК" else 1)
+    if topic == "compensation" and value.strip() != found[0].strip():       # a bare number is the owner's own
+        if _OTHER_CURRENCY.search(label) or _SHORT_PERIOD.search(label):
+            return None
+        if (re.search(r"usd|\$", value, re.I) and not re.search(r"usd|\$", label, re.I)
+                and (job_country or "").upper() != "US"):
+            return None
+        if _MONTHLY.search(label) and re.search(r"year|annual|annum|год", value, re.I):
+            number /= 12
+    if number.is_integer() or topic == "compensation":
+        return str(round(number))
+    return str(number)
 
 
 def _salary_top(posting_salary: str | None) -> int | None:
