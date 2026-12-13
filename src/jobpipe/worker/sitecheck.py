@@ -87,7 +87,8 @@ def left_the_job(opened: str | None, now: str) -> bool:
     a, b = urlsplit(opened), urlsplit(now)
     # Greenhouse marks a closed job this way, also on the embed form (-> /embed/job_board?for=x&error=true):
     # the board's job-alert box was filled and «submit selector not found» reported (2026-12-13).
-    if (b.hostname or "").endswith("greenhouse.io") and "error=true" in b.query.split("&"):
+    host = b.hostname or ""
+    if (host == "greenhouse.io" or host.endswith(".greenhouse.io")) and "error=true" in b.query.split("&"):
         return True
     m = re.search(r"/jobs?/[\w-]+", a.path)
     if a.hostname != b.hostname or m is None:
