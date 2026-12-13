@@ -1513,31 +1513,111 @@ def test_salary_rule_floor_abroad_and_posting_top_in_kz():
     assert salary_answer(pol, "KZ", None) is None                                # no range: the owner
 
 
-def test_hh_resumes_raised_once_per_window(env, app_cfg, clock):
-    from jobpipe.services.collect import Collector
+class Resumes(FakePage):
+    """The owner's «My resumes» page: `free` resumes offer «Поднять в поиске» (hh: once in 4 hours per resume)."""
 
-    conn, _q, _api, notifier, _ = env
+    def __init__(self, free=3):
+        super().__init__("")
+        self.left = free
 
-    class Resumes(FakePage):
-        def __init__(self):
-            super().__init__("")
-            self.left = 3
+    def exists(self, selector):
+        return "resume-update-button" in selector and self.left > 0
 
-        def exists(self, selector):
-            return "resume-update-button" in selector and self.left > 0
+    def click(self, selector):
+        self.actions.append(("click", selector))
+        self.left -= 1                                   # live hh: the button turns into «Поднять в 18:41»
 
-        def click(self, selector):
-            self.actions.append(("click", selector))
-            self.left -= 1                                   # live hh: the button turns into «Поднять в 18:41»
 
-    col = Collector(conn, clock, app_cfg, None, notifier)
-    col._queue_raise()
-    col._queue_raise()                                       # the same 4-hour window: one task
-    assert conn.execute("SELECT count(*) FROM tasks WHERE type = 'hh.raise'").fetchone()[0] == 1
-    page = Resumes()
-    run_next(env, page)
-    assert sum(1 for x in page.actions if x[0] == "click") == 3
-    assert conn.execute("SELECT status FROM side_effects WHERE key LIKE 'hh.raise:%'").fetchone()[0] == "done"
+def _hh_on(app_cfg, **params):
+    from jobpipe.config.settings import SourceCfg, SourcesCfg
+
+    app_cfg.sources = SourcesCfg(sources={"hh": SourceCfg(enabled=True, params={"via": "worker", **params})})
+
+
+def _raise_tasks(conn):
+    return conn.execute("SELECT count(*) FROM tasks WHERE type = 'hh.raise'").fetchone()[0]
+
+
+def _clicks(page):
+    return sum(1 for x in page.actions if x[0] == "click")
+
+
+def test_hh_resumes_are_raised_when_hh_frees_them_not_once_per_utc_window(env, app_cfg, clock):
+    """hh counts four hours per resume from that resume's own last raise. The old attempt (one per 4-hour UTC window,
+    queued when collect reached hh) made a few minutes early raised nothing and used the window up: 2026-12-12 04:21 and
+    12:31 raised 0, and 8 h 12 min passed between two real raises. Now the worker looks about every half hour."""
+    from jobpipe.services.collect import queue_raise
+
+    conn = env[0]
+    _hh_on(app_cfg)
+    assert queue_raise(conn, clock, app_cfg) is True
+    assert queue_raise(conn, clock, app_cfg) is False             # one waits for the worker already
+    assert _raise_tasks(conn) == 1
+    early = Resumes(free=0)                                       # hh does not offer a raise yet
+    run_next(env, early)
+    assert _clicks(early) == 0
+    clock.advance(15 * 60)
+    assert queue_raise(conn, clock, app_cfg) is False             # the next apply tick is too soon
+    clock.advance(15 * 60)
+    assert queue_raise(conn, clock, app_cfg) is True              # half an hour on, looked again: nothing was used up
+    free = Resumes(free=3)
+    run_next(env, free)
+    assert _clicks(free) == 3
+    assert conn.execute("SELECT count(*) FROM side_effects WHERE kind = 'hh_raise' AND status = 'done'"
+                        ).fetchone()[0] == 2
+
+
+def test_a_sleeping_laptop_does_not_collect_a_queue_of_raise_attempts(env, app_cfg, clock):
+    from jobpipe.services.collect import queue_raise
+
+    conn = env[0]
+    _hh_on(app_cfg)
+    assert queue_raise(conn, clock, app_cfg) is True
+    for _ in range(12):                                           # six hours of apply ticks, the worker away
+        clock.advance(30 * 60)
+        assert queue_raise(conn, clock, app_cfg) is False
+    assert _raise_tasks(conn) == 1
+
+
+def test_no_raise_for_an_unset_source_a_switch_or_a_pause(env, app_cfg, clock):
+    from jobpipe.services.collect import queue_raise
+
+    conn = env[0]
+    assert queue_raise(conn, clock, app_cfg) is False            # no hh source in the config
+    _hh_on(app_cfg, raise_resumes=False)
+    assert queue_raise(conn, clock, app_cfg) is False            # the owner's switch
+    _hh_on(app_cfg)
+    control.set_flag(conn, clock, control.PAUSED, "1")
+    assert queue_raise(conn, clock, app_cfg) is False            # the kill switch
+    control.set_flag(conn, clock, control.PAUSED, "0")
+    assert queue_raise(conn, clock, app_cfg) is True
+    assert _raise_tasks(conn) == 1
+
+
+def test_a_look_that_found_nothing_free_is_no_event_but_a_raise_or_an_error_is(env, app_cfg, clock):
+    from jobpipe.services.collect import queue_raise
+
+    conn = env[0]
+    _hh_on(app_cfg)
+
+    def raised_events():
+        return [json.loads(r[0]) for r in conn.execute(
+            "SELECT data_json FROM events WHERE entity = 'hh' AND entity_id = 'resumes' AND kind = 'raised' "
+            "ORDER BY id")]
+
+    class Down(Resumes):
+        def goto(self, url):
+            raise RuntimeError("hh did not load")
+
+    for page in (Resumes(free=0), Resumes(free=2), Down()):
+        assert queue_raise(conn, clock, app_cfg) is True
+        run_next(env, page)
+        clock.advance(30 * 60)
+    got = raised_events()
+    assert [(e["raised"], bool(e["error"])) for e in got] == [(2, False), (None, True)]    # the empty look left none
+    statuses = [r[0] for r in conn.execute("SELECT status FROM side_effects WHERE kind = 'hh_raise' "
+                                           "ORDER BY created_at")]
+    assert statuses == ["done", "done", "unknown"]               # the failed look is unknown, which selfcheck ignores
 
 
 @pytest.mark.parametrize("after, url, outcome", [

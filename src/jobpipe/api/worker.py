@@ -337,8 +337,9 @@ class WorkerAPI:
                                                            else "unknown")
                 from ..services.events import record_event
 
-                record_event(conn, self.clock, entity="hh", entity_id="resumes", kind="raised", actor="worker",
-                             data={"raised": r.get("raised"), "error": (r.get("error") or "")[:200]})
+                if r.get("raised") or r.get("error"):       # a look that found nothing free is no news (ADR 0039)
+                    record_event(conn, self.clock, entity="hh", entity_id="resumes", kind="raised", actor="worker",
+                                 data={"raised": r.get("raised"), "error": (r.get("error") or "")[:200]})
                 q.complete(task_id)
                 return {"outcome": "ok"}
             if kind == "tg_draft":

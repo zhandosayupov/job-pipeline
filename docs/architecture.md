@@ -287,7 +287,7 @@ See [ADR 0004](adr/0004-llm-router.md).
 | `run label` | every 10 min, around the clock, `Nice=19` (stops at the LLM quota) | VM |
 | `run digest` | 09:00 | VM |
 | `run tailor` | every 5 min, around the clock, `Nice=19`; `settings.tailor.per_run` drafts, `tailor.llm_plan` | VM |
-| `run apply` (schedule) + worker phases | every 15 min, round the clock (ADR 0022, amended 2026-12-05) | VM + laptop |
+| `run apply` (schedule) + worker phases | every 15 min, round the clock (ADR 0022, amended 2026-12-05); also asks for the hh resume raise about every 30 min (ADR 0039) | VM + laptop |
 | `run inbox` | every 15 min, round the clock (S5; owner, 2026-12-05) | VM |
 | `selfcheck` | hourly | VM |
 | `backup` | 03:00 | VM |
@@ -365,3 +365,4 @@ the units live in `ops/systemd/` and are installed by `ops/provision.sh`.
 | [0030](adr/0030-form-questions-asked-once.md) | form questions the KB cannot answer are asked once; «🤖 LLM» answers from the KB |
 | [0037](adr/0037-mute-mode.md) | `/mute`: messages held and sent as one digest, the worker's windows stay away |
 | [0038](adr/0038-failures-in-the-digest.md) | failed applications are a block in the morning digest; only a captcha, sign-in or refusal is told at once, once per site a day |
+| [0039](adr/0039-hh-raise-on-hh-clock.md) | the hh resume raise is looked for every half hour, on hh's own 4-hour clock, not once per UTC window |
