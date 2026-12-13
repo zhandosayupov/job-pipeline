@@ -10,7 +10,8 @@ Environment=JOBPIPE_HOME=/var/lib/jobpipe
 Environment=JOBPIPE_SECRETS=/etc/jobpipe/secrets.env
 Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/opt/jobpipe
-ExecStart=/opt/jobpipe/.venv/bin/jobpipe run inbox
+# One heavy job at a time (ADR 0040): a busy lock only skips this start (every 15 minutes), exit 0.
+ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 0 /var/lib/jobpipe/heavy.lock /opt/jobpipe/.venv/bin/jobpipe run inbox
 TimeoutStartSec=600
 MemoryMax=250M
 NoNewPrivileges=true
