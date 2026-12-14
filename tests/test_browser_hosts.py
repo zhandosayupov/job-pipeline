@@ -52,7 +52,8 @@ def test_a_port_file_left_by_a_killed_browser_is_not_used(tmp_path: pathlib.Path
             time.sleep(0.05)
 
     class Context:
-        pages = [Keeper()]
+        def __init__(self):
+            self.pages = [Keeper()]
 
         def close(self):
             pass
