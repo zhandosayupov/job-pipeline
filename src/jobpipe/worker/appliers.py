@@ -105,7 +105,9 @@ _CODE_PROMPT = re.compile(r"verification code (?:was|has been) sent|enter the \d
 DEFAULT_CONFIRM = [r"thank(?:s| you) for (?:your )?(?:applying|application|submitting|interest)",
                    r"application (?:has been |was )?(?:received|submitted|sent|complete)",
                    r"we(?:'|’)ve received your", r"successfully (?:submitted|applied)",
-                   r"спасибо за (?:отклик|заявку)", r"отклик отправлен", r"резюме доставлено"]
+                   r"спасибо за (?:отклик|заявку)", r"отклик отправлен", r"резюме доставлено",
+                   r"bedankt voor (?:je|jouw|uw) sollicitatie", r"dank für (?:deine|ihre) bewerbung",
+                   r"merci (?:pour|de) votre candidature"]
 _CONFIRM_URL = re.compile(r"confirm|thank|success|submitted|applied", re.I)
 # A field error shown after the click: the site refused the form, nothing went out.
 _FIELD_ERROR = re.compile(r'<[^>]+class="[^"]*(?:error|invalid)[^"]*"[^>]*>\s*([^<]{3,200}?)\s*<', re.I)
@@ -614,12 +616,23 @@ class Applier:
                 self.page.fill(self.cfg.letter_input, self.letter)
         self.clicked = True
         self.page.click(self.cfg.submit)
-        for _ in range(8):
+        left, owner_asked = 8, False
+        while left:
+            left -= 1
             self.page.wait(self.cfg.settle_s + 0.5)
             popup_open = self._visible(self.cfg.submit)
             if self.confirmed(before) and not popup_open:
                 return self.verify()
-            if popup_open and _ in (3, 7):
+            if CAPTCHA_TEXT.search(self.text()):          # only a person passes it: the owner, or nothing is sent
+                self.captcha_kind = "unknown"
+                if self.owner_solves is not None and not owner_asked:
+                    owner_asked = True
+                    if self.owner_solves(lambda: "captcha" if CAPTCHA_TEXT.search(self.text()) else "unknown"):
+                        left = 8
+                        continue
+                self.rejected = True
+                raise ApplyError("captcha or bot check after the click (hh picture captcha): nothing went out")
+            if popup_open and left in (4, 0):
                 errors = self.form_errors()
                 if errors:                            # the popup refused it: nothing went out
                     self.rejected = True
@@ -644,7 +657,8 @@ class Applier:
     def asks_for_code(self) -> bool:
         """After the click the site wants a code from the owner's e-mail "to confirm you're a human"
         (Greenhouse). A bot check: the owner types it, the worker never reads the mailbox for it."""
-        return bool(_CODE_PROMPT.search(self.page.html()))
+        # What is on the screen only: hh ships «код подтверждения» in every page's translations.
+        return bool(_CODE_PROMPT.search(self.text()))
 
     def enter_code(self, code: str) -> None:
         """Type the owner's code into the code boxes (one box per character, or one field) and submit."""

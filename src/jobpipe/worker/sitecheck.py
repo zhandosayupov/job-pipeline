@@ -38,7 +38,9 @@ BLOCKED_TEXT = re.compile(
 LIMIT_TEXT = re.compile(r"reached (?:your|the) application limit|may not apply more than \d+ times|"
                         r"limit applications to|application limit (?:has been )?reached", re.I)
 CAPTCHA_TEXT = re.compile(r"complete the (?:verification|captcha|security) challenge|"
-                          r"verify (?:that )?you are (?:a )?human|подтвердите, что вы не робот", re.I)
+                          r"verify (?:that )?you are (?:a )?human|подтвердите, что вы не робот|"
+                          # hh draws its own picture captcha over the response popup (2026-12-14)
+                          r"подтвердить,\s+что\s+вы\s+не\s+робот,\s+введите\s+текст\s+с\s+картинки", re.I)
 # The click ran the site's captcha without a challenge on the screen, the site checked the token it produced and
 # refused it: the form comes back with a banner and nothing to solve (Lever, Palantir 2026-12-05, 06 and 13:
 # «There was an error verifying your application. Please try again.»).
@@ -123,8 +125,14 @@ _PASSWORD = re.compile(r'<input[^>]+type=["\']?password', re.I)
 COOKIE_DECLINE = re.compile(
     r"^(?:reject(?: all| optional| non-essential| additional)?(?: cookies)?|decline(?: all| optional)?(?: cookies)?|"
     r"deny(?: all)?|refuse(?: all)?|disagree|no,? thanks|"
-    r"(?:allow |accept |use )?(?:only )?(?:strictly )?(?:necessary|essential|required)(?: cookies)?(?: only)?|"
+    r"(?:allow |accept |use |agree to )?(?:only )?(?:strictly )?"
+    r"(?:necessary|essential|required)(?: cookies)?(?: only)?|"
     r"continue without accepting|"
+    # Dutch, German and French banners (Recruitee's «Agree to necessary» and its translations, 2026-12-14)
+    r"(?:alleen )?(?:het )?noodzakelijke(?: cookies)?(?: accepteren| toestaan)|alleen noodzakelijke(?: cookies)?|"
+    r"(?:alles )?weigeren|afwijzen|(?:alle )?ablehnen|nur (?:notwendige|erforderliche|essenzielle)(?: cookies)?"
+    r"(?: akzeptieren| zulassen| erlauben)?|(?:den )?notwendigen zustimmen|(?:tout )?refuser|"
+    r"continuer sans accepter|accepter (?:uniquement )?les (?:cookies )?(?:strictement )?nécessaires|"
     r"отклонить(?: все)?|отказаться|не принимать|"
     r"(?:принять |разрешить )?только (?:необходимые|обязательные|технические)(?: (?:cookies?|куки|файлы cookie))?)$",
     re.I)

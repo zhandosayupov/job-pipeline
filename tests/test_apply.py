@@ -1134,9 +1134,11 @@ def test_cookie_buttons_declined_never_accepted():
     from jobpipe.worker.page import COOKIE_DECLINE
 
     for ok in ("Reject all", "Decline", "Only necessary cookies", "Use necessary cookies only", "Отклонить все",
-               "Только необходимые"):
+               "Только необходимые", "Agree to necessary", "Het noodzakelijke accepteren", "Alle ablehnen",
+               "Nur notwendige Cookies akzeptieren", "Tout refuser"):
         assert COOKIE_DECLINE.search(ok), ok
-    for no in ("Accept all", "Accept cookies", "Allow all", "Принять"):
+    for no in ("Accept all", "Accept cookies", "Allow all", "Принять", "Agree to all", "Agree to selected",
+               "Alles accepteren", "Alle akzeptieren", "Tout accepter"):
         assert not COOKIE_DECLINE.search(no), no
 
 
@@ -2160,6 +2162,15 @@ def test_german_name_and_phone_labels_come_from_the_profile():
     assert got == [KB.profile.name, KB.profile.phone, first, last]
 
 
+def test_dutch_and_french_name_and_phone_labels_come_from_the_profile():
+    # 2026-12-14 (Benchmark on Recruitee): «Volledige naam» and «Telefoonnummer» were left unanswered.
+    labels = ["Volledige naam", "Telefoonnummer", "Voornaam", "Achternaam", "Prénom", "Nom de famille", "Téléphone"]
+    got = [a.value for a in resolve([FormField(key=f"#{n}", label=label, kind="text", required=True)
+                                     for n, label in enumerate(labels)], KB, PolicyCfg(), job_country="NL").answers]
+    first, _, last = KB.profile.name.partition(" ")
+    assert got == [KB.profile.name, KB.profile.phone, first, last, first, last, KB.profile.phone]
+
+
 def test_years_of_something_in_particular_are_not_the_total():
     # Keyrock was told 3 years of Rust, Tokio, AWS and HFT, the owner's years of work (2026-12-05).
     def got(label, options=()):
@@ -2824,3 +2835,15 @@ def test_a_failed_application_sends_nothing_and_a_captcha_is_told_once_a_day_per
     clock.advance(24 * 3600 + 60)
     gives_up_on(app_id)                                            # a day later the first site is told again
     assert len(told()) == 3
+
+
+def test_hh_translations_are_not_a_code_prompt_and_its_picture_captcha_is_a_captcha():
+    # 2026-12-14: every unconfirmed hh response waited for an e-mail code that did not exist.
+    from jobpipe.worker.appliers import Applier
+    from jobpipe.worker.sitecheck import CAPTCHA_TEXT
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["hh"]
+    page = FakePage('<script>{"e":"Неправильный код подтверждения"}</script><p>Откликнуться</p>')
+    assert not Applier(cfg, page).asks_for_code()
+    assert Applier(cfg, FakePage("<p>Введите код подтверждения</p>")).asks_for_code()
+    assert CAPTCHA_TEXT.search("Чтобы подтвердить, что вы не робот,\xa0введите текст с картинки:")

@@ -49,7 +49,8 @@ platforms:
   generic:
     follow_apply_links: true
     host_suffixes: {"jobs.lever.co": "/apply", "ashbyhq.com": "/application"}
-    reveal_hidden_form: "button:text-is('Apply'), button:text-is('Apply now'), button:text-is('Apply for this job')"
+    # Recruitee's tab in the page's language too (Dutch, German, French; 2026-12-14)
+    reveal_hidden_form: "button:text-is('Apply'), button:text-is('Apply now'), button:text-is('Apply for this job'), button:text-is('Solliciteren'), button:text-is('Bewerben'), button:text-is('Jetzt bewerben'), button:text-is('Postuler')"
     submit_in_form: "form:has(input[type=file]) :is(button[type=submit], input[type=submit], button:text-is('Apply'), button:text-is('Submit'), button:text-is('Submit application'), button:text-is('Send application'), button:text-is('Send'))"
     submit: "button[type=submit], input[type=submit], button:has-text('Submit application'), button:has-text('Submit')"
     confirm_patterns: ["Thank you for applying", "Thanks for applying", "application (has been )?(received|submitted)",
