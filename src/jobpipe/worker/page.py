@@ -724,6 +724,10 @@ class BrowserHosts:
             pw = sync_playwright().start()
             profile.mkdir(parents=True, exist_ok=True)
             quiet_profile(profile)
+            # A browser that was killed (the watchdog, a crash) leaves its port file behind: read before the new one
+            # rewrote it, every tab got ECONNREFUSED on the dead port (2026-12-14, two hh raise looks).
+            with contextlib.suppress(OSError):
+                (profile / "DevToolsActivePort").unlink()
             ctx = pw.chromium.launch_persistent_context(
                 str(profile), headless=self.mode == "headless",
                 channel=os.environ.get("JOBPIPE_BROWSER_CHANNEL") or None,

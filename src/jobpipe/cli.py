@@ -281,6 +281,13 @@ def _run_collect(cfg: AppConfig, conn, args) -> int:
     return 0
 
 
+def _slept(gap_s: float) -> bool:
+    """A 60-second sleep that took several minutes: the machine was in standby. Windows counts that time in
+    time.monotonic(), so right after waking every loop looked frozen and the watchdog killed the worker
+    (2026-12-14 15:36 and 17:59 UTC)."""
+    return gap_s > 5 * 60
+
+
 def cmd_worker(cfg: AppConfig, args) -> int:
     """Run the browser worker on the laptop (needs: uv sync --group worker; playwright install chromium)."""
     import os
@@ -335,8 +342,14 @@ def cmd_worker(cfg: AppConfig, args) -> int:
     # round for WATCHDOG_S, the process exits and the scheduled task starts it again within 5 minutes.
     # A frozen submit becomes an unknown outcome through its expired lease, never a blind retry.
     watchdog_s = 30 * 60
+    seen = time.monotonic()
     while any(t.is_alive() for t in threads):
         time.sleep(60)
+        now = time.monotonic()
+        if _slept(now - seen):          # the laptop was asleep: that time is not a frozen loop
+            for w in workers:
+                w.beat = now
+        seen = now
         stale = [i for i, w in enumerate(workers) if time.monotonic() - w.beat > watchdog_s]
         if len(stale) == len(workers):
             log.error("worker watchdog: no task loop moved for %d min; exiting to be restarted", watchdog_s // 60)
