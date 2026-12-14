@@ -1665,6 +1665,23 @@ def test_hh_resumes_are_raised_when_hh_frees_them_not_once_per_utc_window(env, a
                         ).fetchone()[0] == 2
 
 
+def test_the_next_look_comes_when_hh_frees_a_resume_not_half_an_hour_later(env, app_cfg, clock):
+    from jobpipe.services.collect import queue_raise
+
+    conn = env[0]
+    _hh_on(app_cfg)
+    assert queue_raise(conn, clock, app_cfg) is True
+    run_next(env, Resumes(free=3))                                # raised now: free again in four hours
+    clock.advance(3 * 3600 + 50 * 60)
+    assert queue_raise(conn, clock, app_cfg) is True              # an ordinary look, ten minutes too early
+    run_next(env, Resumes(free=0))
+    clock.advance(15 * 60)
+    assert queue_raise(conn, clock, app_cfg) is True              # due: no waiting for the 25-minute gap
+    run_next(env, Resumes(free=0))
+    clock.advance(15 * 60)
+    assert queue_raise(conn, clock, app_cfg) is False             # asked once, the ordinary gap applies again
+
+
 def test_a_sleeping_laptop_does_not_collect_a_queue_of_raise_attempts(env, app_cfg, clock):
     from jobpipe.services.collect import queue_raise
 

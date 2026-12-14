@@ -10,13 +10,13 @@ import json
 import logging
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from ..adapters.http import Http
 from ..adapters.sources import ATS_SOURCES, SOURCES, FetchOutcome, SourceContext
 from ..adapters.sources.russian import hh_search_urls, parse_hh_search
 from ..adapters.storage.db import tx
-from ..clock import Clock, iso
+from ..clock import Clock, iso, parse_iso
 from ..config.settings import AppConfig
 from ..domain import states
 from ..domain.job import KIND_RANK, Posting
@@ -36,6 +36,7 @@ HH_CHATS = "hh.chats"                      # read new employer messages in the o
 RAISE_HOLD = "hh.raise.hold_until"         # control flag: no raise look before this time (ISO, UTC), ADR 0041
 RAISE_NOTED = "hh.raise.check_noted"       # control flag "1": the owner heard about this captcha episode
 RAISE_HOLD_H = 4                          # hours raising waits after hh asked for a captcha
+RAISE_EVERY = timedelta(hours=4, minutes=1)  # hh frees a resume this long after its raise (a minute of margin)
 RAISE_GAP_MIN = 25                         # at least this long between two raise attempts (ADR 0039): with the
 #                                            15-minute apply tick, every other tick, about 30 minutes
 WEB_SCAN_URLS = {"hh": hh_search_urls}
@@ -479,7 +480,7 @@ def queue_raise(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> bool:
                     (HH_RAISE,)).fetchone():
         return False
     last = conn.execute("SELECT MAX(created_at) FROM tasks WHERE type = ?", (HH_RAISE,)).fetchone()[0] or ""
-    if last > iso(now - timedelta(minutes=RAISE_GAP_MIN)):
+    if last > iso(now - timedelta(minutes=RAISE_GAP_MIN)) and not _raise_due(conn, now, last):
         return False
     key = f"hh.raise:{now:%Y-%m-%dT%H:%M}"             # an external action: its key is reserved before the task exists
     if not control.SideEffects(conn, clock).plan(key, "hh_raise", {"at": key}):
@@ -487,6 +488,16 @@ def queue_raise(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> bool:
     Queue(conn, clock, cfg.settings.queue).enqueue(
         HH_RAISE, {"platform": "hh", "key": key}, idempotency_key=key, max_attempts=1)
     return True
+
+
+def _raise_due(conn: sqlite3.Connection, now: datetime, last: str) -> bool:
+    """hh frees a resume RAISE_EVERY after its own last raise. True when such a moment has passed and no look was queued
+    since: without this the next look could come half an hour late (2026-12-15, ADR 0045)."""
+    rows = conn.execute("SELECT ts, data_json FROM events WHERE entity = 'hh' AND entity_id = 'resumes' AND "
+                        "kind = 'raised' AND ts > ?", (iso(now - RAISE_EVERY - timedelta(hours=1)),)).fetchall()
+    return any(json.loads(data or "{}").get("raised")
+               and last < iso(parse_iso(ts) + RAISE_EVERY) <= iso(now)
+               for ts, data in rows)
 
 
 def hold_raise(conn: sqlite3.Connection, clock: Clock, notifier: Notifier | None, raised: int | None) -> None:

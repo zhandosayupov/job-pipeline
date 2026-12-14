@@ -155,3 +155,10 @@ def test_backup_keeps_n_and_is_consistent(conn, clock, tmp_path):
     copy = sqlite3.connect(left[-1])
     assert copy.execute("SELECT value FROM control").fetchone()[0] == "0"
     copy.close()
+
+
+def test_the_watchdog_tells_standby_from_a_frozen_loop():
+    from jobpipe.cli import _slept
+
+    assert _slept(75 * 60) is True
+    assert _slept(61) is False
