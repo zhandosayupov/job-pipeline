@@ -295,3 +295,19 @@ def test_todo_hides_companies_whose_application_limit_is_used(app_cfg, clock):
     job(conn, clock, "more", score=70, url=gh + "2")
     job(conn, clock, "beta", score=70, company="Beta", url=gh + "3")
     assert [r["id"] for r in cards.todo_rows(conn, app_cfg)] == ["beta"]
+
+
+def test_protected_command_starts_again_from_the_highest_score(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    low = job(conn, clock, "low", company="IMC", score=60, protected=1)
+    high = job(conn, clock, "high", company="IMC", score=90, protected=1)
+    other = job(conn, clock, "other", score=90)
+    cards.todo_later(conn, clock, high)
+    cards.todo_later(conn, clock, other)
+    assert [r["rowid"] for r in cards.todo_rows(conn, app_cfg, True)] == [low, high]
+    service = BotService(app_cfg, clock)
+    text, _ = service.todo("top", 0, True)
+    assert "Оценка 90/100" in text
+    assert [r["rowid"] for r in cards.todo_rows(conn, app_cfg, True)] == [high, low]
+    assert conn.execute("SELECT json_extract(data_json, '$.later_at') FROM jobs WHERE rowid = ?",
+                        (other,)).fetchone()[0]                  # the /todo queue keeps its own «Позже»

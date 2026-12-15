@@ -202,6 +202,13 @@ def todo_later(conn: sqlite3.Connection, clock: Clock, rowid: int) -> None:
     record_event(conn, clock, entity="job", entity_id=row["id"], kind="later", actor="owner")
 
 
+def todo_restart(conn: sqlite3.Connection, protected: bool) -> None:
+    """Forget every «Позже» of this queue: it starts again from the highest score. /protected does this each time it
+    is called; without it the jobs put off stayed behind lower-scored ones, in the order they were tapped."""
+    conn.execute("UPDATE jobs SET data_json = json_remove(data_json, '$.later_at') WHERE state = 'shortlisted' "
+                 "AND protected = ? AND json_extract(data_json, '$.later_at') IS NOT NULL", (int(protected),))
+
+
 def undo_job_action(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, action: str, rowid: int) -> str:
     """«Вернуть»: take back the last tap while nothing has gone out yet."""
     row = conn.execute("SELECT rowid, * FROM jobs WHERE rowid = ?", (rowid,)).fetchone()

@@ -79,7 +79,7 @@ HELP = (
     "/todo — вакансии, которые ждут решения, по одной в одном сообщении (↩️ Вернуть — отменить)\n"
     "/pending — заявки, которые ждут тебя: отправить / не отправлять / ушла или нет\n"
     "/failures — что не вышло с прошлой сводки (сама сводка приходит с утренним дайджестом, не по одному)\n"
-    "/protected — protected-компании отдельной очередью (в /todo их нет)\n"
+    "/protected — protected-компании отдельной очередью, от высшей оценки (в /todo их нет)\n"
     "/questions — вопросы из форм без ответа в базе, каждый задаётся один раз (🤖 LLM — ответ из базы)\n"
     "📌 Закреплённое сообщение — сводка, обновляется само\n"
     "/status — очередь, запуски, LLM, источники, пауза\n"
@@ -326,7 +326,9 @@ class BotService:
 
         with self._conn() as conn:
             note, undo = "", None
-            if action == "later":
+            if action == "top":                      # the /protected command: from the highest score again
+                cards.todo_restart(conn, protected)
+            elif action == "later":
                 cards.todo_later(conn, self.clock, rowid)
                 row = conn.execute("SELECT company, title FROM jobs WHERE rowid = ?", (rowid,)).fetchone()
                 note, undo = (f"➡️ {row['company']} — {row['title']}: в конец очереди." if row else ""), ("later", rowid)
@@ -746,7 +748,7 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
 
     @dp.message(Command("protected"))
     async def _todo_protected(message: Message) -> None:
-        text, buttons = await _ui(service.todo, "next", 0, True)
+        text, buttons = await _ui(service.todo, "top", 0, True)
         await message.answer(text, reply_markup=_keyboard(buttons) if buttons else None,
                              disable_web_page_preview=True)
 
