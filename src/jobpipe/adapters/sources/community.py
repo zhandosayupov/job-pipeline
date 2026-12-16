@@ -7,6 +7,7 @@ from html.parser import HTMLParser
 
 from ...domain.job import Posting
 from ...services.geo import country_from_location
+from ...services.hn_apply import apply_target
 from ...services.text import clip, html_to_text
 from ..http import Http
 from .base import FetchOutcome, SourceContext, iso_utc
@@ -72,6 +73,7 @@ def parse_hn_comment(c: dict) -> Posting:
         country=country_from_location(location),
         remote=remote,
         posted_at=iso_utc(c.get("created_at")),
+        extra=apply_target(c.get("comment_text") or ""),
     )
 
 

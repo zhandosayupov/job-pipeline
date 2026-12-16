@@ -20,7 +20,7 @@ NOTHING_TO_DO = 3
 # Task types the VM's queue runner handles itself (jobpipe.workers.handlers.HANDLERS); the laptop worker leases the
 # others through the API. tests/test_ops.py fails when this list and HANDLERS differ.
 HANDLED = ("selftest.ok", "selftest.fail", "selftest.sleep", "llm.ping", "inbox.draft", "inbox.reply",
-           "inbox.process", "question.llm")
+           "inbox.process", "question.llm", "apply.email")
 # A run also reaps vanished runs, turns orphaned side effects into unknown ones and sets the `last_run.queue` mark the
 # self-check reads (limit 30 min): never longer than this without one.
 IDLE_FLOOR_S = 300

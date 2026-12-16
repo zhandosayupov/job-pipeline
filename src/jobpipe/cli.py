@@ -127,9 +127,17 @@ def _run(cfg: AppConfig, conn, args) -> int:
                 raise RuntimeError("Gmail is not configured: GMAIL_APP_PASSWORD in secrets.env")
             return factory()
 
+        def smtp(user: str):
+            from .adapters.inbox.smtp import gmail_smtp
+
+            password = cfg.secrets.get("GMAIL_APP_PASSWORD")
+            if not password or not user:
+                raise RuntimeError("Gmail is not configured: GMAIL_APP_PASSWORD in secrets.env")
+            return gmail_smtp(user, password.replace(" ", ""))
+
         runner = Runner(conn, SystemClock(), cfg, HANDLERS, _notifier(cfg),
                         services={"router": lambda: _router_factory(cfg, conn, kb_once())(), "kb": kb_once,
-                                  "mailbox": mailbox})
+                                  "mailbox": mailbox, "smtp": smtp})
         types = args.types.split(",") if args.types else None
         summary = runner.run(max_seconds=args.max_seconds, types=types)
         log.info("queue run finished", extra={"data": summary.__dict__})

@@ -246,7 +246,8 @@ class PolicyCfg(_Model):
     # S4: an application goes to the browser only after the owner approved its CV and letter (S3 card).
     require_cv_approval: bool = True
     # Platforms jobpipe may apply on; others get a "apply manually" note with the link.
-    apply_platforms: list[str] = Field(default_factory=lambda: ["greenhouse", "lever", "ashby", "hh", "generic"])
+    apply_platforms: list[str] = Field(default_factory=lambda: [
+        "greenhouse", "lever", "ashby", "hh", "generic", "email"])
 
 
 # --- llm.yaml ------------------------------------------------------------------------

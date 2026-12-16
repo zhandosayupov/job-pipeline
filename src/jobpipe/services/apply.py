@@ -28,12 +28,12 @@ from pydantic import BaseModel, Field
 from ..clock import Clock, iso
 from ..config.settings import AppConfig
 from ..ports.notifier import Notifier
-from . import app_data, control
+from . import app_data, control, email_apply
 from .app_data import ApplicationData
 from .events import record_event, transition
 from .forms import FormField, Resolution, resolve
 from .kb import KnowledgeBase
-from .policy import ApplyFacts, Route, decide_apply
+from .policy import ApplyFacts, Decision, Route, decide_apply
 from .queue import Queue
 from .text import norm_company
 
@@ -248,7 +248,8 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
         if not cap_allows(conn, clock, cfg, app["id"]):
             continue        # the company's own application limit: only its best jobs, only while slots last
         job = _job(conn, app["id"])
-        platform = platform_of(job["url"], job["source"])
+        target = email_apply.address_of(job)
+        platform = email_apply.PLATFORM if target else platform_of(job["url"], job["source"])
         if host_paused(conn, clock, urlsplit(job["url"]).hostname or ""):
             continue        # it refused us several times today: nothing more goes there until tomorrow
         if platform not in cfg.policy.apply_platforms:
@@ -262,6 +263,10 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
         data.attempt += 1
         _save(conn, app["id"], data)
         transition(conn, clock, "application", app["id"], "filling", expected="ready", actor="apply")
+        if target:                       # no form to fill: decided here, sent by the VM's queue (ADR 0047)
+            _decide_email(conn, clock, cfg, queue, notifier, app["id"], target)
+            out.append(app["id"])
+            continue
         # An earlier attempt's fill task may still be pending (it was deferred or its worker vanished).
         # Left alive, it is filled long after this one and its stale result trips on_fill_result.
         for old in conn.execute(
@@ -275,6 +280,40 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
                       idempotency_key=f"fill:{app['id']}:{data.attempt}", max_attempts=2)
         out.append(app["id"])
     return out
+
+
+def _decide_email(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queue, notifier: Notifier,
+                  app_id: str, target: tuple[str, bool]) -> None:
+    address, plain = target
+    job = _job(conn, app_id)
+    d = decide_apply(cfg.policy, facts_for(conn, clock, cfg, app_id))
+    if d.route is Route.SUBMIT and not plain:
+        d = Decision(Route.ASK, ["the post asks for more than a CV"])
+    data = _app_data(conn, app_id)
+    data.form = {}
+    data.decision = {"route": d.route.value, "reasons": d.reasons}
+    _save(conn, app_id, data)
+    if d.route is Route.SUBMIT:
+        _start_submit(conn, clock, queue, app_id, expected="filling")
+    elif d.route is Route.ASK:
+        rowid = conn.execute("SELECT rowid FROM applications WHERE id = ?", (app_id,)).fetchone()[0]
+        transition(conn, clock, "application", app_id, "awaiting_approval", expected="filling", actor="apply",
+                   data={"reasons": d.reasons})
+        notifier.send(f"✉️ Заявка письмом на {address}: {job['company']} — {job['title']}\n{job['url']}\n"
+                      f"Почему нужен ты: {'; '.join(d.reasons)}. «Отправить» шлёт CV и письмо как есть.",
+                      buttons=[[("🚀 Отправить", f"s:ok:{rowid}"), ("✋ Не отправлять", f"s:no:{rowid}")]])
+    elif d.route is Route.BLOCK:
+        transition(conn, clock, "application", app_id, "withdrawn", expected="filling", actor="apply",
+                   data={"blocked": d.reasons})
+    else:                                  # defer, or a dry run: wait, send nothing
+        data.deferred_until = iso(clock.now() + timedelta(hours=12))
+        _save(conn, app_id, data)
+        transition(conn, clock, "application", app_id, "ready", expected="filling", actor="apply",
+                   data={"deferred": d.reasons})
+        if d.route is Route.DRY_RUN:
+            _notice_once(conn, clock, notifier, "email.dry_noted",
+                         f"✉️ Есть отклики письмом (первый на {address}), но для почты включён dry run: "
+                         "ничего не отправлено. Включить отправку: /dryrun email off")
 
 
 # --- 2. resolve the scanned form ----------------------------------------------------------------
@@ -425,6 +464,10 @@ def _start_submit(conn, clock, queue: Queue, app_id: str, expected: str) -> bool
     data.submit_attempt += 1  # a returned form may be approved again
     _save(conn, app_id, data)
     transition(conn, clock, "application", app_id, "submitting", expected=expected, actor="apply")
+    if data.platform == email_apply.PLATFORM:
+        queue.enqueue(email_apply.EMAIL, {"app_id": app_id}, idempotency_key=f"submit:{app_id}:{data.submit_attempt}",
+                      max_attempts=1)
+        return True
     queue.enqueue(SUBMIT, {"app_id": app_id, "platform": data.platform, "url": form_url(_job(conn, app_id)),
                            "title": _job(conn, app_id)["title"],
                            "manifest_hash": data.form.get("hash")},
@@ -537,7 +580,7 @@ def retry_unknown(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig | None,
     if cfg is None or cfg.policy.interrupted_submits != "retry":
         return False
     data = _app_data(conn, app_id)
-    if data.unknown_retries >= 1:
+    if data.platform == email_apply.PLATFORM or data.unknown_retries >= 1:       # a letter is never sent twice
         return False
     data.unknown_retries += 1
     data.clear("form", "decision", "changed_refills")
@@ -1003,8 +1046,8 @@ def heal_lost_submits(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, no
     for row in conn.execute(
             "SELECT a.id, (SELECT max(e.ts) FROM events e WHERE e.entity = 'application' AND e.entity_id = a.id "
             "AND e.to_state = 'submitting') AS since FROM applications a WHERE a.state = 'submitting' AND NOT EXISTS ("
-            "SELECT 1 FROM tasks t WHERE t.type = ? AND t.status IN ('pending', 'running') "
-            "AND json_extract(t.payload_json, '$.app_id') = a.id)", (SUBMIT,)).fetchall():
+            "SELECT 1 FROM tasks t WHERE t.type IN (?, ?) AND t.status IN ('pending', 'running') "
+            "AND json_extract(t.payload_json, '$.app_id') = a.id)", (SUBMIT, email_apply.EMAIL)).fetchall():
         app_id, since = row["id"], row["since"]
         if not since or since >= cutoff:
             continue
