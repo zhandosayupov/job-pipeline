@@ -1,0 +1,10 @@
+[Unit]
+Description=jobpipe: schedule applications for the worker, round the clock: the worker works whenever the laptop is on (the owner, 2026-12-05)
+
+[Timer]
+OnCalendar=*:00/15
+RandomizedDelaySec=120
+Persistent=false
+
+[Install]
+WantedBy=timers.target

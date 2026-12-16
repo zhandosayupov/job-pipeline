@@ -1,0 +1,28 @@
+[Unit]
+Description=jobpipe resident Telegram bot and /healthz
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jobpipe
+Group=jobpipe
+Environment=JOBPIPE_HOME=/var/lib/jobpipe
+Environment=JOBPIPE_SECRETS=/etc/jobpipe/secrets.env
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/jobpipe
+ExecStart=/opt/jobpipe/.venv/bin/jobpipe bot
+Restart=always
+RestartSec=10
+# Its working set is ~330 MB (importing aiogram alone is 163 MB). The old 200M cap kept ~130 MB in swap and
+# re-faulted it: memory.events max 976 and 53k anonymous refaults in the first 28 minutes (2026-12-13), the API
+# answering the laptop worker with ReadTimeouts (ADR 0040).
+MemoryMax=400M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/jobpipe
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

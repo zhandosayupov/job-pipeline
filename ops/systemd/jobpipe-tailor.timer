@@ -1,0 +1,9 @@
+[Unit]
+Description=jobpipe: tailor application drafts every 5 minutes, around the clock (stops at the LLM quota)
+
+[Timer]
+OnCalendar=*-*-* *:0/5:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
