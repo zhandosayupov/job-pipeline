@@ -263,8 +263,8 @@ class SideEffects:
             rows = self.conn.execute(
                 "SELECT s.key FROM side_effects s LEFT JOIN runs r ON r.id = s.run_id "
                 "WHERE s.status = 'planned' AND (r.id IS NULL OR r.status != 'running') "
-                "AND NOT (s.kind = 'submit' AND EXISTS (SELECT 1 FROM tasks t WHERE t.type = 'apply.submit' "
-                "AND t.status IN ('pending', 'running') "
+                "AND NOT (s.kind = 'submit' AND EXISTS (SELECT 1 FROM tasks t "
+                "WHERE t.type IN ('apply.submit', 'apply.email') AND t.status IN ('pending', 'running') "
                 "AND json_extract(t.payload_json, '$.app_id') = json_extract(s.data_json, '$.app_id')))"
             ).fetchall()
             keys = [r["key"] for r in rows]

@@ -5,6 +5,7 @@ import time
 
 from pydantic import BaseModel
 
+from ..services import email_apply
 from ..services.events import record_event
 from ..services.queue import Task
 from .runner import Handler, HandlerContext
@@ -100,7 +101,17 @@ def question_llm(task: Task, ctx: HandlerContext) -> None:
                            ctx.services["kb"]())
 
 
+def apply_email(task: Task, ctx: HandlerContext) -> None:
+    """The one message of an application by e-mail (ADR 0047)."""
+    kb = ctx.services["kb"]()
+    user = ctx.cfg.settings.inbox.gmail_user or (kb.profile.email if kb else None)
+    ctx.guard()
+    email_apply.send(ctx.conn, ctx.clock, kb, ctx.notifier, lambda: ctx.services["smtp"](user), ctx.side_effects,
+                     task.payload["app_id"], user, ctx.guard)
+
+
 HANDLERS: dict[str, Handler] = {
+    "apply.email": apply_email,
     "selftest.ok": selftest_ok,
     "selftest.fail": selftest_fail,
     "selftest.sleep": selftest_sleep,

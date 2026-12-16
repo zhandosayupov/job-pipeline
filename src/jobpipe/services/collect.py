@@ -282,6 +282,8 @@ class Collector:
             return False
         if p.source == "arbeitnow":
             url = deeplink.employer_link(self.http, p.url, self._boards)
+        elif p.source == "hn":                  # the post's own apply link (ADR 0047)
+            url = (p.extra or {}).get("apply_url")
         elif p.source in deeplink.SOURCES:
             url = deeplink.find(self.http, p.company, p.title, p.description, p.url, self._boards)
         else:
