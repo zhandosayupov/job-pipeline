@@ -274,12 +274,18 @@ class Collector:
             )
 
     def _deep_link(self, p: Posting) -> bool:
-        """An aggregator the worker cannot apply through (himalayas, jobicy): the job's page on the employer's
-        own board, when one is there. True when that page is a job already collected: this one is dropped."""
+        """The job's application page on the employer's side: for an aggregator the worker cannot apply through
+        (himalayas, jobicy, ADR 0042) and behind arbeitnow's «Apply» link (ADR 0046). True when that page is a job
+        already collected: this one is dropped."""
         scfg = self.cfg.sources.sources.get(p.source)
-        if p.source not in deeplink.SOURCES or (scfg is not None and not scfg.params.get("deep_link", True)):
+        if scfg is not None and not scfg.params.get("deep_link", True):
             return False
-        url = deeplink.find(self.http, p.company, p.title, p.description, p.url, self._boards)
+        if p.source == "arbeitnow":
+            url = deeplink.employer_link(self.http, p.url, self._boards)
+        elif p.source in deeplink.SOURCES:
+            url = deeplink.find(self.http, p.company, p.title, p.description, p.url, self._boards)
+        else:
+            return False
         if url is None:
             return False
         other = self.conn.execute("SELECT id FROM jobs WHERE url = ? AND id != ?", (url, p.id)).fetchone()
