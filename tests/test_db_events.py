@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 
@@ -55,3 +56,21 @@ def test_application_idempotency_key_is_unique(conn, clock):
     create_entity(conn, clock, "application", "a1", columns={"job_id": "j1", "idempotency_key": "apply:imc:1"})
     with pytest.raises(Exception, match="UNIQUE"):
         create_entity(conn, clock, "application", "a2", columns={"job_id": "j1", "idempotency_key": "apply:imc:1"})
+
+
+def test_a_new_connection_reads_while_another_one_is_writing(tmp_path):
+    """2026-12-16: connect() set auto_vacuum every time, which needs the write lock: while collect wrote, the bot
+    and the worker API could not even open the database."""
+    from jobpipe.adapters.storage.db import connect, open_db, tx
+
+    path = tmp_path / "x.db"
+    writer = open_db(path)
+    assert writer.execute("PRAGMA auto_vacuum").fetchone()[0] == 2       # a new database still gets it
+    with tx(writer):
+        writer.execute("DELETE FROM events")
+        started = time.monotonic()
+        reader = connect(path)
+        assert reader.execute("SELECT count(*) FROM jobs").fetchone()[0] == 0
+        assert time.monotonic() - started < 5
+        reader.close()
+    writer.close()

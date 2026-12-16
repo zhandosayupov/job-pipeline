@@ -25,7 +25,11 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=30000")
     # Must precede the first CREATE TABLE to take effect; retention then reclaims space with
     # `PRAGMA incremental_vacuum` instead of a full VACUUM (which needs 2x disk).
-    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+    # Only while the file is still empty: setting it takes the write lock even when nothing changes, so every
+    # new connection waited for whoever was writing and failed after 30 s. All 35 «database is locked» errors of
+    # the bot and the worker API in the 72 h to 2026-12-16 came from this line.
+    if conn.execute("PRAGMA page_count").fetchone()[0] == 0:
+        conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
