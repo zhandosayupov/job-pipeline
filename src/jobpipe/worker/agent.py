@@ -20,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -41,6 +42,15 @@ RAISE_CHALLENGE_FRAME = "iframe[src*=captcha i], iframe[title*=captcha i], ifram
 
 OWNER_AWAY_S = 300            # no keyboard or mouse this long: nobody can solve a captcha now
 TASK_BUDGET_S = 540           # the VM takes a task back 600 s after leasing it: never wait for the owner past that
+
+
+def profile_of(acfg, platform: str, url: str) -> str:
+    """The browser profile a task opens in: the signed-in one only for the sites that need a sign-in."""
+    if not acfg.open_profile:
+        return platform
+    host = (urlsplit(url).hostname or "").lower()
+    signed_in = any(host == h or host.endswith("." + h) for h in acfg.login_hosts)
+    return platform if signed_in else acfg.open_profile
 
 
 @dataclass
@@ -309,7 +319,7 @@ class Worker:
                 {"clicked": False, "error": f"no applier for {platform}"}
             return self.core.result(task, kind, res, None)
         try:
-            page = self.page_factory(platform)
+            page = self.page_factory(profile_of(acfg, platform, task.get("url") or ""))
         except Exception as e:   # no browser (Playwright missing or broken): nothing was opened or sent
             log.exception("browser did not start")
             err = f"browser did not start: {plain_error(e)}"

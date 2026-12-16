@@ -2864,3 +2864,14 @@ def test_hh_translations_are_not_a_code_prompt_and_its_picture_captcha_is_a_capt
     assert not Applier(cfg, page).asks_for_code()
     assert Applier(cfg, FakePage("<p>Введите код подтверждения</p>")).asks_for_code()
     assert CAPTCHA_TEXT.search("Чтобы подтвердить, что вы не робот,\xa0введите текст с картинки:")
+
+
+def test_the_signed_in_profile_opens_only_the_sites_that_need_a_sign_in():
+    from jobpipe.worker.agent import profile_of
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms
+    assert profile_of(cfg["generic"], "generic", "https://www.linkedin.com/jobs/view/1") == "generic"
+    assert profile_of(cfg["generic"], "generic", "https://career.habr.com/vacancies/1") == "generic"
+    assert profile_of(cfg["generic"], "generic", "https://www.arbeitnow.com/jobs/companies/a/b") == "web"
+    assert profile_of(cfg["generic"], "generic", "https://notlinkedin.com/x") == "web"
+    assert profile_of(cfg["hh"], "hh", "https://hh.kz/vacancy/1") == "hh"

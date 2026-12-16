@@ -48,6 +48,10 @@ _WIDGET = re.compile(r'<div[^>]*class="[^"]*\b(g-recaptcha|h-captcha|cf-turnstil
 
 class ApplierCfg(BaseModel):
     name: str
+    # The platform's own profile (its sign-ins) is for these sites only; every other site opens in `open_profile`
+    # (the owner, 2026-12-16: keep the signed-in profile for the sites that need it). Empty: one profile for all.
+    login_hosts: list[str] = Field(default_factory=list)
+    open_profile: str = ""
     url_suffix: str = ""                                          # appended to the job URL to reach the form
     reveal_clicks: list[str] = Field(default_factory=list)       # e.g. hh: the "Откликнуться" button
     form_html_selector: str | None = None                        # reserved: scan a sub-tree only
