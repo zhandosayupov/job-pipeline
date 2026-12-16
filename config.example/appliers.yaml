@@ -48,6 +48,9 @@ platforms:
   # you use in this profile: .venv\Scripts\jobpipe worker --login generic --login-url <site>
   generic:
     follow_apply_links: true
+    # profiles/generic keeps your sign-ins and opens these sites only; the rest open in profiles/web
+    login_hosts: [linkedin.com, habr.com, wellfound.com, ycombinator.com, jobicy.com, getmatch.ru]
+    open_profile: web
     host_suffixes: {"jobs.lever.co": "/apply", "ashbyhq.com": "/application"}
     # Recruitee's tab in the page's language too (Dutch, German, French; 2026-12-14)
     reveal_hidden_form: "button:text-is('Apply'), button:text-is('Apply now'), button:text-is('Apply for this job'), button:text-is('Solliciteren'), button:text-is('Bewerben'), button:text-is('Jetzt bewerben'), button:text-is('Postuler')"
