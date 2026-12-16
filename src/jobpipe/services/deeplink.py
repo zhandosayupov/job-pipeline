@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from html import unescape
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..adapters.http import Blocked, FetchError, Http
 
@@ -77,6 +78,37 @@ def pick(title: str, description: str, jobs: list[tuple[str, str, str]]) -> str 
         if share > best:
             best, url = share, other_url
     return url if best >= SAME_JOB else None
+
+
+# Where arbeitnow's «Apply» may send us: hosts whose application form the worker knows. Anywhere else (a company's own
+# careers page) the listing URL is kept and the worker follows its link as before.
+ATS_HOSTS = ("greenhouse.io", "lever.co", "ashbyhq.com", "recruitee.com")
+_TRACKING = re.compile(r"^(utm_\w+|source|ref)$")
+
+
+def is_arbeitnow(url: str) -> bool:
+    return bool(re.match(r"https://www\.arbeitnow\.[a-z.]+/jobs/companies/", url or ""))
+
+
+def employer_link(http: Http, listing_url: str, cache: dict) -> str | None:
+    """arbeitnow's own «Apply» link (`<listing>/apply`) redirects to the employer's form for most jobs; the rest are
+    filled on arbeitnow itself. Read at collect time (ADR 0046): in the worker's browser that hop hung for 30 s."""
+    if not is_arbeitnow(listing_url) or cache.get(("refused", "arbeitnow")):
+        return None
+    try:
+        target = http.redirect_target(listing_url.split("?")[0].rstrip("/") + "/apply")
+    except Blocked as e:
+        log.warning("deeplink: arbeitnow refused (%s)", str(e)[:120])
+        cache[("refused", "arbeitnow")] = True
+        return None
+    except FetchError:
+        return None
+    parts = urlsplit(target or "")
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not any(host == h or host.endswith("." + h) for h in ATS_HOSTS):
+        return None
+    query = urlencode([(k, v) for k, v in parse_qsl(parts.query) if not _TRACKING.match(k)])
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
 
 
 def find(http: Http, company: str, title: str, description: str, listing_url: str,

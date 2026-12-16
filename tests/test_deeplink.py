@@ -108,3 +108,34 @@ def test_collect_replaces_an_aggregator_link_and_drops_the_second_copy(app_cfg, 
     assert rows["himalayas:1"]["url"] == "https://jobs.ashbyhq.com/acme/1/application"
     assert json.loads(rows["himalayas:1"]["data_json"])["listing_url"] == listing
     assert (rows["jobicy:1"]["state"], rows["jobicy:1"]["drop_rule"]) == ("dropped", "duplicate")
+
+
+def test_arbeitnow_apply_redirect_gives_the_employers_form():
+    import httpx
+
+    from jobpipe.adapters.http import Http
+
+    targets = {"a": "https://jobs.lever.co/acme/1/apply?utm_source=arbeitnow.fr&lever-source=x",
+               "b": "https://careers.acme.example/jobs/2", "c": None}
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        key = request.url.path.split("/")[-2]
+        if key == "d":
+            return httpx.Response(429)
+        return httpx.Response(302, headers={"location": targets[key]}) if targets[key] else httpx.Response(200)
+
+    http = Http(httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True), sleep=lambda s: None)
+    base, cache = "https://www.arbeitnow.fr/jobs/companies/acme/", {}
+    assert deeplink.employer_link(http, base + "a", cache) == "https://jobs.lever.co/acme/1/apply?lever-source=x"
+    assert deeplink.employer_link(http, base + "b", cache) is None         # not a form the worker knows
+    assert deeplink.employer_link(http, base + "c", cache) is None         # filled on arbeitnow itself
+    assert not any("lever.co" in u or "acme.example" in u for u in seen)   # the redirect is read, not followed
+    assert deeplink.employer_link(http, "https://jobicy.com/jobs/1", cache) is None
+    assert deeplink.employer_link(http, base + "d", cache) is None
+    n = len(seen)
+    assert deeplink.employer_link(http, base + "a", cache) is None         # refused once: not asked again
+    assert len(seen) == n

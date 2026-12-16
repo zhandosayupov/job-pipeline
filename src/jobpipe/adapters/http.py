@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 import urllib.robotparser
 from collections.abc import Callable
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -63,6 +63,22 @@ class Http:
 
     def get_text(self, url: str, params: dict | None = None) -> str:
         return self._get(url, params).text
+
+    def redirect_target(self, url: str) -> str | None:
+        """Where `url` redirects to, without going there; None when it answers with a page of its own.
+        Same robots, pacing and refusal rules as GET, one attempt."""
+        if not self._allowed(url):
+            raise Blocked(f"robots.txt disallows {url}")
+        host = urlsplit(url).netloc
+        self._pace(host)
+        try:
+            resp = self.client.get(url, headers=self.headers, timeout=self.timeout_s, follow_redirects=False)
+        except httpx.HTTPError as e:
+            raise FetchError(f"{url}: {type(e).__name__}") from e
+        if resp.status_code in (401, 403, 429):
+            raise Blocked(f"HTTP {resp.status_code} from {host}")
+        location = resp.headers.get("location")
+        return urljoin(url, location) if 300 <= resp.status_code < 400 and location else None
 
     def post_json(self, url: str, body: dict):
         """A read-only search API that takes its query as a POST body (Workday). Same robots, pacing,
