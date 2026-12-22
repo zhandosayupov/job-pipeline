@@ -89,8 +89,8 @@ Ideas and decisions parked on purpose. Each item becomes an ADR or a sprint task
   content and fetch descriptions only for postings that pass the title rules and are new.
 - **VM memory, next steps (ADR 0040)**: the resident bot is ~330 MB, of which importing aiogram is 163 MB:
   talk to the Bot API with httpx (already a dependency) and drop aiogram (~-140 MB; `bot/app.py`, ~965 lines).
-  The 410 MB peak of `collect` is the Greenhouse item above. A watchdog for the laptop's ssh tunnel (a hung
-  forward keeps ssh alive while no data flows; today the fix is to stop the ssh child, the keeper restarts it).
+  The 410 MB peak of `collect` is the Greenhouse item above. ~~A watchdog for the laptop's ssh tunnel~~:
+  done (ADR 0048).
 
 ## Production
 

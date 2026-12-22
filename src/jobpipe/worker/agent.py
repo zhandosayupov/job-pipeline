@@ -34,7 +34,11 @@ _STATE = re.compile(r'<template[^>]*id="HH-Lux-InitialState"[^>]*>.*?</template>
 _CAPTCHA = re.compile(r"captcha|Подтвердите, что вы не робот|не робот", re.I)
 
 
-RAISE_BUTTON = "[data-qa=resume-update-button]"   # hh «Поднять в поиске» on a resume
+RAISE_BUTTON = "[data-qa~=resume-update-button]"   # hh «Поднять в поиске» on a resume
+# hh's «Войти» in the page header, and «Страница доступна соискателям» in place of the resume list. ~= matches one word
+# of the attribute: hh now writes data-qa="login mainmenu_loginButton" (ADR 0048).
+HH_SIGNED_OUT = "[data-qa~=mainmenu_loginButton], [data-qa~=role-forbidden-page]"
+HH_LOGIN_NEEDED = "sign in to hh needed"
 RAISE_MAX = 10                                     # clicks in one look
 RAISE_REACT_S = 10                                 # how long a click gets to show its effect
 RAISE_CHECK = "hh asks to confirm you are not a robot (its captcha page): stopped, nothing bypassed"
@@ -76,7 +80,9 @@ class Core:
                                              headers={"Authorization": f"Bearer {cfg.token}"})
 
     def heartbeat(self, info: dict) -> dict:
-        return self.client.post("/worker/heartbeat", json={"worker": self.cfg.worker_id, "info": info}).json()
+        r = self.client.post("/worker/heartbeat", json={"worker": self.cfg.worker_id, "info": info})
+        r.raise_for_status()        # a 500 is «core unreachable», not a JSONDecodeError about its plain text
+        return r.json()
 
     def lease(self, wait: float = 25) -> dict | None:
         params = {"worker": self.cfg.worker_id, "wait": wait}
@@ -208,8 +214,8 @@ class Worker:
             page = self.page_factory("hh")
             page.goto("https://hh.kz/chat")
             page.wait(3)
-            if page.exists("[data-qa=mainmenu_loginButton]") or "/account/login" in page.url():
-                err = "sign in to hh needed"
+            if hh_signed_out(page):
+                err = HH_LOGIN_NEEDED
             else:
                 for chat_id in (page.eval_json(HH_UNREAD_CHATS_JS) or [])[:10]:
                     page.goto(f"https://hh.kz/chat/{chat_id}")
@@ -265,8 +271,8 @@ class Worker:
             page = self.page_factory("hh")
             page.goto("https://hh.kz/applicant/resumes")
             page.wait(2)
-            if page.exists("[data-qa=mainmenu_loginButton]") or "/account/login" in page.url():
-                err = "sign in to hh needed"
+            if hh_signed_out(page):
+                raised, err = 0, HH_LOGIN_NEEDED        # nothing was clicked: a known outcome, not an unknown one
             elif "/applicant/" not in page.url():       # hh answered the page itself with its check
                 raised, check, err = 0, True, RAISE_CHECK
             else:
@@ -285,7 +291,7 @@ class Worker:
                                     page.url().split("?")[0][:80])
                         break
                     if outcome == "login":
-                        err = "sign in to hh needed (hh asked after a click)"
+                        err = f"{HH_LOGIN_NEEDED} (hh asked after a click)"
                         break
                     if outcome == "nothing":
                         err = f"hh did not react to a raise click within {RAISE_REACT_S} s: stopped, not repeated"
@@ -411,7 +417,7 @@ class Worker:
     def _click(self, task, applier, page, shot) -> dict:
         """The form is filled and checked: a last look, the pause flag, the click, the outcome."""
         self.sleep(human_pause(self.rng, 0, 2))     # a last look at the form before sending
-        if self.core.heartbeat({"state": "about to submit"}).get("paused"):
+        if self._paused_now():
             return self.core.result(task, "submit", {"clicked": False, "error": "paused before the click"}, shot)
         self._clicking = True
         self._code_since = datetime.now(UTC).isoformat()   # code mails must be newer than the click
@@ -441,6 +447,17 @@ class Worker:
         if not confirmed and applier.asks_for_code():
             res["error"] = "e-mail verification code not entered: the application is NOT sent"
         return self.core.result(task, "submit", res, shot)
+
+    def _paused_now(self) -> bool:
+        """The pause flag right before the click. A VM that is busy for a moment gets three tries; if it stays silent
+        the error goes up, and the form is reported as not sent: no answer never means «not paused»."""
+        for wait in (5, 15):
+            try:
+                return bool(self.core.heartbeat({"state": "about to submit"}).get("paused"))
+            except httpx.HTTPError as e:
+                log.warning("pause check before the click: %s, asking again", type(e).__name__)
+                self.sleep(wait)
+        return bool(self.core.heartbeat({"state": "about to submit"}).get("paused"))
 
     def _wait_code(self, applier: Applier, task: dict) -> bool:
         """The site wants the e-mailed code. The VM looks it up in the mailbox (only mail newer than
@@ -610,6 +627,10 @@ class Worker:
             except Exception:
                 log.exception("worker loop error")
                 self.sleep(30)
+
+
+def hh_signed_out(page: Page) -> bool:
+    return "/account/login" in page.url() or page.exists(HH_SIGNED_OUT)
 
 
 _CLICK_HAPPENED = re.compile(r"performing \w+ action|\w+ action done|scheduled navigations|navigations have finished")

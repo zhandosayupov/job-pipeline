@@ -35,7 +35,7 @@ from ..domain.errors import StaleState
 from ..services import apply as ap
 from ..services import control, mute
 from ..services.app_data import ApplicationData
-from ..services.collect import HH_CHATS, HH_RAISE, WEB_SCAN, end_raise_episode, hold_raise
+from ..services.collect import HH_CHATS, HH_RAISE, WEB_SCAN, end_raise_episode, hold_raise, note_hh_login
 from ..services.forms import FormField
 from ..services.queue import Queue
 
@@ -329,6 +329,7 @@ class WorkerAPI:
                 record_event(conn, self.clock, entity="hh", entity_id="chats", kind="read", actor="worker",
                              data={"chats": r.get("chats"), "stored": out["stored"],
                                    "error": (r.get("error") or "")[:200]})
+                note_hh_login(conn, self.clock, self.notifier, r.get("error") or "")
                 q.complete(task_id)
                 return {"outcome": "ok", **out}
             if kind == "raise":
@@ -340,6 +341,7 @@ class WorkerAPI:
                 if r.get("raised") or r.get("error"):       # a look that found nothing free is no news (ADR 0039)
                     record_event(conn, self.clock, entity="hh", entity_id="resumes", kind="raised", actor="worker",
                                  data={"raised": r.get("raised"), "error": (r.get("error") or "")[:200]})
+                note_hh_login(conn, self.clock, self.notifier, r.get("error") or "")
                 if r.get("captcha"):                        # hh wants a captcha: stop, tell the owner once (ADR 0041)
                     hold_raise(conn, self.clock, self.notifier, r.get("raised"))
                 elif r.get("raised"):

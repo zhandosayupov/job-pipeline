@@ -34,6 +34,7 @@ WEB_SCAN = "scan.web"                      # leased by the laptop worker only (n
 HH_RAISE = "hh.raise"                      # «Поднять в поиске» on the owner's hh resumes (each once in 4 h, hh's rule)
 HH_CHATS = "hh.chats"                      # read new employer messages in the owner's hh chats (ADR 0034)
 RAISE_HOLD = "hh.raise.hold_until"         # control flag: no raise look before this time (ISO, UTC), ADR 0041
+HH_LOGIN_NOTED = "login.noted.hh.kz"       # control flag: when the owner last heard that hh signed the worker out
 RAISE_NOTED = "hh.raise.check_noted"       # control flag "1": the owner heard about this captcha episode
 RAISE_HOLD_H = 4                          # hours raising waits after hh asked for a captcha
 RAISE_EVERY = timedelta(hours=4, minutes=1)  # hh frees a resume this long after its raise (a minute of margin)
@@ -523,6 +524,28 @@ def hold_raise(conn: sqlite3.Connection, clock: Clock, notifier: Notifier | None
                       + f" Ничего не обхожу: подъём на паузе на {RAISE_HOLD_H} ч. Резюме можно поднять руками "
                       "(hh.kz → «Мои резюме»); hh там же предлагает своего бота-подъёмщика: кнопка «Пусть поднимает "
                       "бот» после ручного подъёма.")
+
+
+def note_hh_login(conn: sqlite3.Connection, clock: Clock, notifier: Notifier | None, error: str) -> None:
+    """hh signed the worker out (seen 2026-12-15): resumes are not raised, chats are not read and nothing can be sent
+    until the owner signs in, so the owner hears it, once a day while it lasts (ADR 0048). An `error` without the
+    sign-in clears the mark only when the page was really read, which is an empty error."""
+    if not error:
+        if control.get_flag(conn, HH_LOGIN_NOTED, ""):
+            control.set_flag(conn, clock, HH_LOGIN_NOTED, "", actor="worker")
+        return
+    if not error.startswith("sign in to hh needed"):
+        return
+    last = control.get_flag(conn, HH_LOGIN_NOTED, "") or ""
+    if last and last >= iso(clock.now() - timedelta(hours=24)):
+        return
+    if notifier is not None and notifier.send(
+            "🔑 hh вышел из аккаунта в браузере воркера: резюме не поднимаются, чаты не читаются, отклики не уходят.\n"
+            "Войди на ноутбуке, PowerShell в папке проекта, по очереди:\n"
+            "Disable-ScheduledTask jobpipe-worker; Stop-ScheduledTask jobpipe-worker\n"
+            ".venv\\Scripts\\jobpipe worker --login hh --login-url https://hh.kz/account/login\n"
+            "Enable-ScheduledTask jobpipe-worker; Start-ScheduledTask jobpipe-worker"):
+        control.set_flag(conn, clock, HH_LOGIN_NOTED, iso(clock.now()), actor="worker")
 
 
 def end_raise_episode(conn: sqlite3.Connection, clock: Clock) -> None:

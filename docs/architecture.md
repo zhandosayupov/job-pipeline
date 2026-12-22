@@ -378,3 +378,4 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0042](adr/0042-deep-links-from-public-job-boards.md) | a himalayas or jobicy job opens on the employer's public Greenhouse/Lever/Ashby board when the same job is there |
 | [0043](adr/0043-truth-gate-honest-gaps.md) | the truth gate passes honest gap lists, the job's own name and a restated factor; a letter quoting its prompt is blocked |
 | [0044](adr/0044-llm-never-picks-an-option.md) | the LLM never picks a form option on its own; unbacked saved answers are set aside |
+| [0048](adr/0048-signed-out-hh-hung-tunnel-short-retention.md) | a signed-out hh is told to the owner, a hung ssh tunnel is restarted, retention writes in short transactions |
