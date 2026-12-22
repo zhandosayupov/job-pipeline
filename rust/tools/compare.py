@@ -501,8 +501,9 @@ def parity(args, base: str, site: Site, work: Path) -> int:
                     print(f"  DIFFERENT {what}: python {len(x)}, rust {len(y)}")
                     for one, two in [(a, b) for a, b in zip(x, y, strict=False) if a != b][:3]:
                         print(f"    python {one}\n    rust   {two}")
-            print(f"{r['out'].rstrip()}\n({len(r['requests'])} requests, {len(r['told'])} messages to the owner; CPU s and "
-                  f"peak MB: python {p['cpu']:.1f}, {p['mb']:.0f}; rust {r['cpu']:.1f}, {r['mb']:.0f})", flush=True)
+            print(r["out"].rstrip())
+            print(f"({len(r['requests'])} requests, {len(r['told'])} messages to the owner; CPU s and peak MB: "
+                  f"python {p['cpu']:.1f}, {p['mb']:.0f}; rust {r['cpu']:.1f}, {r['mb']:.0f})", flush=True)
             bad += compare(db_of(homes["python"]), db_of(homes["rust"]), f"{kind} filters, {label}")
     return bad
 
