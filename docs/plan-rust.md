@@ -10,7 +10,7 @@ counts because `collect` hits its limit every run. Lines are of the Python code;
 | stage | what | Python lines | memory now | state |
 |---|---|---|---|---|
 | 1 | Foundation (config, SQLite, events, pause and runs, HTTP, notifier, log) and `collect` for Greenhouse | ~1,700 | the known peak of `collect`, 450 MB | done, not switched |
-| 2 | The other sources, deep links, hh scan queueing; then `run collect` is all Rust | ~1,300 | the rest of `collect`, not measured apart | ported, not switched ([ADR 0050](adr/0050-engine-per-source.md)) |
+| 2 | The other sources, deep links, hh scan queueing; then `run collect` is all Rust | ~1,300 | the rest of `collect`: 150 MB on the laptop, not measured on the VM | ported, not switched ([ADR 0050](adr/0050-engine-per-source.md)) |
 | 3 | Queue, LLM router, `label`; the small commands: `selfcheck`, `retention`, `digest`, `backup` | ~2,000 | 40-60 MB for seconds, 400 times a day; `backup` 410, `retention` 264 once a day | |
 | 4 | The bot with the worker API, cards, questions, dashboard | ~4,000 | **207 MB all day** | |
 | 5 | `tailor`, `inbox`, `apply` with policy, truth gate, forms, mail | ~4,500 | 40 MB for seconds; the 263 MB peak is tectonic, which stays | |

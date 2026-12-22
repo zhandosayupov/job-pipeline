@@ -25,6 +25,27 @@ After the owner's yes, for each step:
 
 The Python release that knows `engine` must be on the VM first: the config refuses fields it does not know.
 
+## Measured
+All 13 sources with recorded real answers (2026-12-23), the whole command, the same laptop and method as in ADR 0049.
+Usual run: 52,000 jobs stored, 1 listed job in 50 new, median of 3. First run: an empty database, measured once.
+
+| | peak MB | CPU s | wall s |
+|---|---|---|---|
+| usual run, Python | 252.4 | 10.38 | 13.54 |
+| usual run, Python with one query changed (PR 175) | 252.4 | 4.72 | 6.53 |
+| usual run, Rust | 29.0 | 3.40 | 4.90 |
+| first run, Python | 285.4 | 89.72 | 110.37 |
+| first run, Rust | 63.6 | 30.42 | 46.99 |
+| usual run without Greenhouse, Python | 150.1 | 3.78 | 6.53 |
+| the same with one query changed | 150.5 | 2.24 | 3.44 |
+| usual run without Greenhouse, Rust | 27.8 | 2.05 | 2.61 |
+
+* With PR 175 merged, Rust saves little CPU: 1.4 times on all sources, a tenth without Greenhouse. The gain is memory.
+* Moving only Greenhouse leaves Python's `collect` at 150 MB. The full gain needs all sources moved.
+* With open filters, guessed employer boards are kept in memory for the whole run (479 MB in Rust, 969 in Python on
+  an empty database). The example filters let few such jobs through. Real filters were not measured.
+* Nothing was measured on the VM.
+
 ## Consequences
 * Dedupe keeps the source that came first. When the two versions share the sources, "first" is the order of the two
   units, not of the file. A company's own board still beats an aggregator whichever came first.
