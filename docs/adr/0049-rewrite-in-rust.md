@@ -43,15 +43,7 @@ both whole commands on the same boards and compares every table, the output and 
 **Not ported:** the captcha solver. No new way around a refusal: 401, 403, 429 and robots.txt stop the source as before.
 
 ## Switching a part, and back
-Nothing is switched by this ADR. For Greenhouse, after the owner's yes:
-1. CI builds the binary (never the VM); it is copied to the VM. `jobpipe-rs check` reads the config and the schema
-   version and writes nothing.
-2. `greenhouse: {enabled: false}` in the VM's `sources.yaml` makes Python's `collect` skip it. A unit of its own
-   (a second `ExecStart` would not run after a failed first one) starts `jobpipe-rs run collect --sources greenhouse`
-   on the same schedule, under the same lock.
-3. The self-check looks only at enabled sources, so **it must first learn that Rust runs this one**; otherwise a
-   Greenhouse that stopped would go unnoticed.
-4. Back: `enabled: true` and stop the new timer. The rows are the same, so there is no data to convert.
+Nothing is switched by this ADR. How a source is switched, and back: [ADR 0050](0050-engine-per-source.md).
 
 A release with a new migration must ship the matching Rust binary with it; until then the old one refuses to start.
 
@@ -87,8 +79,7 @@ What these numbers do not say:
 * Known differences, all on input that real boards did not contain: a lone surrogate in JSON, digits other than 0-9 in
   "N years", and a limit on regex backtracking (logged when hit). Rust does not refresh the pinned dashboard after
   a run; the queue does within five minutes.
-* `run collect` without `--sources`, `--dry-run` and every source except Greenhouse are Python only. The Rust binary
-  refuses them instead of doing part of the work.
+* `--dry-run` is Python only. The Rust binary refuses it.
 
 ## Check after a switch
 The "Consumed" journal lines of both collect units (memory peak, CPU), `source_runs` for Greenhouse against the days

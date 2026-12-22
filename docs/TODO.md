@@ -88,6 +88,9 @@ The rewrite in Rust (ADR 0049) has its own [plan](plan-rust.md); an item here is
 or its part is ported late. New, one line: `_close_missing` reads the whole `jobs` table once per board (`substr` on the
 key); a key range took a Greenhouse run from 7.1 to 3.1 s of CPU on a laptop (2026-12-22).
 
+- **arbeitnow and visas** (Python bug, copied in Rust so that the two stay comparable; fix both together): jobs of the
+  API's first page are stored before the visa listing is read, so they never get the visa note, and because they stay
+  "wanted" the run reads API pages to the last one (up to 25 pages, one in 3 s).
 - **Greenhouse memory**: a run over 109 boards peaks at ~336 MB RSS (systemd reports 450M with
   page cache). Most of it is one big board's JSON with `content=true`. Option: list jobs without
   content and fetch descriptions only for postings that pass the title rules and are new.

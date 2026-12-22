@@ -61,12 +61,12 @@ fn casefold(s: &str) -> String {
     s.chars().flat_map(fold).collect()
 }
 
-fn norm(text: &str) -> String {
+pub fn norm(text: &str) -> String {
     let folded = casefold(&unescape(text));
     squeeze(&folded.replace(|c: char| !is_word(c) && c != '+' && c != '#', " "))
 }
 
-fn words(text: &str) -> HashSet<String> {
+pub fn words(text: &str) -> HashSet<String> {
     static TAG: LazyLock<PyRegex> =
         LazyLock::new(|| PyRegex::new("<[^>]+>", false).expect("a valid pattern"));
     static WORD: LazyLock<PyRegex> =
@@ -78,7 +78,7 @@ fn words(text: &str) -> HashSet<String> {
 }
 
 /// The board names a company is likely to use: the aggregator's own slug, then the company's name.
-fn board_slugs(company: &str, listing_url: &str) -> Vec<String> {
+pub fn board_slugs(company: &str, listing_url: &str) -> Vec<String> {
     static COMPANY: LazyLock<PyRegex> =
         LazyLock::new(|| PyRegex::new(r"/companies/([\w-]+)/", false).expect("a valid pattern"));
     let listed = COMPANY.first_groups(listing_url).next().unwrap_or("");
@@ -257,7 +257,7 @@ fn employer_form(target: &str) -> Option<String> {
         .unwrap_or("")
         .to_lowercase();
     let known = |h: &&str| host == **h || host.strip_suffix(*h).is_some_and(|sub| sub.ends_with('.'));
-    if scheme != "https" || !ATS_HOSTS.iter().any(|h| known(&h)) {
+    if scheme != "https" || !ATS_HOSTS.iter().any(known) {
         return None;
     }
     let rest = rest.split('#').next().unwrap_or("");

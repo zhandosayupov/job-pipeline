@@ -351,6 +351,9 @@ class LLMConfig(_Model):
 class SourceCfg(_Model):
     enabled: bool = False
     tier: int = 1
+    # Which version collects it on the timer: `rust` leaves it to `jobpipe-rs run collect` (ADR 0050). It stays
+    # enabled, so the self-check keeps watching its runs.
+    engine: Literal["python", "rust"] = "python"
     params: dict[str, Any] = Field(default_factory=dict)
 
 

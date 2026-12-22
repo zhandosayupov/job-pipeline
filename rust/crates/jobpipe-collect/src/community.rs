@@ -89,10 +89,10 @@ fn hn_comment(c: &Value) -> UnitResult<Posting> {
 // --- Telegram --------------------------------------------------------------------------------------------------
 
 #[derive(Default)]
-struct Post {
-    id: String,
-    text: String,
-    datetime: Option<String>,
+pub struct Post {
+    pub id: String,
+    pub text: String,
+    pub datetime: Option<String>,
 }
 
 /// Collects the posts of the t.me/s/<channel> preview.
@@ -105,6 +105,7 @@ struct Preview {
 
 impl Handler for Preview {
     const ATTRS: bool = true;
+    const CLOSE: bool = false; // a page cut off in the middle: its last, unfinished text is not a post
 
     fn start(&mut self, tag: &str, attrs: &Attrs) {
         let class = |name: &str| {
@@ -158,7 +159,7 @@ impl Handler for Preview {
     }
 }
 
-fn read_preview(page: &str) -> Vec<Post> {
+pub fn read_preview(page: &str) -> Vec<Post> {
     let mut p = Preview::default();
     html::parse(page, &mut p);
     p.posts.retain_mut(|post| {

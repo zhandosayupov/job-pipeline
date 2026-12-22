@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use jobpipe_core::pystr::{splitlines, squeeze, strip};
+use jobpipe_core::pystr::{back, splitlines, squeeze, strip};
 
 const BLOCK: [&str; 15] = [
     "p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "article",
@@ -125,6 +125,8 @@ fn is_ws(b: u8) -> bool {
 pub trait Handler {
     /// Whether `start` gets the attributes.
     const ATTRS: bool = false;
+    /// Whether text left open at the end of the document is still handed over (Python: whether `close()` is called).
+    const CLOSE: bool = true;
     fn start(&mut self, tag: &str, attrs: &Attrs);
     fn end(&mut self, tag: &str);
     /// `raw` text; references in it are decoded when `decode` is set.
@@ -179,6 +181,9 @@ impl<H: Handler> Parser<'_, H> {
             };
             let decode = self.text_only.as_ref().is_none_or(|(_, decode)| *decode);
             let Some(j) = found else {
+                if !H::CLOSE && (self.text_only.is_some() || self.ends_in_a_reference(i)) {
+                    return;
+                }
                 return self.to.data(&self.raw[i..], decode);
             };
             if i < j {
@@ -190,6 +195,13 @@ impl<H: Handler> Parser<'_, H> {
                 None => return,
             }
         }
+    }
+
+    /// The last 34 characters hold a `&` that may still be going on.
+    fn ends_in_a_reference(&self, from: usize) -> bool {
+        let tail = &self.raw[from.max(back(self.raw, self.raw.len(), 34))..];
+        tail.rfind('&')
+            .is_some_and(|at| !tail[at..].contains(['\t', '\n', '\r', '\x0c', ' ', ';']))
     }
 
     /// `</name` followed by white space, `/` or `>`. Nothing closes a `plaintext`.
@@ -221,7 +233,9 @@ impl<H: Handler> Parser<'_, H> {
         }
         if rest.starts_with(b"</") {
             if rest.len() == 2 {
-                self.to.data("</", false);
+                if H::CLOSE {
+                    self.to.data("</", false);
+                }
                 return None;
             }
             let close = until(">", i + 2)?;
@@ -267,7 +281,9 @@ impl<H: Handler> Parser<'_, H> {
         if rest.starts_with(b"<!") || rest.starts_with(b"<?") {
             return until(">", i + 2);
         }
-        self.to.data("<", false);
+        if rest.len() > 1 || H::CLOSE {
+            self.to.data("<", false);
+        }
         Some(i + 1)
     }
 

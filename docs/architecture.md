@@ -100,7 +100,7 @@ src/jobpipe/
 ```
 rust/crates/
   jobpipe-core/     clock, config, SQLite, events + transition(), pause and runs, HTTP, notifier, log
-  jobpipe-collect/  the Greenhouse source, text signals, prefilter, dedupe, protected pool
+  jobpipe-collect/  all sources, deep links, text signals, prefilter, dedupe, protected pool
   jobpipe-cli/      the `jobpipe-rs` binary
 ```
 

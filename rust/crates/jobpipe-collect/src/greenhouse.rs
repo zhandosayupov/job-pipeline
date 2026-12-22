@@ -10,13 +10,12 @@ use std::io::{BufReader, Read};
 
 use jobpipe_core::config::Company;
 use jobpipe_core::http::{FetchError, Http};
-use serde::Deserialize;
-use serde::de::{DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::Value;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Value};
 
 use crate::geo::country_from_location;
 use crate::posting::Posting;
-use crate::source::iso_utc;
+use crate::source::{iso_utc, py_str, some, text, text_or_null};
 
 pub const NAME: &str = "greenhouse";
 
@@ -118,11 +117,6 @@ impl<'de> DeserializeSeed<'de> for Job<'_, '_> {
     }
 }
 
-#[derive(Deserialize)]
-struct Location {
-    name: Option<String>,
-}
-
 impl<'de> Visitor<'de> for Job<'_, '_> {
     type Value = ();
 
@@ -133,27 +127,22 @@ impl<'de> Visitor<'de> for Job<'_, '_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let Ctx { c, known, board } = self.0;
         let (mut id, mut have) = (None, false);
-        let (mut title, mut url, mut content) = (None::<String>, None::<String>, None::<String>);
-        let (mut location, mut published, mut updated) = (None::<Location>, None::<String>, None::<String>);
+        // any JSON is taken for any field: one odd value must not cost the whole board
+        let mut j = Map::new();
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
                 "id" => {
-                    let job = match map.next_value::<Value>()? {
-                        Value::String(s) => s,
-                        Value::Number(n) => n.to_string(),
-                        _ => return Err(A::Error::custom("a job id is a number or a string")),
-                    };
-                    let full = format!("{NAME}:{}:{job}", c.token);
+                    let full = format!("{NAME}:{}:{}", c.token, py_str(&map.next_value()?));
                     have = known.contains(&full);
                     id = Some(full);
                 }
                 // "id" comes before "content", so a known job's description is never even stored
-                "content" if !have => content = map.next_value()?,
-                "title" => title = map.next_value()?,
-                "absolute_url" => url = map.next_value()?,
-                "location" => location = map.next_value()?,
-                "first_published" => published = map.next_value()?,
-                "updated_at" => updated = map.next_value()?,
+                "content" if have => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+                "content" | "title" | "absolute_url" | "location" | "first_published" | "updated_at" => {
+                    j.insert(key, map.next_value()?);
+                }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -166,21 +155,22 @@ impl<'de> Visitor<'de> for Job<'_, '_> {
         if have {
             board.known.push(id);
         } else {
-            let location = location.and_then(|l| l.name);
+            let content = j.remove("content");
+            let j = Value::Object(j);
+            let location = text_or_null(&j["location"], "name");
             board.new.push(Posting {
                 source: NAME.into(),
                 kind: "ats".into(),
                 source_job_id: id[NAME.len() + 1..].to_owned(),
                 company: c.name.clone(),
-                title: title.unwrap_or_default(),
-                url: url.unwrap_or_default(),
-                description_html: content,
+                title: text(&j, "title").unwrap_or_default(),
+                url: text(&j, "absolute_url").unwrap_or_default(),
+                description_html: content.and_then(|c| c.as_str().map(str::to_owned)),
                 country: country_from_location(location.as_deref()).map(str::to_owned),
                 location,
-                posted_at: published
-                    .filter(|s| !s.is_empty())
-                    .or(updated)
-                    .and_then(|s| iso_utc(&Value::String(s))),
+                posted_at: some(&j, "first_published")
+                    .or(some(&j, "updated_at"))
+                    .and_then(iso_utc),
                 ..Posting::default()
             });
         }

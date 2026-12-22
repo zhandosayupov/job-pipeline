@@ -139,9 +139,24 @@ pub struct Replay<T> {
 
 impl<T: Transport> Transport for Replay<T> {
     fn send(&self, r: &Request) -> Result<Response, String> {
-        let (scheme, host, path) = split_url(r.url);
-        let url = format!("{}/{scheme}/{host}{path}", self.base);
-        self.inner.send(&Request { url: &url, ..*r })
+        let mut at = r.url.to_owned();
+        for _ in 0..20 {
+            let (scheme, host, path) = split_url(&at);
+            let url = format!("{}/{scheme}/{host}{path}", self.base);
+            // never followed by the client: a recorded Location names the real site
+            let answer = self.inner.send(&Request {
+                url: &url,
+                follow_redirects: false,
+                ..*r
+            })?;
+            match &answer.location {
+                Some(to) if r.follow_redirects && (300..400).contains(&answer.status) => {
+                    at = join_url(&at, to)
+                }
+                _ => return Ok(answer),
+            }
+        }
+        Err("too many redirects".into())
     }
 }
 

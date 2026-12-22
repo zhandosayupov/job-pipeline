@@ -21,11 +21,13 @@ from pathlib import Path
 import yaml
 
 from jobpipe.adapters.sources.base import iso_utc
+from jobpipe.adapters.sources.community import parse_tg_page
 from jobpipe.config.settings import FiltersCfg, PolicyCfg
 from jobpipe.domain import states
 from jobpipe.domain.job import Posting
-from jobpipe.services import geo
+from jobpipe.services import deeplink, geo
 from jobpipe.services import text as T
+from jobpipe.services.hn_apply import apply_target
 from jobpipe.services.prefilter import decide
 
 REPO = Path(__file__).resolve().parents[1]
@@ -78,7 +80,40 @@ LOCATIONS = [
 ]
 DATES = [
     "2026-11-25T10:09:55-05:00", "2026-11-25T10:09:55Z", "2026-11-25T23:59:59.999+06:00", "2026-11-25",
-    "2026-11-25T10:09:55", "", "soon", None, "2026-13-01T00:00:00Z",
+    "2026-11-25T10:09:55", "", "soon", None, "2026-13-01T00:00:00Z", " 2026-11-25 10:09 ", "2026-11-25T10:09:55+0600",
+    "Wed, 25 Nov 2026 10:09:55 +0000", "Wed, 25 Nov 2026 10:09:55 GMT", "25 Nov 2026 10:09:55 -0500",
+    "Mon, 25 Nov 2026 10:09:55 +0000", "November 5, 2026", "November 31, 2026", "2026-11-25 10:09:55.123456",
+    1795600000, 1795600000999, 1795600000.5, 0,
+]
+HN_BITS = [
+    "Acme | C++ Engineer | Berlin | ONSITE", "<p>", "<p>", "<p>", "<pre>", "To apply, ", "Apply here: ", "email ",
+    "Send your CV to ",
+    "Questions? ", "please mention HN", "include a cover letter", "with the subject line HN", "tell us why", "resume",
+    "jobs@example.com", "Jobs@Example.com.", "cv [at] example [dot] com", "cv (at) example.com", "press@example.com",
+    '<a href="https:&#x2F;&#x2F;jobs.lever.co&#x2F;acme&#x2F;1">https:&#x2F;&#x2F;jobs.lever.co</a>',
+    '<a href="https:&#x2F;&#x2F;acme.example&#x2F;careers" rel="nofollow">careers</a>',
+    '<a href="http://boards.greenhouse.io/acme">jobs</a>', '<a href="https://github.com/acme">code</a>',
+    '<a href="https://evil.example/greenhouse.io/x">x</a>', "We build trading systems.", "é", "K",
+]
+LINK_TEXT = [
+    "Senior C++&nbsp;Engineer", "Straße", "ΣΊΣΥΦΟΣ ς", "İstanbul", "ıos", "ﬁnance", "ŉ", "ẞ",
+    "&amp;lt;p&amp;gt;low latency",
+    "&lt;b&gt;trading&lt;/b&gt;", "<li>distributed systems", "C#/.NET", "разработчик", "a_b", "x1y2", "word",
+    "ＦＵＬＬ",
+    "\u0438\u0306", "naïve", "co-op",
+]
+SLUG_NAMES = [
+    ("Open CX", "https://himalayas.app/companies/open-cx/jobs/x"), ("EnCharge AI", "https://jobicy.com/jobs/1-x"),
+    ("Аrctic7", ""), ("A", ""), ("Acme &amp; Sons, Inc.", "https://himalayas.app/companies/acme_1/"), ("+x", ""),
+    ("", ""),
+    ("Ünï Code", "https://himalayas.app/companies/Ünï/jobs"), ("Big Co.", "https://x/companies/BigCo/jobs"),
+]
+POST_BITS = [
+    '<div class="tgme_widget_message js-w" data-post="ch/5">', '<div class="tgme_widget_message" data-post="ch/6">',
+    '<div class="tgme_widget_message_text js-message_text">', '<div class="tgme_widget_message_text">',
+    "</div>", "</div>",
+    "<div>", '<time datetime="2026-11-20T10:00:00+00:00" class="time">', "<time>", "<br/>", "<br>", "<b>", "</b>",
+    '<div data-post="ch/7">', "<DIV CLASS='tgme_widget_message' DATA-POST=ch/8>", '<time datetime="">',
 ]
 
 
@@ -98,6 +133,10 @@ def build(cases: int = 250) -> dict:
     pages = [*HTML_BITS, *(_mix(rng, HTML_BITS, ["", "", " ", "text "], 14) for _ in range(cases))]
     texts = [*TEXT_BITS, "", *(_mix(rng, TEXT_BITS, JOINS, 24) for _ in range(cases))]
     texts += ["word " * 2000 + "remote", "я" * 9000]
+    more = random.Random(SEED + 1)          # apart, so that a new group leaves the cases above as they were
+    comments = [_mix(more, HN_BITS, ["", " ", "\n"], 12) for _ in range(cases)]
+    listings = [*LINK_TEXT, *(_mix(more, LINK_TEXT + HTML_BITS, JOINS, 10) for _ in range(cases))]
+    previews = [_mix(more, POST_BITS * 3 + HTML_BITS, ["", " text ", "\n"], 24) for _ in range(cases)]
     jobs = []
     for _ in range(cases):
         loc = rng.choice(LOCATIONS)
@@ -118,6 +157,10 @@ def build(cases: int = 250) -> dict:
         "company": [[c, T.norm_company(c)] for c in COMPANIES],
         "country": [[v, geo.country_from_location(v)] for v in LOCATIONS],
         "dates": [[d, iso_utc(d)] for d in DATES],
+        "hn_apply": [[c, apply_target(c)] for c in comments],
+        "words": [[s, deeplink._norm(s), sorted(deeplink._words(s))] for s in listings],
+        "slugs": [[c, u, deeplink.board_slugs(c, u)] for c, u in SLUG_NAMES],
+        "telegram": [[s, parse_tg_page(s)] for s in previews],
         "states": {name: {"initial": initial, "edges": {s: sorted(t) for s, t in table.items()}}
                    for name, (table, initial) in states.MACHINES.items()},
     }

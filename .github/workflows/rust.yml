@@ -1,6 +1,6 @@
 name: rust
 
-# The Rust version (rust/, ADR 0049): its own checks, then the same boards through Python and Rust.
+# The Rust version (rust/, ADR 0049): its own checks, then the same answers of job sites through both.
 # Also runs when the Python code it must agree with changes.
 on:
   push:
@@ -9,7 +9,7 @@ on:
       - "rust/**"
       - "config.example/**"
       - "tests/fixtures/rust_golden.json"
-      - "tests/fixtures/sources/greenhouse_imc.json"
+      - "tests/fixtures/sources/**"
       - "tools/rust_golden.py"
       - "src/jobpipe/adapters/http.py"
       - "src/jobpipe/adapters/notifier/**"
@@ -19,11 +19,14 @@ on:
       - "src/jobpipe/domain/**"
       - "src/jobpipe/services/collect.py"
       - "src/jobpipe/services/control.py"
+      - "src/jobpipe/services/deeplink.py"
       - "src/jobpipe/services/events.py"
       - "src/jobpipe/services/geo.py"
+      - "src/jobpipe/services/hn_apply.py"
       - "src/jobpipe/services/mute.py"
       - "src/jobpipe/services/prefilter.py"
       - "src/jobpipe/services/protected.py"
+      - "src/jobpipe/services/queue.py"
       - "src/jobpipe/services/text.py"
       - "uv.lock"
       - ".github/workflows/rust.yml"
