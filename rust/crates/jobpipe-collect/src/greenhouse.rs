@@ -152,11 +152,16 @@ impl<'de> Visitor<'de> for Job<'_, '_> {
             board.error = Some("KeyError: 'id'".into());
             return Ok(());
         };
+        let content = j.remove("content");
+        let j = Value::Object(j);
+        // Python reads the location first and stops at one that is not an object
+        if some(&j, "location").is_some_and(|l| !l.is_object()) {
+            board.error = Some("AttributeError: a job's location is not an object".into());
+            return Ok(());
+        }
         if have {
             board.known.push(id);
         } else {
-            let content = j.remove("content");
-            let j = Value::Object(j);
             let location = text_or_null(&j["location"], "name");
             board.new.push(Posting {
                 source: NAME.into(),
@@ -224,6 +229,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!((b.new.len(), b.error.as_deref()), (1, Some("KeyError: 'id'")));
+    }
+
+    #[test]
+    fn an_odd_field_costs_at_most_its_own_job() {
+        let odd = r#"{"jobs": [{"id": 1, "location": "", "title": 7, "content": 5}, {"id": 2, "location": {}},
+                               {"id": 3, "location": "Berlin"}, {"id": 4}]}"#;
+        let b = run(odd, &["greenhouse:imc:2"]).unwrap();
+        assert_eq!((b.new.len(), b.known.len(), b.new[0].title.as_str()), (1, 1, "7"));
+        assert!(b.error.unwrap().starts_with("AttributeError"));
     }
 
     #[test]

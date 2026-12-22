@@ -15,6 +15,7 @@ on:
       - "src/jobpipe/adapters/notifier/**"
       - "src/jobpipe/adapters/sources/**"
       - "src/jobpipe/adapters/storage/**"
+      - "src/jobpipe/cli.py"
       - "src/jobpipe/config/**"
       - "src/jobpipe/domain/**"
       - "src/jobpipe/services/collect.py"
