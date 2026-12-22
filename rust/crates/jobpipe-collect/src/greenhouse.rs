@@ -4,15 +4,14 @@
 //! The answer is parsed while it arrives, and the description of a job we already have is skipped instead of stored:
 //! one board is 42 MB, nearly all of it descriptions, and nearly all of its jobs are known.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{BufReader, Read};
 
 use jiff::{Timestamp, civil, tz::TimeZone};
 use jobpipe_core::config::Company;
 use jobpipe_core::http::{FetchError, Http};
-use serde::Deserialize;
-use serde::de::{DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use crate::geo::country_from_location;
@@ -119,9 +118,13 @@ impl<'de> DeserializeSeed<'de> for Job<'_, '_> {
     }
 }
 
-#[derive(Deserialize)]
-struct Location {
-    name: Option<String>,
+/// `v or None`, as text.
+fn text(v: Option<Value>) -> Option<String> {
+    match v? {
+        Value::Null | Value::Bool(false) => None,
+        Value::String(s) => Some(s).filter(|s| !s.is_empty()),
+        v => Some(v.to_string()),
+    }
 }
 
 impl<'de> Visitor<'de> for Job<'_, '_> {
@@ -134,51 +137,61 @@ impl<'de> Visitor<'de> for Job<'_, '_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let Ctx { c, known, board } = self.0;
         let (mut id, mut have) = (None, false);
-        let (mut title, mut url, mut content) = (None::<String>, None::<String>, None::<String>);
-        let (mut location, mut published, mut updated) = (None::<Location>, None::<String>, None::<String>);
+        // any JSON is taken for any field: one odd value must not cost the whole board
+        let mut j = HashMap::new();
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
                 "id" => {
                     let job = match map.next_value::<Value>()? {
                         Value::String(s) => s,
-                        Value::Number(n) => n.to_string(),
-                        _ => return Err(A::Error::custom("a job id is a number or a string")),
+                        Value::Null => "None".into(),
+                        v => v.to_string(),
                     };
                     let full = format!("{NAME}:{}:{job}", c.token);
                     have = known.contains(&full);
                     id = Some(full);
                 }
                 // "id" comes before "content", so a known job's description is never even stored
-                "content" if !have => content = map.next_value()?,
-                "title" => title = map.next_value()?,
-                "absolute_url" => url = map.next_value()?,
-                "location" => location = map.next_value()?,
-                "first_published" => published = map.next_value()?,
-                "updated_at" => updated = map.next_value()?,
+                "content" if have => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+                "content" | "title" | "absolute_url" | "location" | "first_published" | "updated_at" => {
+                    j.insert(key, map.next_value::<Value>()?);
+                }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
             }
         }
+        // Python reads the location first and stops at one that is not an object
+        let location = match j.remove("location") {
+            Some(Value::Object(mut l)) => l.remove("name").filter(|n| !n.is_null()),
+            l => {
+                if text(l).is_some() {
+                    board.error = Some("AttributeError: a job's location is not an object".into());
+                    return Ok(());
+                }
+                None
+            }
+        };
         let Some(id) = id else {
             board.error = Some("KeyError: 'id'".into());
             return Ok(());
         };
         if !have {
-            let location = location.and_then(|l| l.name);
+            let location = location.map(|n| n.as_str().map_or_else(|| n.to_string(), str::to_owned));
             board.new.push(Posting {
                 source: NAME.into(),
                 kind: "ats".into(),
                 source_job_id: id[NAME.len() + 1..].to_owned(),
                 company: c.name.clone(),
-                title: title.unwrap_or_default(),
-                url: url.unwrap_or_default(),
-                description_html: content,
+                title: text(j.remove("title")).unwrap_or_default(),
+                url: text(j.remove("absolute_url")).unwrap_or_default(),
+                description_html: text(j.remove("content")),
                 country: country_from_location(location.as_deref()).map(str::to_owned),
                 location,
-                posted_at: published
-                    .filter(|s| !s.is_empty())
-                    .or(updated)
+                posted_at: text(j.remove("first_published"))
+                    .or(text(j.remove("updated_at")))
                     .and_then(|s| iso_utc(&s)),
                 ..Posting::default()
             });
@@ -246,6 +259,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!((b.ids.len(), b.error.as_deref()), (1, Some("KeyError: 'id'")));
+    }
+
+    #[test]
+    fn an_odd_field_costs_at_most_its_own_job() {
+        let odd = r#"{"jobs": [{"id": 1, "location": "", "title": 7, "content": 5}, {"id": 2, "location": {}},
+                               {"id": 3, "location": "Berlin"}, {"id": 4}]}"#;
+        let b = run(odd, &[]).unwrap();
+        assert_eq!((b.new.len(), b.new[0].title.as_str()), (2, "7"));
+        assert!(b.error.unwrap().starts_with("AttributeError"));
     }
 
     #[test]

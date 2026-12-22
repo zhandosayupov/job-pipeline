@@ -136,12 +136,22 @@ impl Default for Sources {
 #[serde(deny_unknown_fields)]
 pub struct Company {
     pub name: String,
+    #[serde(deserialize_with = "known_ats")]
     pub ats: String,
     pub token: String,
     #[serde(default)]
     pub priority: Option<i64>,
     #[serde(default = "yes")]
     pub enabled: bool,
+}
+
+/// A typo is an error, not a company that is never looked at.
+fn known_ats<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    let ats = String::deserialize(d)?;
+    if ["greenhouse", "ashby", "lever", "workable"].contains(&ats.as_str()) {
+        return Ok(ats);
+    }
+    Err(serde::de::Error::custom(format!("unknown ats {ats:?}")))
 }
 
 fn yes() -> bool {
@@ -348,6 +358,9 @@ mod tests {
     #[test]
     fn a_typo_is_an_error_and_an_empty_file_is_the_default() {
         assert!(parse::<Filters>("filters.yaml", "title_includes: [x]").is_err());
+        let company = |ats: &str| format!("companies: [{{name: A, ats: {ats}, token: a}}]");
+        assert!(parse::<Companies>("companies.yaml", &company("lever")).is_ok());
+        assert!(parse::<Companies>("companies.yaml", &company("greenhose")).is_err());
         assert_eq!(
             parse::<Sources>("sources.yaml", "# nothing\n")
                 .unwrap()
