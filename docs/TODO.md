@@ -84,6 +84,10 @@ Ideas and decisions parked on purpose. Each item becomes an ADR or a sprint task
 
 ## Performance (seen on the VM, 2026-11-27)
 
+The rewrite in Rust (ADR 0049) has its own [plan](plan-rust.md); an item here is worth doing in Python when it is small
+or its part is ported late. New, one line: `_close_missing` reads the whole `jobs` table once per board (`substr` on the
+key); a key range took a Greenhouse run from 7.1 to 3.1 s of CPU on a laptop (2026-12-22).
+
 - **Greenhouse memory**: a run over 109 boards peaks at ~336 MB RSS (systemd reports 450M with
   page cache). Most of it is one big board's JSON with `content=true`. Option: list jobs without
   content and fetch descriptions only for postings that pass the title rules and are new.

@@ -94,6 +94,16 @@ src/jobpipe/
   cli.py       `jobpipe ...` entry point
 ```
 
+`rust/` is the same program being rewritten part by part ([ADR 0049](adr/0049-rewrite-in-rust.md),
+[plan](plan-rust.md)). Python is what runs in production until a part is switched:
+
+```
+rust/crates/
+  jobpipe-core/     clock, config, SQLite, events + transition(), pause and runs, HTTP, notifier, log
+  jobpipe-collect/  the Greenhouse source, text signals, prefilter, dedupe, protected pool
+  jobpipe-cli/      the `jobpipe-rs` binary
+```
+
 Rules: `domain` imports nothing from the project. `services` depend on `ports` and on the storage
 repositories, never on a concrete external adapter. Adapters are chosen in one place (`cli.py` /
 the bot's startup) from config.
