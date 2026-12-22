@@ -1591,6 +1591,7 @@ class Resumes(FakePage):
     PROFILE = "https://almaty.hh.kz/applicant/profile/me"
     CHECK = "https://almaty.hh.kz/account/captcha?state=x"
     LOGIN = "https://hh.kz/account/login?backurl=%2Fapplicant%2Fresumes"
+    FORBIDDEN = "https://almaty.hh.kz/applicant/resumes"
 
     def __init__(self, free=3, plan=(), start=None):
         super().__init__("")
@@ -1609,6 +1610,8 @@ class Resumes(FakePage):
         return self.count(selector) > 0
 
     def count(self, selector):
+        if "role-forbidden-page" in selector:            # signed out: the address stays, the page says «войдите»
+            return 1 if self.where == self.FORBIDDEN else 0
         if "iframe" in selector:
             return 1 if self.frame else 0
         return self.left if "resume-update-button" in selector and self.where == self.PROFILE else 0
@@ -1833,7 +1836,74 @@ def test_a_sign_in_page_after_a_click_is_a_sign_in_not_a_captcha(env, app_cfg, c
     assert _clicks(page) == 2
     [event] = _raised_events(conn)
     assert event["raised"] == 1 and event["error"].startswith("sign in to hh needed")
-    assert notifier.messages == [] and not control.get_flag(conn, RAISE_HOLD, "")
+    assert len(notifier.messages) == 1 and "hh вышел из аккаунта" in notifier.messages[0]
+    assert not control.get_flag(conn, RAISE_HOLD, "")
+
+
+def test_a_signed_out_hh_is_told_once_a_day_and_again_after_a_new_sign_out(env, app_cfg, clock):
+    """2026-12-15 to 22: hh had signed the worker out, /applicant/resumes kept its address and showed «Страница доступна
+    соискателям», the look saw no buttons and reported «ok, 0 raised» for a week."""
+    conn, _q, _api, notifier, _ = env
+    _hh_on(app_cfg)
+
+    def look(page):
+        _queue_and_run(env, app_cfg, clock, page)
+        clock.advance(5 * 3600)
+
+    look(Resumes(start=Resumes.FORBIDDEN))
+    assert _raised_events(conn) == [{"raised": 0, "error": "sign in to hh needed"}]
+    assert conn.execute("SELECT status FROM side_effects WHERE kind = 'hh_raise'").fetchone()[0] == "done"
+    for _ in range(4):                                            # 5, 10, 15 and 20 hours on: still quiet
+        look(Resumes(start=Resumes.FORBIDDEN))
+    assert len(notifier.messages) == 1 and "--login hh" in notifier.messages[0]
+    look(Resumes(start=Resumes.FORBIDDEN))                        # 25 hours on
+    assert len(notifier.messages) == 2
+    look(Resumes(free=0))                                         # signed in again
+    look(Resumes(start=Resumes.FORBIDDEN))
+    assert len(notifier.messages) == 3
+
+
+def test_hh_selectors_match_one_word_of_data_qa():
+    """hh's header link today: data-qa="login mainmenu_loginButton"."""
+    from jobpipe.worker.agent import HH_SIGNED_OUT
+
+    cfg = load_appliers(REPO / "config.example" / "appliers.yaml").platforms["hh"]
+    assert cfg.login_selectors == ["[data-qa~=mainmenu_loginButton]"]
+    assert "[data-qa~=mainmenu_loginButton]" in HH_SIGNED_OUT
+
+
+def test_a_server_error_on_a_heartbeat_is_an_http_error_not_bad_json():
+    import httpx
+
+    from jobpipe.worker.agent import Core
+
+    core = Core(WorkerCfg(core_url="http://vm", token="t"), client=httpx.Client(
+        base_url="http://vm", transport=httpx.MockTransport(
+            lambda r: httpx.Response(500, text="500 Internal Server Error"))))
+    with pytest.raises(httpx.HTTPStatusError):
+        core.heartbeat({})
+
+
+@pytest.mark.parametrize("answers, outcome", [([None, {"paused": True}], True), ([None, None, {}], False),
+                                              ([None, None, None], "error")])
+def test_the_pause_check_before_a_click_is_asked_again_and_never_assumed(answers, outcome):
+    import httpx
+
+    left = list(answers)
+
+    class Core:
+        def heartbeat(self, info):
+            a = left.pop(0)
+            if a is None:
+                raise httpx.ReadTimeout("busy")
+            return a
+
+    w = Worker(WorkerCfg(core_url="http://x", token="t"), {}, Core(), lambda p: None, sleep=lambda s: None)
+    if outcome == "error":
+        with pytest.raises(httpx.ReadTimeout):
+            w._paused_now()
+    else:
+        assert w._paused_now() is outcome
 
 
 @pytest.mark.parametrize("after, url, outcome", [

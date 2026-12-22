@@ -9,7 +9,7 @@ later is only enough to recognise the same thing again (dedupe, one application 
 to count the funnel.
 
 ## Decision
-`jobpipe run retention`, daily at 04:00 Almaty (after the 03:00 backup), in one transaction;
+`jobpipe run retention`, daily at 04:00 Almaty (after the 03:00 backup), in one transaction (in short ones since ADR 0048);
 `--dry-run` shows the counts and rolls back. Defaults in `settings.yaml → retention`:
 
 | what | after | becomes |

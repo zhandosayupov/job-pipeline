@@ -226,3 +226,27 @@ def test_compaction_marker_does_not_depend_on_json_formatting(conn, clock):
     conn.execute("""UPDATE jobs SET data_json = '{"compacted":true,"resolution":"dropped"}' WHERE id = 'j'""")
     clock.advance(100 * 86400)
     assert run_retention(conn, clock, RetentionCfg())["jobs_compacted"] == 0
+
+
+def test_retention_never_holds_the_write_lock_while_it_looks_for_rows(tmp_path, clock, monkeypatch):
+    """One transaction around the scans locked every other writer out for 1.5-2.5 minutes each night."""
+    from jobpipe.adapters.storage.db import connect, open_db
+    from jobpipe.services import retention
+
+    conn, other = open_db(tmp_path / "j.db", clock), connect(tmp_path / "j.db")
+    other.execute("PRAGMA busy_timeout=0")
+    for i in range(5):
+        _job(conn, clock, f"j{i}", ["dropped"], {"title": "t", "description": "x" * 100})
+    clock.advance(100 * 86400)
+    monkeypatch.setattr(retention, "BATCH", 2)
+    turns = []
+
+    def another_writer(_s):
+        control.set_flag(other, clock, "k", str(len(turns)))      # «database is locked» here if a lock is held
+        turns.append(1)
+
+    monkeypatch.setattr(retention.time, "sleep", another_writer)
+    counts = run_retention(conn, clock, RetentionCfg())
+    assert counts["jobs_compacted"] == 5 and len(turns) >= 3
+    other.close()
+    conn.close()
