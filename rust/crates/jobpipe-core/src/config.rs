@@ -4,12 +4,13 @@
 //! Files ported in full refuse unknown keys, as Python does. `settings.yaml` and `policy.yaml` are read in part:
 //! Python validates the rest of them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
 use crate::http::HttpCfg;
 use crate::{Error, Result};
@@ -67,7 +68,43 @@ impl Default for Policy {
 pub struct SourceCfg {
     pub enabled: bool,
     pub tier: Option<i64>,
-    pub params: BTreeMap<String, serde_yaml_ng::Value>,
+    /// Which version of jobpipe collects this source (ADR 0050).
+    pub engine: Engine,
+    pub params: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    #[default]
+    Python,
+    Rust,
+}
+
+/// The sources in the order of the file: with two copies of a job, the source that comes first keeps it.
+#[derive(Debug, Clone, Default)]
+pub struct SourceList(pub Vec<(String, SourceCfg)>);
+
+impl SourceList {
+    pub fn get(&self, name: &str) -> Option<&SourceCfg> {
+        self.0.iter().find(|(n, _)| n == name).map(|(_, cfg)| cfg)
+    }
+}
+
+impl<'de> Deserialize<'de> for SourceList {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let map = serde_yaml_ng::Mapping::deserialize(d)?;
+        let row = |(name, cfg)| {
+            let name = String::deserialize(name).map_err(D::Error::custom)?;
+            let cfg = SourceCfg::deserialize(cfg).map_err(|e| D::Error::custom(format!("{name}: {e}")))?;
+            Ok((name, cfg))
+        };
+        map.into_iter()
+            .map(row)
+            .collect::<std::result::Result<_, _>>()
+            .map(Self)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -115,7 +152,7 @@ impl SourcesHttp {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Sources {
-    pub sources: BTreeMap<String, SourceCfg>,
+    pub sources: SourceList,
     pub http: SourcesHttp,
     pub health_alert_after: usize,
     pub digest_max_items: usize,
@@ -124,7 +161,7 @@ pub struct Sources {
 impl Default for Sources {
     fn default() -> Self {
         Self {
-            sources: BTreeMap::new(),
+            sources: SourceList::default(),
             http: SourcesHttp::default(),
             health_alert_after: 3,
             digest_max_items: 40,
@@ -334,7 +371,13 @@ mod tests {
     #[test]
     fn the_example_config_loads() {
         let c = example();
-        assert!(c.sources.sources["greenhouse"].enabled);
+        assert_eq!(c.sources.sources.0[0].0, "greenhouse", "in the order of the file");
+        assert!(c.sources.sources.0[0].1.enabled);
+        let amazon = &c.sources.sources.get("amazon").unwrap().params;
+        assert_eq!(
+            (amazon["query"].as_str(), amazon["max_pages"].as_i64()),
+            (Some("c++"), Some(3))
+        );
         assert!(
             c.companies
                 .companies
@@ -348,6 +391,8 @@ mod tests {
     #[test]
     fn a_typo_is_an_error_and_an_empty_file_is_the_default() {
         assert!(parse::<Filters>("filters.yaml", "title_includes: [x]").is_err());
+        assert!(parse::<Sources>("sources.yaml", "sources: {hn: {enable: true}}").is_err());
+        assert!(parse::<Sources>("sources.yaml", "sources: {hn: {engine: go}}").is_err());
         assert_eq!(
             parse::<Sources>("sources.yaml", "# nothing\n")
                 .unwrap()

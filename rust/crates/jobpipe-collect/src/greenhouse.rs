@@ -8,7 +8,6 @@ use std::collections::HashSet;
 use std::fmt;
 use std::io::{BufReader, Read};
 
-use jiff::{Timestamp, civil, tz::TimeZone};
 use jobpipe_core::config::Company;
 use jobpipe_core::http::{FetchError, Http};
 use serde::Deserialize;
@@ -17,23 +16,23 @@ use serde_json::Value;
 
 use crate::geo::country_from_location;
 use crate::posting::Posting;
+use crate::source::iso_utc;
 
 pub const NAME: &str = "greenhouse";
-pub const BASE: &str = "https://boards-api.greenhouse.io";
 
 #[derive(Default)]
 pub struct Board {
-    /// Every job on the board, `greenhouse:<token>:<id>`.
-    pub ids: Vec<String>,
+    /// The jobs in the database already, `greenhouse:<token>:<id>`.
+    pub known: Vec<String>,
     /// The jobs not in the database yet.
     pub new: Vec<Posting>,
     /// The board broke off at a job without an id: what came before it counts, but nothing may be closed.
     pub error: Option<String>,
 }
 
-pub fn fetch(http: &Http, base: &str, c: &Company, known: &HashSet<String>) -> Result<Board, FetchError> {
-    let url = format!("{base}/v1/boards/{}/jobs?content=true", c.token);
-    http.get_json(&url, |body| parse(body, c, known))
+pub fn fetch(http: &Http, c: &Company, known: &HashSet<String>) -> Result<Board, FetchError> {
+    let url = format!("https://boards-api.greenhouse.io/v1/boards/{}/jobs", c.token);
+    http.get_json(&url, &[("content", "true")], |body| parse(body, c, known))
 }
 
 pub fn parse(body: &mut dyn Read, c: &Company, known: &HashSet<String>) -> serde_json::Result<Board> {
@@ -164,7 +163,9 @@ impl<'de> Visitor<'de> for Job<'_, '_> {
             board.error = Some("KeyError: 'id'".into());
             return Ok(());
         };
-        if !have {
+        if have {
+            board.known.push(id);
+        } else {
             let location = location.and_then(|l| l.name);
             board.new.push(Posting {
                 source: NAME.into(),
@@ -179,25 +180,12 @@ impl<'de> Visitor<'de> for Job<'_, '_> {
                 posted_at: published
                     .filter(|s| !s.is_empty())
                     .or(updated)
-                    .and_then(|s| iso_utc(&s)),
+                    .and_then(|s| iso_utc(&Value::String(s))),
                 ..Posting::default()
             });
         }
-        board.ids.push(id);
         Ok(())
     }
-}
-
-/// ISO-8601 to `2026-11-25T15:09:55Z`; without an offset it is UTC; None when it is not a date.
-pub fn iso_utc(value: &str) -> Option<String> {
-    let s = value.trim();
-    let utc = |d: civil::DateTime| d.to_zoned_datetime(TimeZone::UTC).ok().map(|z| z.timestamp());
-    let t = s
-        .parse::<Timestamp>()
-        .ok()
-        .or_else(|| s.parse::<civil::DateTime>().ok().and_then(utc))
-        .or_else(|| s.parse::<civil::Date>().ok().and_then(|d| utc(d.at(0, 0, 0, 0))))?;
-    Some(t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 #[cfg(test)]
@@ -226,7 +214,7 @@ mod tests {
     fn a_recorded_board() {
         let raw = include_str!("../../../../tests/fixtures/sources/greenhouse_imc.json");
         let all = run(raw, &[]).unwrap();
-        assert_eq!((all.ids.len(), all.new.len()), (4, 4));
+        assert_eq!((all.known.len(), all.new.len()), (0, 4));
         let p = &all.new[0];
         assert_eq!(p.id(), "greenhouse:imc:5036428101");
         assert_eq!(
@@ -235,7 +223,7 @@ mod tests {
         );
         assert!(p.description_html.as_deref().unwrap().starts_with("&lt;p&gt;"));
         let some = run(raw, &["greenhouse:imc:5036428101"]).unwrap();
-        assert_eq!((some.ids.len(), some.new.len()), (4, 3));
+        assert_eq!((some.known.len(), some.new.len()), (1, 3));
     }
 
     #[test]
@@ -245,7 +233,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!((b.ids.len(), b.error.as_deref()), (1, Some("KeyError: 'id'")));
+        assert_eq!((b.new.len(), b.error.as_deref()), (1, Some("KeyError: 'id'")));
     }
 
     #[test]
@@ -253,19 +241,5 @@ mod tests {
         assert!(run(r#"{"jobs": [{"id": 1}"#, &[]).is_err());
         assert!(run("[]", &[]).is_err());
         assert!(run(r#"{"jobs": []} x"#, &[]).is_err());
-    }
-
-    #[test]
-    fn dates() {
-        assert_eq!(
-            iso_utc("2026-11-25T10:09:55-05:00").as_deref(),
-            Some("2026-11-25T15:09:55Z")
-        );
-        assert_eq!(
-            iso_utc("2026-11-25T10:09:55.7").as_deref(),
-            Some("2026-11-25T10:09:55Z")
-        );
-        assert_eq!(iso_utc("2026-11-25").as_deref(), Some("2026-11-25T00:00:00Z"));
-        assert_eq!(iso_utc("soon"), None);
     }
 }

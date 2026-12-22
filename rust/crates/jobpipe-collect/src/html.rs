@@ -121,46 +121,54 @@ fn is_ws(b: u8) -> bool {
     matches!(b, b'\t' | b'\n' | b'\r' | b'\x0c' | b' ')
 }
 
-struct Extractor<'a> {
+/// What `html.parser.HTMLParser` calls while it reads.
+pub trait Handler {
+    /// Whether `start` gets the attributes.
+    const ATTRS: bool = false;
+    fn start(&mut self, tag: &str, attrs: &Attrs);
+    fn end(&mut self, tag: &str);
+    /// `raw` text; references in it are decoded when `decode` is set.
+    fn data(&mut self, raw: &str, decode: bool);
+}
+
+/// Name (lower case) and value of each attribute.
+#[derive(Default)]
+pub struct Attrs(Vec<(String, Option<String>)>);
+
+impl Attrs {
+    /// None when it is missing or has no value.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0.iter().rev().find(|(n, _)| n == name)?.1.as_deref()
+    }
+}
+
+/// Feeds a whole document to the handler.
+pub fn parse(raw: &str, to: &mut impl Handler) {
+    let mut parser = Parser {
+        raw,
+        b: raw.as_bytes(),
+        to,
+        text_only: None,
+    };
+    parser.run();
+}
+
+struct Parser<'a, H> {
     raw: &'a str,
     b: &'a [u8],
-    out: String,
-    skip: usize,
+    to: &'a mut H,
     /// Inside an element whose content is text only: its name, and whether references are decoded in it.
     text_only: Option<(String, bool)>,
 }
 
-impl<'a> Extractor<'a> {
-    fn data(&mut self, text: &str, decode: bool) {
-        if self.skip > 0 {
-            return;
-        }
-        if decode {
-            self.out.push_str(&unescape(text))
-        } else {
-            self.out.push_str(text)
-        }
-    }
+/// One attribute in the source: byte ranges, the value without its quotes.
+struct Attr {
+    end: usize,
+    name: (usize, usize),
+    value: Option<(usize, usize)>,
+}
 
-    fn start(&mut self, tag: &str) {
-        if matches!(tag, "script" | "style") {
-            self.skip += 1;
-        } else if BLOCK.contains(&tag) {
-            self.out.push('\n');
-        }
-        if tag == "li" {
-            self.out.push_str("• ");
-        }
-    }
-
-    fn end(&mut self, tag: &str) {
-        if matches!(tag, "script" | "style") && self.skip > 0 {
-            self.skip -= 1;
-        } else if BLOCK.contains(&tag) {
-            self.out.push('\n');
-        }
-    }
-
+impl<H: Handler> Parser<'_, H> {
     fn run(&mut self) {
         let n = self.b.len();
         let mut i = 0;
@@ -171,10 +179,10 @@ impl<'a> Extractor<'a> {
             };
             let decode = self.text_only.as_ref().is_none_or(|(_, decode)| *decode);
             let Some(j) = found else {
-                return self.data(&self.raw[i..], decode);
+                return self.to.data(&self.raw[i..], decode);
             };
             if i < j {
-                self.data(&self.raw[i..j], decode);
+                self.to.data(&self.raw[i..j], decode);
             }
             // an unfinished construct at the end of the input is dropped with everything after it
             match self.markup(j) {
@@ -213,7 +221,7 @@ impl<'a> Extractor<'a> {
         }
         if rest.starts_with(b"</") {
             if rest.len() == 2 {
-                self.data("</", false);
+                self.to.data("</", false);
                 return None;
             }
             let close = until(">", i + 2)?;
@@ -225,7 +233,7 @@ impl<'a> Extractor<'a> {
                 return None;
             }
             let name = self.raw[i + 2..self.name_end(i + 2)].to_lowercase();
-            self.end(&name);
+            self.to.end(&name);
             self.text_only = None;
             return Some(end);
         }
@@ -259,7 +267,7 @@ impl<'a> Extractor<'a> {
         if rest.starts_with(b"<!") || rest.starts_with(b"<?") {
             return until(">", i + 2);
         }
-        self.data("<", false);
+        self.to.data("<", false);
         Some(i + 1)
     }
 
@@ -281,8 +289,8 @@ impl<'a> Extractor<'a> {
         i
     }
 
-    /// An attribute starting at `i`: its end, or None when there is no attribute there.
-    fn attribute(&self, i: usize) -> Option<usize> {
+    /// The attribute starting at `i`, or None when there is no attribute there.
+    fn attribute(&self, i: usize) -> Option<Attr> {
         let first = *self.b.get(i)?;
         let before = self.b[i - 1];
         if is_ws(first)
@@ -301,24 +309,33 @@ impl<'a> Extractor<'a> {
         }
         let eq = self.skip_ws(name);
         if self.b.get(eq) != Some(&b'=') {
-            return Some(name);
+            return Some(Attr {
+                end: name,
+                name: (i, name),
+                value: None,
+            });
         }
         let value = self.skip_ws(eq + 1);
-        match self.b.get(value) {
+        let (end, value) = match self.b.get(value) {
             Some(q @ (b'\'' | b'"')) => match self.b[value + 1..].iter().position(|c| c == q) {
-                Some(p) => Some(value + p + 2),
+                Some(p) => (value + p + 2, (value + 1, value + 1 + p)),
                 // an unclosed quote is not a value: the regex falls back to an empty one before the last space
-                None if value > eq + 1 => Some(value - 1),
-                None => Some(name),
+                None if value > eq + 1 => (value - 1, (value, value)),
+                None => (name, (value, value)),
             },
             _ => {
                 let mut end = value;
                 while self.b.get(end).is_some_and(|c| !is_ws(*c) && *c != b'>') {
                     end += 1;
                 }
-                Some(end)
+                (end, (value, end))
             }
-        }
+        };
+        Some(Attr {
+            end,
+            name: (i, name),
+            value: Some(value),
+        })
     }
 
     /// `locatetagend`: the end of the tag whose name starts at `i`; the byte before it is `>` when it is complete.
@@ -330,8 +347,8 @@ impl<'a> Extractor<'a> {
             i
         };
         let mut i = gap(self.name_end(i));
-        while let Some(end) = self.attribute(i) {
-            i = gap(end);
+        while let Some(a) = self.attribute(i) {
+            i = gap(a.end);
         }
         i + usize::from(self.b.get(i) == Some(&b'>'))
     }
@@ -354,15 +371,20 @@ impl<'a> Extractor<'a> {
         let name_end = self.name_end(i + 1);
         let tag = self.raw[i + 1..name_end].to_lowercase();
         let mut k = gap(name_end);
+        let mut attrs = Attrs::default();
         while k < end {
-            match self.attribute(k) {
-                Some(e) => k = gap(e),
-                None => break,
+            let Some(a) = self.attribute(k) else { break };
+            if H::ATTRS {
+                let value = a
+                    .value
+                    .map(|(from, to)| unescape(&self.raw[from..to]).into_owned());
+                attrs.0.push((self.raw[a.name.0..a.name.1].to_lowercase(), value));
             }
+            k = gap(a.end);
         }
         match strip(self.raw.get(k..end).unwrap_or("")) {
             ">" => {
-                self.start(&tag);
+                self.to.start(&tag, &attrs);
                 if RAW_TEXT.contains(&tag.as_str()) || tag == "plaintext" {
                     self.text_only = Some((tag, false));
                 } else if matches!(tag.as_str(), "textarea" | "title") {
@@ -370,12 +392,50 @@ impl<'a> Extractor<'a> {
                 }
             }
             "/>" => {
-                self.start(&tag);
-                self.end(&tag);
+                self.to.start(&tag, &attrs);
+                self.to.end(&tag);
             }
-            _ => self.data(&self.raw[i..end], false),
+            _ => self.to.data(&self.raw[i..end], false),
         }
         Some(end)
+    }
+}
+
+#[derive(Default)]
+struct Text {
+    out: String,
+    skip: usize,
+}
+
+impl Handler for Text {
+    fn data(&mut self, text: &str, decode: bool) {
+        if self.skip > 0 {
+            return;
+        }
+        if decode {
+            self.out.push_str(&unescape(text));
+        } else {
+            self.out.push_str(text);
+        }
+    }
+
+    fn start(&mut self, tag: &str, _: &Attrs) {
+        if matches!(tag, "script" | "style") {
+            self.skip += 1;
+        } else if BLOCK.contains(&tag) {
+            self.out.push('\n');
+        }
+        if tag == "li" {
+            self.out.push_str("• ");
+        }
+    }
+
+    fn end(&mut self, tag: &str) {
+        if matches!(tag, "script" | "style") && self.skip > 0 {
+            self.skip -= 1;
+        } else if BLOCK.contains(&tag) {
+            self.out.push('\n');
+        }
     }
 }
 
@@ -386,14 +446,11 @@ pub fn html_to_text(raw: &str, unescape_first: bool) -> String {
     } else {
         Cow::Borrowed(raw)
     };
-    let mut x = Extractor {
-        raw: &raw,
-        b: raw.as_bytes(),
+    let mut x = Text {
         out: String::with_capacity(raw.len()),
         skip: 0,
-        text_only: None,
     };
-    x.run();
+    parse(&raw, &mut x);
     let mut out = String::with_capacity(x.out.len());
     let mut blank = false;
     for line in splitlines(&x.out) {

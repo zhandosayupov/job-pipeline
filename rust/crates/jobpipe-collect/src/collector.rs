@@ -1,31 +1,51 @@
 //! `run collect` (`services/collect.py: Collector`): store new postings, prefilter, dedupe, detect closures, record
-//! per-source stats and tell the owner about unhealthy sources. One source is ported: Greenhouse.
+//! per-source stats and tell the owner about unhealthy sources. One failing source never stops the others.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashSet};
 
 use jobpipe_core::clock::{Clock, iso};
-use jobpipe_core::config::Config;
+use jobpipe_core::config::{Config, Engine, SourceCfg};
 use jobpipe_core::control;
 use jobpipe_core::db::tx;
 use jobpipe_core::events::{create, drop_data, transition};
-use jobpipe_core::http::{FetchError, Http};
+use jobpipe_core::http::Http;
 use jobpipe_core::notifier::Notifier;
 use jobpipe_core::pyjson::dumps;
 use jobpipe_core::pystr::{head, squeeze};
+use jobpipe_core::queue::enqueue;
 use jobpipe_core::states::Entity;
-use jobpipe_core::{Error, Result, log};
+use jobpipe_core::{Result, log};
 use rusqlite::{Connection, OptionalExtension, params, types::Value as Sql};
 use serde_json::{Map, Value, json};
 
-use crate::greenhouse;
+use crate::deeplink::Links;
 use crate::html::html_to_text;
 use crate::posting::{Posting, kind_rank};
 use crate::prefilter::Prefilter;
 use crate::protected::Pool;
+use crate::source::{Ctx, Outcome, truthy};
 use crate::text::{clip, fingerprint, norm_company};
+use crate::{aggregators, ats, careers, community, russian};
 
-/// The sources this binary can collect.
-pub const PORTED: [&str; 1] = [greenhouse::NAME];
+type Fetch = fn(&mut Ctx) -> Result<()>;
+const SOURCES: [(&str, Fetch); 15] = [
+    ("greenhouse", ats::greenhouse),
+    ("ashby", ats::ashby),
+    ("lever", ats::lever),
+    ("workable", ats::workable),
+    ("himalayas", aggregators::himalayas),
+    ("jobicy", aggregators::jobicy),
+    ("wwr", aggregators::wwr),
+    ("arbeitnow", aggregators::arbeitnow),
+    ("amazon", aggregators::amazon),
+    ("hn", community::hacker_news),
+    ("telegram", community::telegram),
+    ("careers", careers::careers),
+    ("workday", careers::workday),
+    ("habr", russian::habr),
+    ("hh", russian::hh),
+];
 const DESCRIPTION_CHARS: usize = 8000;
 const ACTOR: &str = "collect";
 
@@ -42,34 +62,15 @@ pub struct SourceResult {
     pub errors: Vec<String>,
 }
 
-#[derive(Default)]
-struct Boards {
-    blocked: Vec<String>,
-    errors: Vec<String>,
-    /// Boards read to the end, with every job on them: only these may close jobs.
-    complete: Vec<(String, HashSet<String>)>,
-}
-
-impl Boards {
-    fn status(&self) -> &'static str {
-        match (self.blocked.is_empty(), self.errors.is_empty()) {
-            (true, true) => "ok",
-            _ if !self.complete.is_empty() => "partial",
-            (false, true) => "blocked",
-            _ => "error",
-        }
-    }
-}
-
 pub struct Collector<'a> {
     conn: &'a Connection,
     clock: &'a dyn Clock,
     cfg: &'a Config,
     http: &'a Http<'a>,
     notifier: &'a dyn Notifier,
-    base: String,
     prefilter: Prefilter,
     pool: Pool,
+    links: RefCell<Links>,
 }
 
 /// The half-open range of texts that start with `prefix`. It reads the index; `substr(id, 1, n) = prefix`, which the
@@ -97,25 +98,15 @@ impl<'a> Collector<'a> {
             cfg,
             http,
             notifier,
-            base: greenhouse::BASE.to_owned(),
             prefilter: Prefilter::new(&cfg.filters, &cfg.policy.work_authorized_countries)?,
             pool: Pool::new(&cfg.protected, today)?,
+            links: RefCell::default(),
         })
     }
 
-    /// Another address for the board API, to replay recorded boards.
-    pub fn with_base(mut self, base: &str) -> Self {
-        self.base = base.trim_end_matches('/').to_owned();
-        self
-    }
-
-    /// Collects the named sources. Empty when the kill switch is on.
+    /// Collects the named sources, or without names the enabled ones that are set to `engine: rust`; in the order of
+    /// sources.yaml either way. Empty when the kill switch is on.
     pub fn run(&self, only: &[&str]) -> Result<Vec<SourceResult>> {
-        if let Some(other) = only.iter().find(|s| !PORTED.contains(s)) {
-            return Err(Error::Invalid(format!(
-                "source {other:?} is not ported to Rust: run it with `jobpipe`"
-            )));
-        }
         if control::is_paused(self.conn)? {
             log::info("collect", "paused; collect skipped", Value::Null);
             return Ok(Vec::new());
@@ -141,38 +132,66 @@ impl<'a> Collector<'a> {
     /// False when the kill switch stopped it halfway.
     fn run_sources(&self, only: &[&str], results: &mut Vec<SourceResult>) -> Result<bool> {
         self.sweep_discovered()?;
-        for name in only {
+        for (name, cfg) in &self.cfg.sources.sources.0 {
+            let mine = cfg.enabled && cfg.engine == Engine::Rust;
+            if !(only.contains(&name.as_str()) || only.is_empty() && mine) {
+                continue;
+            }
             if control::is_paused(self.conn)? {
                 return Ok(false);
             }
-            if self.cfg.sources.sources.contains_key(*name) {
-                results.push(self.greenhouse()?);
-            }
+            results.push(self.source(name, cfg)?);
         }
         Ok(true)
     }
 
-    fn greenhouse(&self) -> Result<SourceResult> {
+    fn source(&self, name: &str, cfg: &SourceCfg) -> Result<SourceResult> {
         let started = iso(self.clock.now());
-        let name = greenhouse::NAME;
         let mut res = SourceResult {
             source: name.into(),
+            status: "ok".into(),
             ..SourceResult::default()
         };
-        let mut boards = Boards::default();
-        if let Err(e) = self.boards(&mut res, &mut boards) {
+        let Some((_, fetch)) = SOURCES.iter().find(|(n, _)| *n == name) else {
+            res.status = "error".into();
+            res.errors.push(format!("unknown source '{name}'"));
+            self.record_run(&res, &started)?;
+            return Ok(res);
+        };
+        if cfg.params.get("via").is_some_and(|v| v == "worker") {
+            self.queue_web_scan(name, &cfg.params, &mut res)?;
+            self.record_run(&res, &started)?;
+            return Ok(res);
+        }
+        let old_cursors = self.cursors(name)?;
+        let companies = self.cfg.companies.companies.iter();
+        let mut ctx = Ctx {
+            http: self.http,
+            params: &cfg.params,
+            companies: companies.filter(|c| c.ats == name && c.enabled).collect(),
+            cursors: old_cursors.clone(),
+            known: &|unit| self.known_ids(unit),
+            sink: &mut |known, new| self.store(known, new, &mut res),
+            out: Outcome::default(),
+        };
+        let done = fetch(&mut ctx);
+        let (mut out, cursors) = (ctx.out, ctx.cursors);
+        if let Err(e) = done {
             // a database error stops this source, not the run; nothing may be closed after it
-            res.fetched = 0;
-            boards = Boards {
+            out = Outcome {
                 errors: vec![e.to_string()],
-                ..Boards::default()
+                ..Outcome::default()
             };
         }
-        res.status = boards.status().into();
-        res.errors = boards.blocked;
-        res.errors.append(&mut boards.errors);
-        for (unit, present) in boards.complete {
+        res.status = out.status().into();
+        res.fetched = out.fetched;
+        res.errors = out.blocked;
+        res.errors.append(&mut out.errors);
+        for (unit, present) in out.complete {
             res.closed += self.close_missing(&unit, &present)?;
+        }
+        if cursors != old_cursors {
+            self.save_cursors(name, &cursors)?;
         }
         self.record_run(&res, &started)?;
         self.health(name)?;
@@ -183,38 +202,89 @@ impl<'a> Collector<'a> {
         Ok(res)
     }
 
-    fn boards(&self, res: &mut SourceResult, out: &mut Boards) -> Result<()> {
-        for c in self
-            .cfg
-            .companies
-            .companies
-            .iter()
-            .filter(|c| c.ats == greenhouse::NAME && c.enabled)
-        {
-            let unit = format!("{}:{}", greenhouse::NAME, c.token);
-            let known = self.known_ids(&unit)?;
-            let board = match greenhouse::fetch(self.http, &self.base, c, &known) {
-                Ok(b) => b,
-                Err(FetchError::Blocked(e)) => {
-                    out.blocked.push(format!("{}: {e}", c.token));
-                    continue;
-                }
-                Err(FetchError::Failed(e)) => {
-                    out.errors.push(format!("{}: {e}", c.token));
-                    continue;
-                }
-            };
-            res.fetched += board.ids.len();
-            self.seen(board.ids.iter().filter(|id| known.contains(*id)))?;
-            for p in board.new {
+    /// The jobs of one unit: the known ones only get `last_seen`, the new ones are stored one by one.
+    fn store(&self, mut seen: Vec<String>, new: Vec<Posting>, res: &mut SourceResult) -> Result<()> {
+        let ids: Vec<String> = new.iter().map(Posting::id).collect();
+        let known = self.in_database(&ids)?;
+        seen.extend(ids.into_iter().filter(|id| known.contains(id)));
+        self.seen(&seen)?;
+        for p in new {
+            if !known.contains(&p.id()) {
                 self.ingest(p, res)?;
-            }
-            match board.error {
-                Some(e) => out.errors.push(format!("{}: {e}", c.token)),
-                None => out.complete.push((unit, board.ids.into_iter().collect())),
             }
         }
         Ok(())
+    }
+
+    fn in_database(&self, ids: &[String]) -> Result<HashSet<String>> {
+        let mut q = self.conn.prepare_cached("SELECT id FROM jobs WHERE id = ?")?;
+        let mut out = HashSet::new();
+        for id in ids {
+            out.extend(q.query_row([id], |r| r.get::<_, String>(0)).optional()?);
+        }
+        Ok(out)
+    }
+
+    /// A board whose API refuses the VM (hh: 403) is read by the laptop worker in its logged-in browser: queue the
+    /// search pages once per hour. The pages come back to the Python API (`ingest_web_scan`).
+    fn queue_web_scan(&self, name: &str, params: &Map<String, Value>, res: &mut SourceResult) -> Result<()> {
+        if name != "hh" {
+            res.status = "error".into();
+            res.errors.push(format!("{name}: no worker scan for this source"));
+            return Ok(());
+        }
+        let urls = russian::hh_search_urls(params)?;
+        // an older scan still waiting is the same search: the new one replaces it
+        tx(self.conn, |c| {
+            Ok(c.execute(
+                "UPDATE tasks SET status = 'dead', last_error = 'superseded by a newer scan', updated_at = ? \
+                 WHERE type = 'scan.web' AND status = 'pending' AND json_extract(payload_json, '$.source') = ?",
+                [&iso(self.clock.now()), name],
+            )?)
+        })?;
+        let hour = self.clock.now().strftime("%Y-%m-%dT%H").to_string();
+        if params.get("read_chats").is_none_or(truthy) {
+            let payload = json!({"platform": "hh"});
+            enqueue(
+                self.conn,
+                self.clock,
+                "hh.chats",
+                &payload,
+                &format!("hh.chats:{hour}"),
+                1,
+            )?;
+        }
+        let payload = json!({"source": name, "platform": name, "urls": urls});
+        enqueue(
+            self.conn,
+            self.clock,
+            "scan.web",
+            &payload,
+            &format!("scan.web:{name}:{hour}"),
+            1,
+        )?;
+        Ok(())
+    }
+
+    fn cursors(&self, source: &str) -> Result<BTreeMap<String, String>> {
+        let mut q = self
+            .conn
+            .prepare("SELECT key, value FROM source_cursors WHERE source = ?")?;
+        let rows = q.query_map([source], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn save_cursors(&self, source: &str, cursors: &BTreeMap<String, String>) -> Result<()> {
+        tx(self.conn, |c| {
+            for (key, value) in cursors {
+                c.execute(
+                    "INSERT INTO source_cursors(source, key, value) VALUES (?, ?, ?) \
+                     ON CONFLICT(source, key) DO UPDATE SET value = excluded.value",
+                    [source, key, value],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn known_ids(&self, unit: &str) -> Result<HashSet<String>> {
@@ -229,9 +299,8 @@ impl<'a> Collector<'a> {
     }
 
     /// Known jobs only get `last_seen`: one short transaction per board.
-    fn seen<'i>(&self, ids: impl Iterator<Item = &'i String>) -> Result<()> {
-        let mut ids = ids.peekable();
-        if ids.peek().is_none() {
+    fn seen(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
             return Ok(());
         }
         let now = iso(self.clock.now());
@@ -257,7 +326,7 @@ impl<'a> Collector<'a> {
             .query_row([&id], |_| Ok(()))
             .optional()?;
         if exists.is_some() {
-            return self.seen(std::iter::once(&id)); // listed twice on one board
+            return self.seen(std::slice::from_ref(&id)); // listed twice on one board
         }
         let now = iso(self.clock.now());
         res.new += 1;
@@ -305,6 +374,10 @@ impl<'a> Collector<'a> {
             res.dropped += 1;
             return Ok(());
         }
+        if self.deep_link(&mut p)? {
+            res.dropped += 1;
+            return Ok(());
+        }
         res.kept += 1;
         if let Some(entry) = self.pool.find(&p) {
             tx(self.conn, |c| {
@@ -325,6 +398,51 @@ impl<'a> Collector<'a> {
             );
         }
         Ok(())
+    }
+
+    /// Puts the employer's own application page on an aggregator's job. True when that page is a job already collected:
+    /// this one is dropped.
+    fn deep_link(&self, p: &mut Posting) -> Result<bool> {
+        let cfg = self.cfg.sources.sources.get(&p.source);
+        if cfg
+            .and_then(|c| c.params.get("deep_link"))
+            .is_some_and(|v| !truthy(v))
+        {
+            return Ok(false);
+        }
+        let mut links = self.links.borrow_mut();
+        let url = match p.source.as_str() {
+            "arbeitnow" => links.employer_link(self.http, &p.url),
+            "hn" => p
+                .extra
+                .get("apply_url")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            "himalayas" | "jobicy" => links.find(self.http, &p.company, &p.title, &p.description, &p.url),
+            _ => None,
+        };
+        let Some(url) = url else { return Ok(false) };
+        let id = p.id();
+        let other: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM jobs WHERE url = ? AND id != ?",
+                [&url, &id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(other) = other {
+            self.drop_job(&id, "prefiltered", "duplicate", None, Some(&other))?;
+            return Ok(true);
+        }
+        tx(self.conn, |c| {
+            Ok(c.execute(
+                "UPDATE jobs SET url = ?, data_json = json_set(data_json, '$.listing_url', ?) WHERE id = ?",
+                [&url, &p.url, &id],
+            )?)
+        })?;
+        p.url = url;
+        Ok(false)
     }
 
     /// A crash between creating a job and prefiltering it leaves it `discovered`, and the next run knows its id already.

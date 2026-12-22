@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)] // a failed unwrap is a failed test
 
 use jobpipe_collect::posting::Posting;
-use jobpipe_collect::{geo, greenhouse, html, prefilter::Prefilter, text};
+use jobpipe_collect::{geo, html, prefilter::Prefilter, text};
 use jobpipe_core::config::{Policy, example};
 use jobpipe_core::states::Entity;
 use serde_json::{Value, json};
@@ -156,7 +156,7 @@ fn names_places_and_dates() {
         d.eq(
             "date",
             &r[0],
-            json!(r[0].as_str().and_then(greenhouse::iso_utc)),
+            json!(jobpipe_collect::source::iso_utc(&r[0])),
             &r[1],
         );
     }

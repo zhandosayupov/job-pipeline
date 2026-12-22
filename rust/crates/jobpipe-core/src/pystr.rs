@@ -149,6 +149,36 @@ impl PyRegex {
         })
     }
 
+    /// Groups 0, 1, ... of every match, as byte ranges.
+    pub fn captures_iter<'a>(
+        &'a self,
+        text: &'a str,
+    ) -> impl Iterator<Item = Vec<Option<(usize, usize)>>> + 'a {
+        self.pick(text).captures_iter(text).map_while(|c| match c {
+            Ok(c) => Some(c.iter().map(|g| g.map(|g| (g.start(), g.end()))).collect()),
+            Err(e) => {
+                self.gave_up(&e);
+                None
+            }
+        })
+    }
+
+    /// `re.split` for a pattern without groups.
+    pub fn split<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        let (mut out, mut from) = (Vec::new(), 0);
+        for (a, b) in self.find_iter(text) {
+            out.push(&text[from..a]);
+            from = b;
+        }
+        out.push(&text[from..]);
+        out
+    }
+
+    /// `re.sub` with a fixed replacement.
+    pub fn replace(&self, text: &str, with: &str) -> String {
+        self.split(text).join(with)
+    }
+
     /// Python has no step limit, this engine does. Running into it is logged, never silent.
     fn gave_up(&self, e: &fancy_regex::Error) -> bool {
         crate::log::error(
