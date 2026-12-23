@@ -356,7 +356,13 @@ dependencies = [
 name = "jobpipe-bot"
 version = "0.1.0"
 dependencies = [
+ "jiff",
+ "jobpipe-apply",
+ "jobpipe-collect",
  "jobpipe-core",
+ "jobpipe-mail",
+ "jobpipe-services",
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror",

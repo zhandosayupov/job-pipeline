@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use jiff::civil::{Date, date};
@@ -183,11 +184,20 @@ struct Env {
     model: Option<Model>,
 }
 
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.cfg.home); // a run may write protected.yaml
+    }
+}
+
 const TO_SUBMIT: [&str; 4] = ["tailoring", "ready", "filling", "submitting"];
 
 impl Env {
     fn new() -> Self {
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        let n = MADE.fetch_add(1, Ordering::Relaxed);
         let mut cfg = example();
+        cfg.home = std::env::temp_dir().join(format!("jobpipe-flows-{}-{n}", std::process::id()));
         cfg.settings = serde_json::from_value(json!({"timezone": TZ})).unwrap();
         cfg.policy = Policy::default();
         cfg.prompts_dir = repo("prompts");
@@ -744,7 +754,7 @@ fn draft(replies: &[&str]) -> (Draft, Vec<String>) {
         let router = ib.router.filter(|_| !replies.is_empty());
         reply::build(&e.kb, &e.cfg.policy, router, &about, date(2026, 11, 26)).unwrap()
     });
-    let asked = e.model.unwrap().prompts.take();
+    let asked = e.model.take().unwrap().prompts.take();
     (d, asked)
 }
 
@@ -917,21 +927,13 @@ fn a_placeholder_is_filled_from_telegram() {
 
 #[test]
 fn a_filled_answer_can_be_kept() {
-    struct Home(PathBuf);
-    impl Drop for Home {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let home = Home(std::env::temp_dir().join(format!("jobpipe-kept-{}", std::process::id())));
-    let kb_dir = home.0.join("kb");
+    let e = Env::acme();
+    let kb_dir = e.cfg.home.join("kb");
     std::fs::create_dir_all(&kb_dir).unwrap();
     for file in std::fs::read_dir(repo("config.example/kb")).unwrap() {
         let file = file.unwrap();
         std::fs::copy(file.path(), kb_dir.join(file.file_name())).unwrap();
     }
-    let mut e = Env::acme();
-    e.cfg.home = home.0.clone();
     let question = "Why are you leaving your current job?";
     e.mail(
         &letter(

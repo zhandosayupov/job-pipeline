@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 
 use jiff::tz::TimeZone;
 use jobpipe_apply::kb::Kb;
+use jobpipe_apply::live::{protect_live, remind_replies};
 use jobpipe_collect::collector::Collector;
 use jobpipe_core::clock::{Clock, iso, local, shift};
 use jobpipe_core::config::Config;
@@ -186,7 +187,8 @@ impl Inbox<'_> {
         let ic = &self.cfg.settings.inbox;
         res.ghosted = mark_ghosted(self.conn, self.clock, ic.ghosted_after_days)?;
         res.reminders = remind(self.conn, self.clock, &self.cfg.settings.timezone, self.notifier)?;
-
+        protect_live(self.conn, self.clock, self.cfg, self.notifier)?; // after the mail that may start a process
+        remind_replies(self.conn, self.clock, self.cfg, self.notifier)?;
         Ok(res)
     }
 

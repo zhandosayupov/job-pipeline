@@ -7,6 +7,7 @@
 use std::sync::LazyLock;
 
 use jobpipe_apply::app_data;
+use jobpipe_apply::apply::address_of;
 use jobpipe_apply::kb::Kb;
 use jobpipe_core::clock::Clock;
 use jobpipe_core::control::SideEffects;
@@ -37,13 +38,6 @@ pub enum Sent {
 
 /// Opens a signed-in connection.
 pub type Connect<'a> = dyn Fn() -> std::result::Result<Box<dyn Outbox + 'a>, SendError> + 'a;
-
-// MERGE: the same as `jobpipe_apply::apply::address_of` of wip/rust2-apply; use that one when it is here.
-fn address_of(url: &str, data: &Value) -> Option<String> {
-    let address = data["extra"]["apply_email"].as_str().filter(|a| !a.is_empty())?;
-    url.contains("news.ycombinator.com/item")
-        .then(|| address.to_owned())
-}
 
 /// The text of the failure is the one Python gives.
 fn read(path: &str) -> std::result::Result<Vec<u8>, String> {
@@ -77,7 +71,7 @@ pub fn compose(
         .map_err(|e| text(e.into()))?;
     let data: Value = serde_json::from_str(&data).map_err(|e| format!("job data: {e}"))?;
     let app = app_data::load(conn, app_id).map_err(text)?;
-    let (Some(address), Some(pdf)) = (address_of(&url, &data), app.artifact("pdf")) else {
+    let (Some(address), Some(pdf)) = (address_of(&url, &data).map(|(a, _)| a), app.artifact("pdf")) else {
         return Err("ValueError: no address or no PDF CV".into());
     };
     let letter = match app.artifact("letter") {
