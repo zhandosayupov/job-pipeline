@@ -193,7 +193,7 @@ fn channel_pages() {
     for r in rows(&g, "telegram") {
         let posts = community::read_preview(r[0].as_str().unwrap()).into_iter();
         let posts: Vec<_> = posts
-            .map(|p| json!({"post": p.id, "text": p.text, "datetime": p.datetime}))
+            .map(|p| json!({"post": p.id, "text": p.text, "datetime": p.datetime, "links": p.links}))
             .collect();
         d.eq("posts", &r[0], json!(posts), &r[1]);
     }

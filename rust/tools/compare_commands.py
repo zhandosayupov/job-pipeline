@@ -207,6 +207,8 @@ def llm(url: str, body: str, how: str, n: int) -> Answer:
             labels[-1]["id"] = [1, None][h % 2]
             labels[1:1] = [["x"]]
         text = json.dumps({"labels": labels, "note": 1}, ensure_ascii=False)
+        if how == "cut" and (len(jobs) > 3 or h % 3 == 0):                        # too long an answer, or bad luck
+            text = text[:-4]
     else:
         word = messages[1]["content"].rsplit('"echo": "', 1)[1].split('"')[0]
         text = ['{"ok": true, "echo": "%s"}', '```json\n{"ok": "yes", "echo": "%s"}\n```',
@@ -257,6 +259,7 @@ CASES = {
     "label-sloppy": Case(["run", "label", "--limit", "25"], "sloppy", {"label": {"batch_size": 4}}),
     "label-rough": Case(["run", "label"], "rough",
                           {"label": {"min_legal": 9, "senior_tracks": ["hft"], "batch_size": 7}}),
+    "label-cut": Case(["run", "label"], "cut", {"label": {"batch_size": 6}}),
     "label-down": Case(["run", "label"], "down"),
     "label-quota": Case(["run", "label"], config=no_quota),
     "label-budget": Case(["run", "label"], settings={"label": {"daily_max_jobs": 1}}),

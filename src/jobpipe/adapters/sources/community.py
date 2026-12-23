@@ -81,7 +81,7 @@ def parse_hn_comment(c: dict) -> Posting:
 
 
 class _TgParser(HTMLParser):
-    """Collects (post_id, datetime, text) from the t.me/s/<channel> web preview."""
+    """Collects (post_id, datetime, text, links out of Telegram) from the t.me/s/<channel> web preview."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -95,7 +95,7 @@ class _TgParser(HTMLParser):
         cls = a.get("class") or ""
         if tag == "div":
             if "data-post" in a and "tgme_widget_message" in cls.split():
-                self._cur = {"post": a["data-post"], "text": [], "datetime": None}
+                self._cur = {"post": a["data-post"], "text": [], "datetime": None, "links": []}
                 self.posts.append(self._cur)
             if self._text_depth:
                 self._div_depth += 1
@@ -103,6 +103,11 @@ class _TgParser(HTMLParser):
                 self._text_depth, self._div_depth = 1, 1
         elif tag == "br" and self._text_depth:
             self._cur["text"].append("\n")
+        elif tag == "a" and self._text_depth:
+            # the preview turns every address into a link, so a post without one leads nowhere but Telegram
+            href = a.get("href") or ""
+            if re.match(r"https?://(?!(?:t|telegram)\.me(?:/|$))", href, re.I) and href not in self._cur["links"]:
+                self._cur["links"].append(href)
         elif tag == "time" and self._cur is not None and a.get("datetime") and not self._cur["datetime"]:
             self._cur["datetime"] = a["datetime"]
 
@@ -124,7 +129,8 @@ def parse_tg_page(html: str) -> list[dict]:
     for post in p.posts:
         text = "\n".join(" ".join(line.split()) for line in "".join(post["text"]).splitlines()).strip()
         if text:
-            out.append({"post": post["post"], "datetime": post["datetime"], "text": text})
+            out.append({"post": post["post"], "datetime": post["datetime"], "text": text,
+                        "links": post["links"][:10]})
     return out
 
 
@@ -158,7 +164,7 @@ class TelegramChannels:
                             url=f"https://t.me/{ch}/{pid}",
                             description=post["text"],
                             posted_at=iso_utc(post["datetime"]),
-                            extra={"channel": ch},
+                            extra={"channel": ch, "links": post["links"]},
                         )
                     )
                 ctx.cursors[f"last_id:{ch}"] = str(newest)

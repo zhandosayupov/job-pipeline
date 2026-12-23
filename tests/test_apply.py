@@ -1991,6 +1991,38 @@ def test_a_host_that_refused_three_times_is_left_alone_for_a_day(env, app_cfg, c
     assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
 
 
+def test_nothing_new_goes_to_a_site_where_everything_fails_the_same_way(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    for i in range(app_cfg.policy.pause_site_after_failures):
+        create_entity(conn, clock, "job", f"s:{i}", columns={"source": "x", "kind": "ats", "company": f"C{i}",
+                                                             "title": "Dev", "url": f"https://x.example/{i}"})
+        create_entity(conn, clock, "application", f"app:s:{i}", data={"platform": "greenhouse"},
+                      columns={"job_id": f"s:{i}", "idempotency_key": f"s{i}"})
+        for to in ("tailoring", "ready", "filling", "apply_failed"):
+            transition(conn, clock, "application", f"app:s:{i}", to, actor="worker",
+                       data={"error": "captcha or bot check"} if to == "apply_failed" else None)
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == [] == ap.schedule(conn, clock, app_cfg, q, notifier)
+    ours = conn.execute("SELECT state FROM applications WHERE id = 'app:gh:acme:1'").fetchone()[0]
+    assert ours == "ready" and len(notifier.messages) == 1 and "⏸ greenhouse: 5 заявок" in notifier.messages[0]
+    app_cfg.policy.pause_site_after_failures = None
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
+
+
+@pytest.mark.parametrize("links, manual", [([], True), (["https://acme.example/apply"], False), (None, False)])
+def test_a_telegram_post_without_a_link_goes_straight_to_the_owner(env, app_cfg, clock, links, manual):
+    conn, q, _api, notifier, _ = env
+    extra = {} if links is None else {"extra": {"links": links}}
+    conn.execute("UPDATE jobs SET url = 'https://t.me/ch/5', source = 'telegram', data_json = ?", (json.dumps(extra),))
+    sent = ap.schedule(conn, clock, app_cfg, q, notifier)
+    if not manual:
+        assert sent == ["app:gh:acme:1"] and state(conn) == "filling"
+        return
+    assert sent == [] and state(conn) == "apply_failed" and data(conn)["owner_manual"] and notifier.messages == []
+    assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+    assert [r["url"] for r in ap.pending_rows(conn)] == ["https://t.me/ch/5"]    # listed by /pending
+    assert ap.requeue_failed(conn, clock, app_cfg, force=True) == 0
+
+
 def test_refused_fills_count_toward_the_host_pause(env, app_cfg, clock):
     conn, notifier, app_id = _filling_app(env, app_cfg, clock)
     q = ap.Queue(conn, clock, app_cfg.settings.queue)

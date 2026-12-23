@@ -91,15 +91,16 @@ QS = ["What are your salary expectations?", "What is your notice period?",
 
 def test_answers_for_sensitive_topics_never_generated():
     pol = PolicyCfg()
-    fixed, holes, topics = rp.answers_for(QS, KB, pol, job_country="DE", lang="en")
+    fixed, holes, topics, keep = rp.answers_for(QS, KB, pol, job_country="DE", lang="en")
     answers = dict(fixed)
     assert answers["What is your notice period?"] == "Two weeks after signing the offer."   # verbatim answers.yaml
     assert answers[QS[2]] == "I would need visa sponsorship to work in this location."      # DE: not authorized
     assert QS[0] not in answers and holes == ["[[ВПИШИ: зарплатные ожидания]]"]
     assert {"compensation", "notice_period", "visa"} <= topics
-    fixed_kz, _, _ = rp.answers_for(QS[2:], KB, pol, job_country="KZ", lang="ru")
+    assert keep == {}                                       # salary is asked every time, the rest was answered
+    fixed_kz, _, _, _ = rp.answers_for(QS[2:], KB, pol, job_country="KZ", lang="ru")
     assert fixed_kz[0][1] == "Виза или спонсорство для работы в этой стране мне не нужны."
-    _, holes_unknown, _ = rp.answers_for(QS[2:], KB, pol, job_country=None, lang="en")
+    _, holes_unknown, _, _ = rp.answers_for(QS[2:], KB, pol, job_country=None, lang="en")
     assert holes_unknown == ["[[ВПИШИ: виза/разрешение на работу]]"]                      # unknown country
 
 
