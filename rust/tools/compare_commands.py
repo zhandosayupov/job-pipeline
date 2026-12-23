@@ -52,7 +52,8 @@ TITLES = ["C++ Engineer", "Senior C++ Engineer", "Backend  Developer", "backend 
           "Quant Developer 🛡", "Data Engineer", None]
 PLACES = ["Amsterdam, Netherlands", "Berlin", "Almaty", "London / Dublin", "", None]
 TEXTS = ["We offer visa sponsorship and a relocation package. Low-latency C++.", "Remote from anywhere in the world.",
-         "Office in Berlin. No visa support.", "Удалённо, поможем с визой. C++ и Linux.", "Remote within EMEA. €90k - €120k",
+         "Office in Berlin. No visa support.", "Удалённо, поможем с визой. C++ и Linux.",
+         "Remote within EMEA. €90k - €120k",
          "x " * 800]
 ERRORS = ["Location: no option 'Almaty' in the list", "required fields still empty: Phone; Location",
           "TimeoutError: Page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating", "sign in needed",
@@ -80,7 +81,8 @@ def seed(path: Path, rnd: random.Random, jobs: int = 160) -> None:
         state, text = rnd.choice(JOB_STATES), rnd.choice(TEXTS)
         data = {"visa": rnd.choice(["explicit", "relocation_only", "no", "unknown", None]),
                 "remote": rnd.choice(["remote", "onsite", None]), "excerpt": text[:700], "description": text,
-                "salary": rnd.choice([None, "€90k - €120k", "1 000 000 ₸ " * 5]), "remote_text": rnd.choice([None, "EMEA"]),
+                "salary": rnd.choice([None, "€90k - €120k", "1 000 000 ₸ " * 5]),
+                "remote_text": rnd.choice([None, "EMEA"]),
                 "company": "x", "title": "y", "req_years": rnd.choice([None, 3, 7])}
         data = {k: v for k, v in data.items() if rnd.random() > 0.15}
         if state in ("labeled", "shortlisted", "skipped") and rnd.random() > 0.1:
@@ -92,7 +94,8 @@ def seed(path: Path, rnd: random.Random, jobs: int = 160) -> None:
         if i < jobs // 2:                                    # it has an application: nobody applies to a nameless job
             company, title = company or "Epsilon", title or "Developer"
         add("jobs", id=f"src:{i}", state=state, protected=int(rnd.random() < 0.1), data_json=data, created_at=when,
-            updated_at=when, source="src", kind=rnd.choice(["ats", "aggregator", None]), company=company, title=title, url=f"https://jobs.example/{i}", location=rnd.choice(PLACES),
+            updated_at=when, source="src", kind=rnd.choice(["ats", "aggregator", None]),
+            company=company, title=title, url=f"https://jobs.example/{i}", location=rnd.choice(PLACES),
             country=rnd.choice(["KZ", "NL", "DE", None]), last_seen=when, fingerprint=f"f{i}",
             posted_at=rnd.choice([None, "soon", ago(24 * rnd.choice([1, 5, 10, 20, 60]) + i / 100)]),
             digested_at=rnd.choice([None, None, ago(50)]))
@@ -115,7 +118,8 @@ def seed(path: Path, rnd: random.Random, jobs: int = 160) -> None:
                       "reminded": rnd.choice([[], [], ["24h"], ["1h"]])}
                      for _ in range(rnd.randint(0, 2))]
             data = {"topic": "ы"} | ({"interviews": talks} if rnd.random() < 0.7 else {})
-            add("conversations", id=f"conv:{i}", application_id=rnd.choice([app, None]), channel="gmail", data_json=data,
+            add("conversations", id=f"conv:{i}", application_id=rnd.choice([app, None]), channel="gmail",
+                data_json=data,
                 state=rnd.choice(["draft_ready", "waiting"]), created_at=when, updated_at=when)
             add("messages", id=f"gmail:{i}", conversation_id=f"conv:{i}", channel="gmail", direction="in",
                 ext_id=str(i), ts=when, body=rnd.choice(["", "Hello"]), created_at=when,
@@ -127,7 +131,8 @@ def seed(path: Path, rnd: random.Random, jobs: int = 160) -> None:
         if status == "pending" and kind == "selftest.fail" and rnd.random() < 0.3:
             due = ago(1)
         when = ago(rnd.choice([1, 24 * 10, 24 * 50]) + i / 100)
-        add("tasks", type=kind, payload_json={"word": f"w{i}", "platform": "hh", "app_id": f"app:hh:{i}"}, status=status,
+        add("tasks", type=kind, payload_json={"word": f"w{i}", "platform": "hh", "app_id": f"app:hh:{i}"},
+            status=status,
             attempts=rnd.randint(0, 2), max_attempts=rnd.choice([1, 3, 5]), next_run_at=due, idempotency_key=f"t{i}",
             reclaims=rnd.randint(0, 2), last_error=rnd.choice([None, "superseded by a newer scan", "x" * 700]),
             lease_until=ago(rnd.choice([0.1, -0.1])) if status == "running" else None, created_at=when, updated_at=when)
@@ -141,9 +146,11 @@ def seed(path: Path, rnd: random.Random, jobs: int = 160) -> None:
     kinds = [("apply:app:{}:submit", "submit"), ("hh_raise:{}", "hh_raise"), ("mail:{}", "email")]
     for i in range(40):
         key, kind = rnd.choice(kinds)
-        add("side_effects", key=key.format(f"hh:{i}"), kind=kind, status=rnd.choice(["planned", "done", "unknown", "failed"]),
+        add("side_effects", key=key.format(f"hh:{i}"), kind=kind,
+            status=rnd.choice(["planned", "done", "unknown", "failed"]),
             run_id=rnd.choice([None, 1, 5, 9]), notified_at=rnd.choice([None, ago(1)]),
-            data_json=rnd.choice([{}, {"app_id": f"app:hh:{i}"}]), created_at=ago(5), updated_at=ago(rnd.choice([5, 24 * 99]) + i))
+            data_json=rnd.choice([{}, {"app_id": f"app:hh:{i}"}]),
+            created_at=ago(5), updated_at=ago(rnd.choice([5, 24 * 99]) + i))
     for name in ("greenhouse", "lever", "hn", "gone"):
         for h in (40, rnd.choice([2, 20, 35])):
             add("source_runs", source=name, started_at=ago(h + 0.1), finished_at=rnd.choice([None, ago(h + 0.02)]),
@@ -170,10 +177,12 @@ def label_of(job: dict, h: int) -> dict:
     text = job.get("text") or ""
     points = {"level": h % 31 - 3, "stack": str(h % 26), "legal": float(h % 26), "comp": h % 2 == 0}
     out = {"id": job["id"], "breakdown": points, "track": ["hft", " CPP", "marketing", 5][h % 4],
-           "level": ["mid", "Senior", "staff", None][h // 4 % 4], "visa": ["explicit", "relocation only", "no", "x"][h // 16 % 4],
+           "level": ["mid", "Senior", "staff", None][h // 4 % 4],
+           "visa": ["explicit", "relocation only", "no", "x"][h // 16 % 4],
            "visa_evidence": [text[9:40], "We sponsor everyone", None, text[:9].upper()][h // 64 % 4],
            "remote_scope": ["worldwide", "emea", "N/A", "kz", "unknown"][h % 5],
-           "remote_evidence": [text[:30], "remote!", None][h % 3], "action": ["apply_now", "apply-now", "skip", "?"][h % 4],
+           "remote_evidence": [text[:30], "remote!", None][h % 3],
+           "action": ["apply_now", "apply-now", "skip", "?"][h % 4],
            "resume_variant": "hft", "reason": "why " * (h % 150), "years": 3}
     return {k: v for i, (k, v) in enumerate(out.items()) if k == "id" or h % 13 != i}
 
@@ -185,7 +194,8 @@ def llm(url: str, body: str, how: str, n: int) -> Answer:
     if how == "down":
         return Answer(503, "text/html", b"<html>busy " + b"x" * 300)
     if how == "rough" and "groq" not in url:           # the second provider answers
-        return [Answer(429, body=b'[{"error": {"message": "quota"}}]', retry_after="77"), Answer(500, body=b'{"error": "oops"}'),
+        return [Answer(429, body=b'[{"error": {"message": "quota"}}]', retry_after="77"),
+                Answer(500, body=b'{"error": "oops"}'),
                 Answer(200, body=b'{"choices": []}'), Answer(400, body=b'{"error": {"message": null, "code": 3}}'),
                 Answer(429), Answer(200, "text/html", b"hello")][zlib.crc32(model.encode()) % 6]
     if "Jobs (JSON):" in messages[1]["content"]:
@@ -199,7 +209,8 @@ def llm(url: str, body: str, how: str, n: int) -> Answer:
         text = json.dumps({"labels": labels, "note": 1}, ensure_ascii=False)
     else:
         word = messages[1]["content"].rsplit('"echo": "', 1)[1].split('"')[0]
-        text = ['{"ok": true, "echo": "%s"}', '```json\n{"ok": "yes", "echo": "%s"}\n```', 'Sure: {"ok": 1, "echo": "%s"}!',
+        text = ['{"ok": true, "echo": "%s"}', '```json\n{"ok": "yes", "echo": "%s"}\n```',
+                'Sure: {"ok": 1, "echo": "%s"}!',
                 "no json, %s"][h % 4] % word
         if len(messages) > 2 and h % 8 < 4:
             text = '{"ok": true, "echo": "again"}'
@@ -228,7 +239,7 @@ def site(how: str) -> base.Site:
 class Case(NamedTuple):
     args: list[str]
     how: str = "good"
-    settings: dict = {}
+    settings: dict = {}  # noqa: RUF012 (a NamedTuple default, never changed)
     sql: str = ""
     config: Callable[[Path], None] | None = None
 
@@ -244,7 +255,8 @@ CASES = {
     "queue-deaf": Case(["run", "queue"], "deaf"),
     "label": Case(["run", "label"]),
     "label-sloppy": Case(["run", "label", "--limit", "25"], "sloppy", {"label": {"batch_size": 4}}),
-    "label-rough": Case(["run", "label"], "rough", {"label": {"min_legal": 9, "senior_tracks": ["hft"], "batch_size": 7}}),
+    "label-rough": Case(["run", "label"], "rough",
+                          {"label": {"min_legal": 9, "senior_tracks": ["hft"], "batch_size": 7}}),
     "label-down": Case(["run", "label"], "down"),
     "label-quota": Case(["run", "label"], config=no_quota),
     "label-budget": Case(["run", "label"], settings={"label": {"daily_max_jobs": 1}}),
@@ -274,7 +286,8 @@ def make_home(root: Path, db: Path, case: Case) -> Path:
         f = root / "data" / "artifacts" / "app" / name
         f.write_bytes(b"x")
         os.utime(f, (NOW.timestamp() - hours * 3600,) * 2)
-    (root / "test.env").write_text(f"TELEGRAM_BOT_TOKEN={TOKEN}\nGEMINI_API_KEY=made-up-key-1\nGROQ_API_KEY=made-up-key-2\n")
+    (root / "test.env").write_text(f"TELEGRAM_BOT_TOKEN={TOKEN}\nGEMINI_API_KEY=made-up-key-1\n"
+                               f"GROQ_API_KEY=made-up-key-2\n")
 
     def settings(d: dict) -> None:
         d["telegram"] = {**d.get("telegram", {}), "owner_id": OWNER}
@@ -322,6 +335,7 @@ def plain(text: str) -> str:
     text = re.sub(r"malformed response: [^\n\";)]*", "malformed response", text)
     text = re.sub(r"jobpipe-\d{8}-\d{6}\.db", "jobpipe-TIME.db", text)
     text = re.sub(r"/tmp/jobpipe-commands-\w+/\w+/[\w-]+/", "HOME/", text)
+    text = re.sub(r"(\d)\.\d h ago", r"\1.x h ago", text)      # the second program runs some seconds later
     return re.sub(r"(limit \d+)\.0 h", r"\1 h", text)
 
 
@@ -352,7 +366,8 @@ def asked(got: dict) -> list:
     out = []
     for method, scheme, host, path, query, body, agent, _ in got["requests"]:
         body = json.loads(plain(body)) if body else ""
-        out.append((method, f"{scheme}://{host}{path}", query, body, "" if "telegram" in host or "ping" in host else agent))
+        out.append((method, f"{scheme}://{host}{path}", query, body,
+                    "" if "telegram" in host or "ping" in host else agent))
     return out
 
 
@@ -365,7 +380,8 @@ def differences(what: str, p, r) -> int:
     shown = [(x, y) for x, y in zip(p, r, strict=False) if x != y][:3] or [(p[len(r):][:1], r[len(p):][:1])]
     for x, y in shown:
         if isinstance(x, dict) and isinstance(y, dict):
-            x, y = ({k: v for k, v in a.items() if v != b.get(k)} | {"id": a.get("id") or a.get("key")} for a, b in ((x, y), (y, x)))
+            x, y = ({k: v for k, v in a.items() if v != b.get(k)} | {"id": a.get("id") or a.get("key")}
+                    for a, b in ((x, y), (y, x)))
         x, y = str(x), str(y)
         at = max(0, next((i for i, (c, d) in enumerate(zip(x, y, strict=False)) if c != d), 0) - 100)
         print(f"    python {x[at:at + 400]}\n    rust   {y[at:at + 400]}")
@@ -392,7 +408,8 @@ def check(name: str, case: Case, args, url: str, db: Path, work: Path) -> int:
         files = [sorted(plain(str(f.relative_to(h))) for f in (h / "data").rglob("*") if "jobpipe.db" not in f.name)
                  for h in homes.values()]
         wrong += differences("files", *files)
-        sent = Counter("telegram" if "telegram" in a[1] else "llm" if "completions" in a[1] else "ping" for a in asked(r))
+        sent = Counter("telegram" if "telegram" in a[1] else "llm" if "completions" in a[1] else "ping"
+                       for a in asked(r))
         print(f"{'NOT EQUAL' if wrong else 'EQUAL'}  {name}, run {i}: exit {r['code']}, {dict(sent)}, "
               f"{(plain(r['out']).splitlines() or [''])[0][:110]}", flush=True)
         bad += wrong
@@ -411,7 +428,7 @@ def bench(args, url: str, work: Path) -> None:
     for name in ("queue", "label", "digest", "retention", "backup", "selfcheck"):
         for w in ("python", "rust"):
             got = []
-            for i in range(args.repeat):
+            for i in range(1 if name == "retention" else args.repeat):    # it takes half a minute
                 home = make_home(work / f"bench-{name}-{w}-{i}", db, CASES[name])
                 Web.site = staticmethod(site("good"))
                 got.append(base.run(command(w, args.rust, url, home, CASES[name].args), home, (0, 1)))

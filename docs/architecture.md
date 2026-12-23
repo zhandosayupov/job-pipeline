@@ -101,6 +101,7 @@ src/jobpipe/
 rust/crates/
   jobpipe-core/     clock, config, SQLite, events + transition(), pause and runs, HTTP, notifier, log
   jobpipe-collect/  all sources, deep links, text signals, prefilter, dedupe, protected pool
+  jobpipe-services/ LLM router, label, queue runner, digest, retention, backup, self-check
   jobpipe-cli/      the `jobpipe-rs` binary
 ```
 

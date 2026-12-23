@@ -8,27 +8,12 @@ on:
     paths: &paths
       - "rust/**"
       - "config.example/**"
-      - "tests/fixtures/rust_golden.json"
+      - "prompts/**"
+      - "tests/fixtures/rust_golden*.json"
       - "tests/fixtures/sources/**"
-      - "tools/rust_golden.py"
-      - "src/jobpipe/adapters/http.py"
-      - "src/jobpipe/adapters/notifier/**"
-      - "src/jobpipe/adapters/sources/**"
-      - "src/jobpipe/adapters/storage/**"
-      - "src/jobpipe/cli.py"
-      - "src/jobpipe/config/**"
-      - "src/jobpipe/domain/**"
-      - "src/jobpipe/services/collect.py"
-      - "src/jobpipe/services/control.py"
-      - "src/jobpipe/services/deeplink.py"
-      - "src/jobpipe/services/events.py"
-      - "src/jobpipe/services/geo.py"
-      - "src/jobpipe/services/hn_apply.py"
-      - "src/jobpipe/services/mute.py"
-      - "src/jobpipe/services/prefilter.py"
-      - "src/jobpipe/services/protected.py"
-      - "src/jobpipe/services/queue.py"
-      - "src/jobpipe/services/text.py"
+      - "tools/rust_golden*.py"
+      - "src/jobpipe/**"
+      - "!src/jobpipe/worker/**"
       - "uv.lock"
       - ".github/workflows/rust.yml"
   pull_request:
@@ -71,6 +56,8 @@ jobs:
         run: |
           uv sync --locked
           uv run python rust/tools/compare.py
+          printf '%s\n' queue label digest,retention backup,selfcheck |
+            xargs -P 4 -I{} uv run python rust/tools/compare_commands.py --only {}
       - uses: actions/upload-artifact@v4
         with:
           name: jobpipe-rs-linux-x86_64
