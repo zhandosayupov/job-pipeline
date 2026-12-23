@@ -1,5 +1,4 @@
-//! Messages to the owner (`adapters/notifier/telegram.py`, `services/mute.py`; ADR 0013, 0037). Text only: buttons come
-//! with the first command that needs them.
+//! Messages to the owner (`adapters/notifier/telegram.py`, `services/mute.py`; ADR 0013, 0037).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -7,7 +6,7 @@ use std::time::Duration;
 
 use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, params};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::clock::{Clock, iso, parse_iso};
 use crate::control::get_flag;
@@ -16,9 +15,26 @@ use crate::http::{Request, Transport};
 use crate::pystr::{head, strip};
 use crate::{Result, log};
 
+/// Rows of (label, callback data).
+pub type Buttons = Vec<Vec<(String, String)>>;
+
 pub trait Notifier {
     /// True when the message was delivered, or held by the mute mode.
-    fn send(&self, text: &str, silent: bool) -> bool;
+    fn send(&self, text: &str, silent: bool) -> bool {
+        self.send_card(text, silent, &Buttons::new())
+    }
+
+    /// The same with buttons under the message.
+    fn send_card(&self, text: &str, silent: bool, buttons: &Buttons) -> bool;
+}
+
+pub fn keyboard(buttons: &Buttons) -> Value {
+    let row = |r: &Vec<(String, String)>| -> Value {
+        r.iter()
+            .map(|(text, data)| json!({"text": text, "callback_data": data}))
+            .collect()
+    };
+    json!({"inline_keyboard": buttons.iter().map(row).collect::<Value>()})
 }
 
 const MAX_LEN: usize = 4000; // Telegram's limit is 4096 characters
@@ -31,14 +47,17 @@ pub struct Telegram<'a> {
 }
 
 impl Notifier for Telegram<'_> {
-    fn send(&self, text: &str, silent: bool) -> bool {
+    fn send_card(&self, text: &str, silent: bool, buttons: &Buttons) -> bool {
         let mut text = text.to_owned();
         if text.chars().count() > MAX_LEN {
             text = format!("{}\n…(обрезано)", head(&text, MAX_LEN - 20));
         }
         let url = format!("https://api.telegram.org/bot{}/sendMessage", self.token); // never logged
-        let body = json!({"chat_id": self.chat_id, "text": text, "disable_web_page_preview": true,
-                          "disable_notification": silent});
+        let mut body = json!({"chat_id": self.chat_id, "text": text, "disable_web_page_preview": true,
+                              "disable_notification": silent});
+        if !buttons.is_empty() {
+            body["reply_markup"] = keyboard(buttons);
+        }
         let request = Request {
             url: &url,
             body: Some(&body),
@@ -54,7 +73,7 @@ impl Notifier for Telegram<'_> {
                 Ok(r) if r.status == 200 => return true,
                 Ok(mut r) => {
                     error = format!("HTTP {}", r.status);
-                    let answer: serde_json::Value =
+                    let answer: Value =
                         serde_json::from_str(&r.text(65_536).unwrap_or_default()).unwrap_or_default();
                     if r.status == 429 {
                         wait = answer["parameters"]["retry_after"].as_f64().unwrap_or(wait);
@@ -82,7 +101,7 @@ impl Notifier for Telegram<'_> {
 pub struct LogOnly;
 
 impl Notifier for LogOnly {
-    fn send(&self, text: &str, _: bool) -> bool {
+    fn send_card(&self, text: &str, _: bool, _: &Buttons) -> bool {
         log::warning(
             "notifier",
             "notification (telegram not configured)",
@@ -105,10 +124,10 @@ pub struct Quiet<'a, N> {
 }
 
 impl<N: Notifier> Notifier for Quiet<'_, N> {
-    fn send(&self, text: &str, silent: bool) -> bool {
+    fn send_card(&self, text: &str, silent: bool, buttons: &Buttons) -> bool {
         let held = db::open(&self.db_path).and_then(|conn| {
             if is_muted(&conn, self.clock)? {
-                hold(&conn, self.clock, text)?;
+                hold(&conn, self.clock, text, !buttons.is_empty())?;
                 return Ok(true);
             }
             release(&conn, self.clock, &self.inner, &self.timezone)?;
@@ -126,21 +145,21 @@ impl<N: Notifier> Notifier for Quiet<'_, N> {
                 );
             }
         }
-        self.inner.send(text, silent)
+        self.inner.send_card(text, silent, buttons)
     }
 }
 
-fn is_muted(conn: &Connection, clock: &dyn Clock) -> Result<bool> {
+pub fn is_muted(conn: &Connection, clock: &dyn Clock) -> Result<bool> {
     let until = get_flag(conn, "mute.until")?.and_then(|v| parse_iso(&v).ok());
     Ok(until.is_some_and(|end| end > clock.now()))
 }
 
-fn hold(conn: &Connection, clock: &dyn Clock, text: &str) -> Result<()> {
+fn hold(conn: &Connection, clock: &dyn Clock, text: &str, buttons: bool) -> Result<()> {
     tx(conn, |c| {
         c.execute(
-            "INSERT INTO held_messages(created_at, text, buttons) VALUES (?, ?, 0) \
+            "INSERT INTO held_messages(created_at, text, buttons) VALUES (?, ?, ?) \
              ON CONFLICT(text) DO UPDATE SET n = n + 1, buttons = max(buttons, excluded.buttons)",
-            params![iso(clock.now()), text],
+            params![iso(clock.now()), text, buttons],
         )?;
         c.execute(
             "DELETE FROM held_messages WHERE id <= (SELECT max(id) FROM held_messages) - ?",
@@ -229,11 +248,13 @@ fn digest(rows: &[Held], tz: &str, now: Timestamp) -> String {
 #[derive(Default)]
 pub struct Recording {
     pub messages: RefCell<Vec<String>>,
+    pub buttons: RefCell<Vec<Buttons>>,
 }
 
 impl Notifier for Recording {
-    fn send(&self, text: &str, _: bool) -> bool {
+    fn send_card(&self, text: &str, _: bool, buttons: &Buttons) -> bool {
         self.messages.borrow_mut().push(text.to_owned());
+        self.buttons.borrow_mut().push(buttons.clone());
         true
     }
 }

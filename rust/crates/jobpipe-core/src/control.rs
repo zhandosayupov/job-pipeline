@@ -1,7 +1,7 @@
 //! Kill switch, run registry and side-effect journal (`services/control.py`, ADR 0014).
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::clock::{Clock, iso};
 use crate::db::tx;
@@ -106,7 +106,36 @@ pub fn process_identity(pid: u32) -> Option<String> {
     Some(format!("{}:{start}", boot.trim()))
 }
 
-fn hostname() -> String {
+/// A recorded process that still runs and is the same one, not a reused pid. Outside Linux nothing can be told, so the
+/// answer is yes: a live run is never marked as failed by mistake.
+pub fn is_same_process(pid: u32, recorded: Option<&str>) -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+        return false;
+    }
+    recorded.is_none_or(|r| process_identity(pid).as_deref() == Some(r))
+}
+
+/// Marks `running` rows of this host whose process is gone (a crash, a reboot) as failed.
+pub fn reap_stale_runs(conn: &Connection, clock: &dyn Clock) -> Result<usize> {
+    let mut q = conn
+        .prepare("SELECT id, pid, proc_start FROM runs WHERE status = 'running' AND host = ? ORDER BY id")?;
+    let rows: Vec<(i64, u32, Option<String>)> = q
+        .query_map([hostname()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut n = 0;
+    for (id, pid, start) in rows {
+        if !is_same_process(pid, start.as_deref()) {
+            finish_run(conn, clock, id, "failed", &json!({"reason": "process vanished"}))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+pub fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|s| s.trim().to_owned())
         .or_else(|_| std::env::var("COMPUTERNAME"))
@@ -151,6 +180,95 @@ impl SideEffects<'_> {
         })
     }
 
+    /// A `planned` key whose run is no longer running was interrupted mid-action: it becomes `unknown` for the owner,
+    /// never retried. Not a submit still waiting in the queue: the worker API reserves its key and has no run.
+    pub fn orphaned_to_unknown(&self) -> Result<Vec<String>> {
+        tx(self.conn, |c| {
+            let mut q = c.prepare(
+                "SELECT s.key FROM side_effects s LEFT JOIN runs r ON r.id = s.run_id \
+                 WHERE s.status = 'planned' AND (r.id IS NULL OR r.status != 'running') \
+                 AND NOT (s.kind = 'submit' AND EXISTS (SELECT 1 FROM tasks t \
+                 WHERE t.type IN ('apply.submit', 'apply.email') AND t.status IN ('pending', 'running') \
+                 AND json_extract(t.payload_json, '$.app_id') = json_extract(s.data_json, '$.app_id')))",
+            )?;
+            let keys: Vec<String> = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            for key in &keys {
+                c.execute(
+                    "UPDATE side_effects SET status = 'unknown', updated_at = ? WHERE key = ?",
+                    params![iso(self.clock.now()), key],
+                )?;
+                let e = Event {
+                    entity: "side_effect",
+                    entity_id: key,
+                    kind: "transition",
+                    actor: "system",
+                    from: Some("planned"),
+                    to: Some("unknown"),
+                    data: None,
+                };
+                record(c, self.clock, &e)?;
+            }
+            Ok(keys)
+        })
+    }
+
+    /// Keys with an unknown outcome. An hh resume raise is left out: it costs nothing to repeat (ADR 0040).
+    pub fn unknown(&self, only_unnotified: bool) -> Result<Vec<String>> {
+        let mut q = self.conn.prepare(
+            "SELECT key FROM side_effects WHERE status = 'unknown' AND (? = 0 OR notified_at IS NULL) \
+             AND kind != 'hh_raise' ORDER BY updated_at",
+        )?;
+        Ok(q.query_map([only_unnotified], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn mark_notified(&self, keys: &[String]) -> Result<()> {
+        tx(self.conn, |c| {
+            for key in keys {
+                c.execute(
+                    "UPDATE side_effects SET notified_at = ? WHERE key = ?",
+                    params![iso(self.clock.now()), key],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The owner's decision on a key: `done` (it happened), `failed` (it did not, keep it blocked) or `reset` (forget
+    /// the key, so the action may run again).
+    pub fn resolve(&self, key: &str, outcome: &str, actor: &str) -> Result<()> {
+        if !matches!(outcome, "done" | "failed" | "reset") {
+            return Err(Error::Invalid(outcome.to_owned()));
+        }
+        tx(self.conn, |c| {
+            let old: String = c
+                .query_row("SELECT status FROM side_effects WHERE key = ?", [key], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .ok_or_else(|| Error::NotFound(format!("side effect {key:?}")))?;
+            if outcome == "reset" {
+                c.execute("DELETE FROM side_effects WHERE key = ?", [key])?;
+            } else {
+                c.execute(
+                    "UPDATE side_effects SET status = ?, updated_at = ? WHERE key = ?",
+                    params![outcome, iso(self.clock.now()), key],
+                )?;
+            }
+            let e = Event {
+                entity: "side_effect",
+                entity_id: key,
+                kind: "resolved",
+                actor,
+                from: Some(&old),
+                to: Some(outcome),
+                data: None,
+            };
+            record(c, self.clock, &e)?;
+            Ok(())
+        })
+    }
+
     pub fn status(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -186,6 +304,54 @@ mod tests {
         );
         assert_eq!(fx.status("k").unwrap().as_deref(), Some("failed"));
         assert!(fx.mark("k", "planned").is_err());
+    }
+
+    #[test]
+    fn an_interrupted_action_is_unknown_unless_its_submit_still_waits() {
+        let (conn, clock) = (memory_db(), FakeClock::new("2026-11-26T06:00:00Z"));
+        let fx = SideEffects {
+            conn: &conn,
+            clock: &clock,
+            run_id: None,
+        };
+        fx.plan("gone", "submit", &json!({"app_id": "app:1"})).unwrap();
+        fx.plan("waits", "submit", &json!({"app_id": "app:2"})).unwrap();
+        conn.execute(
+            "INSERT INTO tasks(type, payload_json, status, max_attempts, next_run_at, created_at, updated_at) \
+             VALUES ('apply.submit', '{\"app_id\": \"app:2\"}', 'pending', 1, '', '', '')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(fx.orphaned_to_unknown().unwrap(), ["gone"]);
+        assert_eq!(fx.unknown(true).unwrap(), ["gone"]);
+        fx.mark_notified(&["gone".to_owned()]).unwrap();
+        assert!(fx.unknown(true).unwrap().is_empty() && fx.unknown(false).unwrap().len() == 1);
+        fx.resolve("gone", "reset", "owner").unwrap();
+        assert!(
+            fx.plan("gone", "submit", &json!({})).unwrap(),
+            "reset allows it again"
+        );
+        assert!(fx.resolve("nothing", "done", "owner").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_run_whose_process_is_gone_is_reaped() {
+        let (conn, clock) = (memory_db(), FakeClock::new("2026-11-26T06:00:00Z"));
+        start_run(&conn, &clock, "run queue").unwrap();
+        let other = start_run(&conn, &clock, "run queue").unwrap();
+        conn.execute(
+            "UPDATE runs SET proc_start = 'another boot:1' WHERE id = ?",
+            [other],
+        )
+        .unwrap();
+        assert_eq!(reap_stale_runs(&conn, &clock).unwrap(), 1);
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM runs WHERE status = 'running'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 1, "this process is alive");
     }
 
     #[test]

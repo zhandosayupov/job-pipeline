@@ -26,6 +26,7 @@ pub struct Response {
     pub status: u16,
     pub content_type: String,
     pub location: Option<String>,
+    pub retry_after: Option<String>,
     pub body: Box<dyn Read>,
 }
 
@@ -76,19 +77,15 @@ impl UreqTransport {
     fn read(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Response, String> {
         let r = r.map_err(|e| reason(&e))?;
         let status = r.status().as_u16();
-        let content_type = r
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        let location = r.headers().get("location").and_then(|v| v.to_str().ok());
-        let location = location.map(str::to_owned);
+        let header = |name| Some(r.headers().get(name)?.to_str().ok()?.to_owned());
+        let content_type = header("content-type").unwrap_or_default();
+        let (location, retry_after) = (header("location"), header("retry-after"));
         let body = Box::new(r.into_body().into_reader().take(MAX_BODY));
         Ok(Response {
             status,
             content_type,
             location,
+            retry_after,
             body,
         })
     }
@@ -502,6 +499,7 @@ impl FakeTransport {
                 status: *status,
                 content_type: ctype.clone(),
                 location: None,
+                retry_after: None,
                 body: Box::new(std::io::Cursor::new(body.clone())),
             }),
             Some((_, Err(e))) => Err(e.clone()),
@@ -509,6 +507,7 @@ impl FakeTransport {
                 status: 404,
                 content_type: String::new(),
                 location: None,
+                retry_after: None,
                 body: Box::new(std::io::empty()),
             }),
         }

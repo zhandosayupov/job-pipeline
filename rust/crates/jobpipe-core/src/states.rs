@@ -71,6 +71,9 @@ const CONVERSATION: Edges = &[
     ("waiting", &["new"]),
 ];
 
+/// The job states tagged `not_ok` (ADR 0017), sorted: filtered out or over, the owner has nothing to do.
+pub const JOB_NOT_OK: [&str; 3] = ["closed", "dropped", "skipped"];
+
 impl Entity {
     pub const ALL: [Entity; 3] = [Entity::Job, Entity::Application, Entity::Conversation];
 
@@ -112,6 +115,18 @@ impl Entity {
 
     pub fn is_terminal(self, state: &str) -> bool {
         self.targets(state).is_some_and(<[_]>::is_empty)
+    }
+
+    /// The states nothing leads out of, sorted.
+    pub fn terminal(self) -> Vec<&'static str> {
+        let mut out: Vec<_> = self
+            .edges()
+            .iter()
+            .filter(|(_, t)| t.is_empty())
+            .map(|(s, _)| *s)
+            .collect();
+        out.sort_unstable();
+        out
     }
 
     pub fn check(self, from: &str, to: &str) -> Result<()> {

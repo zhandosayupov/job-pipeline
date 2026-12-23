@@ -14,8 +14,11 @@ path = "src/main.rs"
 [dependencies]
 jobpipe-core.workspace = true
 jobpipe-collect.workspace = true
+jobpipe-services.workspace = true
 jiff.workspace = true
+rusqlite.workspace = true
 serde_json.workspace = true
+signal-hook.workspace = true
 
 [lints]
 workspace = true

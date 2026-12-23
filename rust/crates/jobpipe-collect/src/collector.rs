@@ -13,7 +13,7 @@ use jobpipe_core::http::Http;
 use jobpipe_core::notifier::Notifier;
 use jobpipe_core::pyjson::dumps;
 use jobpipe_core::pystr::{head, squeeze};
-use jobpipe_core::queue::enqueue;
+use jobpipe_core::queue::{NewTask, enqueue};
 use jobpipe_core::states::Entity;
 use jobpipe_core::{Result, log};
 use rusqlite::{Connection, OptionalExtension, params, types::Value as Sql};
@@ -244,25 +244,26 @@ impl<'a> Collector<'a> {
         })?;
         let hour = self.clock.now().strftime("%Y-%m-%dT%H").to_string();
         if params.get("read_chats").is_none_or(truthy) {
-            let payload = json!({"platform": "hh"});
-            enqueue(
-                self.conn,
-                self.clock,
+            self.queue_once(
                 "hh.chats",
-                &payload,
+                &json!({"platform": "hh"}),
                 &format!("hh.chats:{hour}"),
-                1,
             )?;
         }
         let payload = json!({"source": name, "platform": name, "urls": urls});
-        enqueue(
-            self.conn,
-            self.clock,
-            "scan.web",
-            &payload,
-            &format!("scan.web:{name}:{hour}"),
-            1,
-        )?;
+        self.queue_once("scan.web", &payload, &format!("scan.web:{name}:{hour}"))
+    }
+
+    /// A task for the laptop worker, tried once: the next run queues a fresh one.
+    fn queue_once(&self, kind: &str, payload: &Value, key: &str) -> Result<()> {
+        let task = NewTask {
+            kind,
+            payload,
+            key: Some(key),
+            delay_s: 0.0,
+            max_attempts: 1,
+        };
+        enqueue(self.conn, self.clock, &task)?;
         Ok(())
     }
 
