@@ -81,6 +81,7 @@ def _start(rng: random.Random) -> dict:
                       "created_at": iso(NOW), "updated_at": iso(NOW)})
         for k in range(rng.randrange(1, 4)):
             ts = _ago(rng, pick([1, 10, 20, 80]))
+            ts = pick([ts, ts, ts, ts[:19] + "Z", ts[:19] + "+00:00", ts[:19], ts[:10] + "?"])
             messages.append({"id": f"m{n}.{k}", "conversation_id": f"conv:{n}", "channel": "gmail",
                              "direction": pick(["in", "in", "in", "out"]), "ext_id": f"e{n}.{k}",
                              "from_addr": pick(ADDRS), "ts": ts, "body": "", "created_at": ts,

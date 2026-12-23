@@ -232,6 +232,16 @@ struct Waiting {
     word: &'static str,
 }
 
+/// `, 26.11`. A message keeps the time as its sender wrote it; nothing when it is not a time: one odd message must not
+/// stop the mailbox.
+fn day(ts: &str, tz: &str) -> Result<String> {
+    let moment = parse_iso(ts).or_else(|_| parse_iso(&format!("{ts}Z"))); // without a zone it is UTC
+    Ok(match moment {
+        Ok(moment) => format!(", {}", local(moment, tz)?.strftime("%d.%m")),
+        Err(_) => String::new(),
+    })
+}
+
 /// One message a day, from [`REMIND_HOUR`] local time, about conversations whose draft still waits for the owner. A tap
 /// on its card or an answer from the mailbox takes a conversation off the list. Returns how many it named.
 pub fn remind_replies(
@@ -297,8 +307,7 @@ pub fn remind_replies(
         "⏰ Ждут твоего ответа: {total}. Ответь сегодня, живые процессы остывают."
     )];
     for g in shown {
-        let day = local(parse_iso(&g.ts)?, tz)?.strftime("%d.%m").to_string();
-        let mut line = format!("• {}, {}, {day}", g.name, g.word);
+        let mut line = format!("• {}, {}{}", g.name, g.word, day(&g.ts, tz)?);
         if g.n > 1 {
             line += &format!(" (писем: {})", g.n);
         }
