@@ -293,3 +293,66 @@ pub fn render(s: &Snapshot) -> Result<String> {
     lines.extend(s.notes.iter().cloned());
     Ok(lines.join("\n"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_snapshot_reads_as_a_message() {
+        let used = |model: &str, calls, ok, tokens| LlmUse {
+            provider: "gemini".into(),
+            model: model.into(),
+            calls,
+            ok,
+            tokens,
+        };
+        let at = |t: &str| format!("2026-11-26T05:{t}:00.000000Z");
+        let s = Snapshot {
+            now: "2026-11-26T06:00:00Z".parse().unwrap(),
+            tz: "Asia/Almaty".into(),
+            paused: true,
+            schema_version: 1,
+            tasks: BTreeMap::from([("dead".into(), 1), ("pending".into(), 2)]),
+            due: 1,
+            dead: vec![(7, "selftest.fail".into(), "RuntimeError: boom".into())],
+            running: vec![("run queue".into(), 123, at("59"))],
+            last_runs: vec![("run queue".into(), "ok".into(), at("58"))],
+            llm_today: vec![used("flash-lite", 3, 2, 120), used("", 2, 0, 0)],
+            providers: BTreeMap::from([("gemini".into(), "cooldown until 06:01 UTC".into())]),
+            db_size_kb: 64,
+            sources: BTreeMap::from([
+                ("greenhouse".into(), "ok".into()),
+                ("hn".into(), "blocked".into()),
+            ]),
+            needs_human: vec![("application", 2), ("side_effect", 1)],
+            unknown_effects: vec!["apply:acme:1".into()],
+            notes: vec!["note".into()],
+            ..Snapshot::default()
+        };
+        let want = "jobpipe 0.1.0 · 26.11 11:00 (Asia/Almaty)
+Пауза: ВКЛЮЧЕНА — внешние действия остановлены
+Тишина: нет
+Ждёт тебя: заявки 2, неизвестный исход 1
+
+Очередь: dead 1, pending 2 · к запуску сейчас 1
+Исход неизвестен (реши: jobpipe effects resolve KEY done|failed|reset):
+  apply:acme:1
+Dead-letter (последние):
+  #7 selftest.fail: RuntimeError: boom
+Сейчас работает:
+  run queue (pid 123) с 26.11 10:59
+Последние запуски:
+  run queue: ok, 26.11 10:58
+
+LLM сегодня:
+  gemini/flash-lite: 3 вызовов, ok 2, 120 токенов
+  gemini: 2 вызовов, ok 0, 0 токенов
+  gemini: cooldown until 06:01 UTC
+Источники: ok 1 · проблемы: hn (blocked)
+
+БД: схема v1, 64 КБ
+note";
+        assert_eq!(render(&s).unwrap(), want);
+    }
+}
