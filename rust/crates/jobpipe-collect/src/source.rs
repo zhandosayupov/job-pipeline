@@ -24,6 +24,14 @@ pub enum UnitError {
     Failed(String),
 }
 
+impl UnitError {
+    pub fn into_text(self) -> String {
+        match self {
+            Self::Blocked(e) | Self::Failed(e) => e,
+        }
+    }
+}
+
 impl From<FetchError> for UnitError {
     fn from(e: FetchError) -> Self {
         match e {

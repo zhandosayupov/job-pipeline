@@ -9,7 +9,7 @@ use jobpipe_core::pystr::PyRegex;
 use jobpipe_core::{Error, Result};
 use serde_json::{Map, Value, json};
 
-use crate::html::html_to_text;
+use crate::html::{html_to_text, unescape};
 use crate::posting::Posting;
 use crate::source::{
     Ctx, UnitResult, failed, integer, iso_utc, items, items_or_none, must, py_str, some, text, text_or_null,
@@ -204,6 +204,86 @@ fn hh_posting(j: &Value, area: &str) -> UnitResult<Posting> {
         remote: (schedule == "remote").then(|| "удалённо".into()),
         posted_at: iso_utc(&j["published_at"]),
         salary_text: salary(&j["salary"]),
+        extra: extra.as_object().cloned().unwrap_or_default(),
+        ..Posting::default()
+    })
+}
+
+/// The first of these fields that says something; 0 and false do.
+fn first<'v>(v: &'v Value, keys: &[&str]) -> Option<&'v Value> {
+    let empty = |x: &Value| match x {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        _ => false,
+    };
+    keys.iter().filter_map(|k| v.get(k)).find(|x| !empty(x))
+}
+
+/// The vacancies of an hh search page the laptop worker read: the page carries its state as JSON in a template. A page
+/// without it is an error (another layout, a captcha, a sign-in page).
+pub fn parse_hh_search(html: &str, url: &str) -> UnitResult<Vec<Posting>> {
+    static STATE: LazyLock<PyRegex> = LazyLock::new(|| {
+        let rx = r#"(?s)<template[^>]*id="HH-Lux-InitialState"[^>]*>(.*?)</template>"#;
+        PyRegex::new(rx, false).expect("a valid built-in pattern")
+    });
+    let Some(json) = STATE.first_groups(html).next() else {
+        return failed("hh: no HH-Lux-InitialState in the page (layout changed, captcha or login page?)");
+    };
+    let state: Value =
+        serde_json::from_str(&unescape(json)).or_else(|e| failed(format!("JSONDecodeError: {e}")))?;
+    let found = &state["vacancySearchResult"];
+    if found.get("vacancies").is_none() {
+        return failed("hh: no vacancySearchResult.vacancies in the page state");
+    }
+    let area = if url.contains("//hh.ru") { "ru" } else { "kz" };
+    let vacancies = items_or_none(found, "vacancies").iter();
+    Ok(vacancies.filter_map(|v| hh_page_posting(v, area)).collect())
+}
+
+fn hh_page_posting(v: &Value, area: &str) -> Option<Posting> {
+    let id = py_str(first(v, &["vacancyId", "id"])?);
+    let title = text(v, "name").unwrap_or_default();
+    let pay = &v["compensation"];
+    let published =
+        some(pay, "noCompensation").is_none() && (some(pay, "from").or(some(pay, "to"))).is_some();
+    let currency = some(pay, "currencyCode").or(some(pay, "currency"));
+    let pay = json!({"from": pay["from"], "to": pay["to"], "currency": currency});
+    let snippet = ["req", "resp", "requirement", "responsibility"]
+        .into_iter()
+        .filter_map(|k| text(&v["snippet"], k));
+    let description = html_to_text(&snippet.collect::<Vec<_>>().join(" "), false);
+    let inner = |v: &Value, key: &str| if v.is_object() { v[key].clone() } else { v.clone() };
+    let time = inner(&v["publicationTime"], "$");
+    let schedule = some(v, "@workSchedule")
+        .cloned()
+        .unwrap_or_else(|| inner(&v["workSchedule"], "id"));
+    let remote = schedule == "remote"
+        || items_or_none(v, "workFormats")
+            .iter()
+            .any(|x| inner(x, "@workFormat") == "REMOTE");
+    let link = text(&v["links"], "desktop").unwrap_or_else(|| format!("https://hh.{area}/vacancy/{id}"));
+    let extra = json!({"schedule": schedule, "via": "worker"});
+    Some(Posting {
+        source: "hh".into(),
+        kind: "aggregator".into(),
+        company: first(&v["company"], &["visibleName", "name"])
+            .map(py_str)
+            .unwrap_or_default(),
+        url: link.split('?').next().unwrap_or_default().to_owned(),
+        source_job_id: id,
+        description: if description.is_empty() {
+            title.clone()
+        } else {
+            description
+        },
+        title,
+        location: text_or_null(&v["area"], "name"),
+        country: hh_area(area).1.map(str::to_owned),
+        remote: remote.then(|| "удалённо".into()),
+        posted_at: Some(&time).filter(|t| truthy(t)).and_then(iso_utc),
+        salary_text: published.then(|| salary(&pay)).flatten(),
         extra: extra.as_object().cloned().unwrap_or_default(),
         ..Posting::default()
     })

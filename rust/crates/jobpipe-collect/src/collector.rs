@@ -24,7 +24,7 @@ use crate::html::html_to_text;
 use crate::posting::{Posting, kind_rank};
 use crate::prefilter::Prefilter;
 use crate::protected::Pool;
-use crate::source::{Ctx, Outcome, truthy};
+use crate::source::{Ctx, Outcome, UnitError, py_str, text, truthy};
 use crate::text::{clip, fingerprint, norm_company};
 use crate::{aggregators, ats, careers, community, russian};
 
@@ -202,6 +202,68 @@ impl<'a> Collector<'a> {
         Ok(res)
     }
 
+    /// Postings found elsewhere (job-alert e-mails) go through the same prefilter and dedupe.
+    pub fn ingest_postings(&self, source: &str, postings: Vec<Posting>) -> Result<SourceResult> {
+        let started = iso(self.clock.now());
+        let mut res = SourceResult {
+            source: source.into(),
+            status: "ok".into(),
+            fetched: postings.len(),
+            ..SourceResult::default()
+        };
+        for p in postings {
+            self.ingest(p, &mut res)?;
+        }
+        self.record_run(&res, &started)?;
+        Ok(res)
+    }
+
+    /// Search pages the laptop worker read: `{"url", "html"}`, or `{"url", "error"}` for one it could not read.
+    pub fn ingest_web_scan(&self, source: &str, pages: &[Value]) -> Result<SourceResult> {
+        let (mut postings, mut errors) = (Vec::new(), Vec::new());
+        for page in pages {
+            let shown = page.get("url").map_or_else(|| "None".into(), py_str);
+            let read = match text(page, "error") {
+                Some(e) => Err(e),
+                None if source != "hh" => Err(format!("'{source}'")),
+                None => {
+                    let (html, url) = (text(page, "html"), text(page, "url"));
+                    russian::parse_hh_search(&html.unwrap_or_default(), &url.unwrap_or_default())
+                        .map_err(UnitError::into_text)
+                }
+            };
+            match read {
+                Ok(found) => postings.extend(found),
+                Err(e) => errors.push(head(&format!("{shown}: {e}"), 300).to_owned()),
+            }
+        }
+        let some = !postings.is_empty();
+        let mut res = if some {
+            self.ingest_postings(source, postings)?
+        } else {
+            SourceResult {
+                source: source.into(),
+                status: "ok".into(),
+                ..SourceResult::default()
+            }
+        };
+        if !errors.is_empty() {
+            let refused = errors
+                .iter()
+                .any(|e| e.contains("captcha") || e.contains("login"));
+            res.status = match (some, refused) {
+                (true, _) => "partial",
+                (false, true) => "blocked",
+                (false, false) => "error",
+            }
+            .into();
+            res.errors.append(&mut errors);
+            self.record_run(&res, &iso(self.clock.now()))?;
+            self.health(source)?;
+        }
+        Ok(res)
+    }
+
     /// The jobs of one unit: the known ones only get `last_seen`, the new ones are stored one by one.
     fn store(&self, mut seen: Vec<String>, new: Vec<Posting>, res: &mut SourceResult) -> Result<()> {
         let ids: Vec<String> = new.iter().map(Posting::id).collect();
@@ -226,7 +288,7 @@ impl<'a> Collector<'a> {
     }
 
     /// A board whose API refuses the VM (hh: 403) is read by the laptop worker in its logged-in browser: queue the
-    /// search pages once per hour. The pages come back to the Python API (`ingest_web_scan`).
+    /// search pages once per hour. The pages come back through the worker API ([`Collector::ingest_web_scan`]).
     fn queue_web_scan(&self, name: &str, params: &Map<String, Value>, res: &mut SourceResult) -> Result<()> {
         if name != "hh" {
             res.status = "error".into();
