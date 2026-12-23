@@ -89,7 +89,7 @@ class Collector:
             for name, scfg in self.cfg.sources.sources.items():
                 if only and name not in only:
                     continue
-                if not only and not scfg.enabled:
+                if not only and not (scfg.enabled and scfg.engine == "python"):
                     continue
                 if control.is_paused(self.conn):
                     status = "stopped"

@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)] // a failed unwrap is a failed test
 
 use jobpipe_collect::posting::Posting;
-use jobpipe_collect::{geo, greenhouse, html, prefilter::Prefilter, text};
+use jobpipe_collect::{community, deeplink, geo, hn_apply, html, prefilter::Prefilter, text};
 use jobpipe_core::config::{Policy, example};
 use jobpipe_core::states::Entity;
 use serde_json::{Value, json};
@@ -156,9 +156,46 @@ fn names_places_and_dates() {
         d.eq(
             "date",
             &r[0],
-            json!(r[0].as_str().and_then(greenhouse::iso_utc)),
+            json!(jobpipe_collect::source::iso_utc(&r[0])),
             &r[1],
         );
+    }
+    d.done();
+}
+
+#[test]
+fn application_links() {
+    let (g, mut d) = (golden(), Diff::default());
+    for r in rows(&g, "hn_apply") {
+        d.eq(
+            "hn",
+            &r[0],
+            json!(hn_apply::apply_target(r[0].as_str().unwrap())),
+            &r[1],
+        );
+    }
+    for r in rows(&g, "words") {
+        let s = r[0].as_str().unwrap();
+        d.eq("norm", &r[0], json!(deeplink::norm(s)), &r[1]);
+        let words: std::collections::BTreeSet<_> = deeplink::words(s).into_iter().collect();
+        d.eq("words", &r[0], json!(words), &r[2]);
+    }
+    for r in rows(&g, "slugs") {
+        let slugs = deeplink::board_slugs(r[0].as_str().unwrap(), r[1].as_str().unwrap());
+        d.eq("slugs", r, json!(slugs), &r[2]);
+    }
+    d.done();
+}
+
+#[test]
+fn channel_pages() {
+    let (g, mut d) = (golden(), Diff::default());
+    for r in rows(&g, "telegram") {
+        let posts = community::read_preview(r[0].as_str().unwrap()).into_iter();
+        let posts: Vec<_> = posts
+            .map(|p| json!({"post": p.id, "text": p.text, "datetime": p.datetime}))
+            .collect();
+        d.eq("posts", &r[0], json!(posts), &r[1]);
     }
     d.done();
 }

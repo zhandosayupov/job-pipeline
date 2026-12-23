@@ -2,18 +2,19 @@
 
 use std::process::ExitCode;
 
-use jobpipe_collect::collector::{Collector, PORTED};
+use jobpipe_collect::collector::Collector;
 use jobpipe_core::clock::SystemClock;
 use jobpipe_core::config::{self, Config};
-use jobpipe_core::http::{Http, UreqTransport};
+use jobpipe_core::http::{Http, Replay, Transport, UreqTransport};
 use jobpipe_core::notifier::{LogOnly, Notifier, Quiet, Telegram};
 use jobpipe_core::{Error, Result, control, db, log};
 use serde_json::json;
 
 const USAGE: &str = "usage:
   jobpipe-rs check                              config and database schema, read-only
-  jobpipe-rs run collect --sources greenhouse   fetch the ported sources
-      --base-url http://127.0.0.1:PORT          replay recorded boards from this machine (tests)";
+  jobpipe-rs run collect                        fetch the enabled sources set to `engine: rust`
+      --sources hn,lever                        these sources instead, whatever their engine
+      --replay http://127.0.0.1:PORT            recorded answers from this machine, not the network (tests)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -59,7 +60,7 @@ fn is_loopback(url: &str) -> bool {
 }
 
 fn collect(args: &[&str]) -> Result<()> {
-    let (mut sources, mut base) = (Vec::new(), None);
+    let (mut sources, mut replay) = (Vec::new(), None);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let value = it
@@ -67,22 +68,22 @@ fn collect(args: &[&str]) -> Result<()> {
             .ok_or_else(|| Error::Invalid(format!("{flag} needs a value")))?;
         match *flag {
             "--sources" => sources = value.split(',').collect(),
-            "--base-url" if is_loopback(value) => base = Some(*value),
+            "--replay" if is_loopback(value) => replay = Some(*value),
             _ => return Err(Error::Invalid(format!("{flag} {value}\n{USAGE}"))),
         }
     }
-    if sources.is_empty() {
-        // never a silent subset: without the flag `jobpipe run collect` means every source
-        return Err(Error::Invalid(format!(
-            "name the sources; ported: {}",
-            PORTED.join(", ")
-        )));
-    }
-
     let cfg = load()?;
+    if let Some(name) = sources.iter().find(|s| cfg.sources.sources.get(s).is_none()) {
+        return Err(Error::Invalid(format!("no source {name:?} in sources.yaml")));
+    }
     let conn = db::open(&cfg.db_path)?;
     let transport = UreqTransport::default();
-    let http = Http::new(&transport, cfg.sources.http.http_cfg()?);
+    let recorded = replay.map(|base| Replay {
+        base: base.to_owned(),
+        inner: UreqTransport::default(),
+    });
+    let web: &dyn Transport = recorded.as_ref().map_or(&transport, |r| r);
+    let http = Http::new(web, cfg.sources.http.http_cfg()?);
     let telegram = &cfg.settings.telegram;
     let notifier: Box<dyn Notifier> = match (cfg.secrets.get(&telegram.token_env), telegram.owner_id) {
         (Some(token), Some(chat_id)) if !token.is_empty() && chat_id != 0 => Box::new(Quiet {
@@ -98,7 +99,7 @@ fn collect(args: &[&str]) -> Result<()> {
         }),
         _ => Box::new(LogOnly),
     };
-    let mut collector = Collector::new(
+    let collector = Collector::new(
         &conn,
         &SystemClock,
         &cfg,
@@ -106,9 +107,6 @@ fn collect(args: &[&str]) -> Result<()> {
         notifier.as_ref(),
         jiff::ZonedDateTime::now().date(),
     )?;
-    if let Some(base) = base {
-        collector = collector.with_base(base);
-    }
     for r in collector.run(&sources)? {
         let error = r.errors.first().map_or(String::new(), |e| {
             format!("  {}", e.chars().take(100).collect::<String>())

@@ -3,7 +3,7 @@ reply L2 is earned by clean approvals."""
 from jobpipe.adapters.notifier.telegram import RecordingNotifier
 from jobpipe.adapters.storage.db import open_db
 from jobpipe.clock import iso
-from jobpipe.config.settings import PolicyCfg
+from jobpipe.config.settings import PolicyCfg, SourceCfg, SourcesCfg
 from jobpipe.services import control, selfcheck
 from jobpipe.services.backup import backup_db, verify_restore
 from jobpipe.services.queue import Queue
@@ -157,3 +157,16 @@ def test_worker_backlog_is_not_an_overdue_queue(app_cfg, clock):
     q.enqueue("collect.source", {})
     clock.advance(3600)
     assert "queue" in names(selfcheck.gather(conn, clock, app_cfg), ok=False)
+
+
+def test_a_source_collected_by_rust_is_still_watched(app_cfg, clock):
+    """`engine: rust` takes a source away from Python's collect, not from the self-check (ADR 0050)."""
+    conn = open_db(app_cfg.paths.db_path, clock)
+    src = SourceCfg(enabled=True, engine="rust")
+    app_cfg.sources = SourcesCfg(sources={"greenhouse": src})
+    started = iso(clock.now())
+    conn.execute("INSERT INTO source_runs(source, started_at, finished_at, status) VALUES ('greenhouse', ?, ?, 'ok')",
+                 (started, started))
+    assert "source.greenhouse" in names(selfcheck.gather(conn, clock, app_cfg), ok=True)
+    clock.advance((app_cfg.settings.selfcheck.source_stale_hours + 1) * 3600)
+    assert "source.greenhouse" in names(selfcheck.gather(conn, clock, app_cfg), ok=False)

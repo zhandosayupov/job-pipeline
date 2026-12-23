@@ -11,6 +11,7 @@ http:
 health_alert_after: 3        # Telegram alert after this many consecutive failed runs of a source
 digest_max_items: 40
 
+# engine: rust on a source leaves it to `jobpipe-rs run collect` (ADR 0050); the default is python.
 sources:
   # Company boards; which companies is in companies.yaml.
   greenhouse: {enabled: true}

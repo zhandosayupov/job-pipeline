@@ -388,3 +388,12 @@ def test_citizenship_required_postings_are_dropped(setup):
     s = states(conn)
     assert s["fake:1"] == ("dropped", "text_excluded") and s["fake:2"] == ("dropped", "text_excluded")
     assert s["fake:3"][0] == "prefiltered"
+
+
+def test_a_source_set_to_rust_is_left_to_rust(setup):
+    _, _, make = setup
+    c = make("fake", "other")
+    c.cfg.sources.sources["fake"] = SourceCfg(enabled=True, engine="rust")
+    Script.outcomes = {"fake": [FetchOutcome()], "other": [FetchOutcome()]}
+    assert [r.source for r in c.run()] == ["other"]
+    assert [r.source for r in c.run(["fake"])] == ["fake"]             # named: whatever its engine

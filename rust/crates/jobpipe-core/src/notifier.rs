@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::clock::{Clock, iso, parse_iso};
 use crate::control::get_flag;
 use crate::db::{self, tx};
-use crate::http::Transport;
+use crate::http::{Request, Transport};
 use crate::pystr::{head, strip};
 use crate::{Result, log};
 
@@ -39,15 +39,23 @@ impl Notifier for Telegram<'_> {
         let url = format!("https://api.telegram.org/bot{}/sendMessage", self.token); // never logged
         let body = json!({"chat_id": self.chat_id, "text": text, "disable_web_page_preview": true,
                           "disable_notification": silent});
+        let request = Request {
+            url: &url,
+            body: Some(&body),
+            headers: &[],
+            timeout: Duration::from_secs(15),
+            follow_redirects: false,
+        };
         let mut error = String::new();
         for attempt in 0..3u32 {
             let mut wait = 2.0 * f64::from(attempt + 1);
-            match self.transport.post_json(&url, &body, Duration::from_secs(15)) {
+            match self.transport.send(&request) {
                 Err(e) => error = e,
                 Ok(r) if r.status == 200 => return true,
                 Ok(mut r) => {
                     error = format!("HTTP {}", r.status);
-                    let answer: serde_json::Value = serde_json::from_str(&r.text(65_536)).unwrap_or_default();
+                    let answer: serde_json::Value =
+                        serde_json::from_str(&r.text(65_536).unwrap_or_default()).unwrap_or_default();
                     if r.status == 429 {
                         wait = answer["parameters"]["retry_after"].as_f64().unwrap_or(wait);
                     } else if r.status < 500 {

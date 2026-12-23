@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use crate::robots::Robots;
 
 const CAPTCHA_MARKERS: [&str; 5] = [
@@ -23,23 +25,36 @@ const MAX_BODY: u64 = 256 * 1024 * 1024;
 pub struct Response {
     pub status: u16,
     pub content_type: String,
+    pub location: Option<String>,
     pub body: Box<dyn Read>,
 }
 
 impl Response {
-    /// The start of the body as text, for pages and short answers.
-    pub fn text(&mut self, limit: u64) -> String {
+    /// The body as text, at most `limit` bytes. UTF-8 unless the answer says it is Latin-1.
+    pub fn text(&mut self, limit: u64) -> std::io::Result<String> {
         let mut out = Vec::new();
-        let _ = self.body.by_ref().take(limit).read_to_end(&mut out);
-        String::from_utf8_lossy(&out).into_owned()
+        self.body.by_ref().take(limit).read_to_end(&mut out)?;
+        let kind = self.content_type.to_ascii_lowercase();
+        if kind.contains("charset=iso-8859-1") || kind.contains("charset=latin-1") {
+            return Ok(out.into_iter().map(char::from).collect());
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
+}
+
+pub struct Request<'a> {
+    pub url: &'a str,
+    /// A POST with this body, else a GET.
+    pub body: Option<&'a Value>,
+    pub headers: &'a [(&'a str, &'a str)],
+    pub timeout: Duration,
+    pub follow_redirects: bool,
 }
 
 /// One request on the wire. Tests replace it, so no test needs the network.
 pub trait Transport {
     /// Err holds a short reason without the URL.
-    fn get(&self, url: &str, user_agent: &str, timeout: Duration) -> Result<Response, String>;
-    fn post_json(&self, url: &str, body: &serde_json::Value, timeout: Duration) -> Result<Response, String>;
+    fn send(&self, request: &Request) -> Result<Response, String>;
 }
 
 #[derive(Default)]
@@ -67,10 +82,13 @@ impl UreqTransport {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned();
+        let location = r.headers().get("location").and_then(|v| v.to_str().ok());
+        let location = location.map(str::to_owned);
         let body = Box::new(r.into_body().into_reader().take(MAX_BODY));
         Ok(Response {
             status,
             content_type,
+            location,
             body,
         })
     }
@@ -85,31 +103,60 @@ fn reason(e: &ureq::Error) -> String {
     }
 }
 
-impl Transport for UreqTransport {
-    fn get(&self, url: &str, user_agent: &str, timeout: Duration) -> Result<Response, String> {
-        let r = self
-            .agent()
-            .get(url)
+macro_rules! configured {
+    ($builder:expr, $r:expr) => {{
+        let mut b = $builder
             .config()
-            .timeout_connect(Some(timeout))
-            .timeout_recv_response(Some(timeout))
-            .timeout_recv_body(Some(timeout * 4)) // for the whole body; httpx's limit is per read
-            .build()
-            .header("user-agent", user_agent)
-            .call();
-        Self::read(r)
-    }
+            .max_redirects(if $r.follow_redirects { 20 } else { 0 })
+            .timeout_connect(Some($r.timeout))
+            .timeout_recv_response(Some($r.timeout))
+            .timeout_recv_body(Some($r.timeout * 4)) // for the whole body; httpx's limit is per read
+            .build();
+        for (name, value) in $r.headers {
+            b = b.header(*name, *value);
+        }
+        b
+    }};
+}
 
-    fn post_json(&self, url: &str, body: &serde_json::Value, timeout: Duration) -> Result<Response, String> {
-        let r = self
-            .agent()
-            .post(url)
-            .config()
-            .timeout_global(Some(timeout))
-            .build()
-            .header("content-type", "application/json")
-            .send(body.to_string());
-        Self::read(r)
+impl Transport for UreqTransport {
+    fn send(&self, r: &Request) -> Result<Response, String> {
+        Self::read(match r.body {
+            None => configured!(self.agent().get(r.url), r).call(),
+            Some(body) => configured!(self.agent().post(r.url), r)
+                .header("content-type", "application/json")
+                .send(body.to_string()),
+        })
+    }
+}
+
+/// Recorded answers from this machine instead of the network, to compare with Python: `https://host/path` is asked at
+/// `<base>/https/host/path`.
+pub struct Replay<T> {
+    pub base: String,
+    pub inner: T,
+}
+
+impl<T: Transport> Transport for Replay<T> {
+    fn send(&self, r: &Request) -> Result<Response, String> {
+        let mut at = r.url.to_owned();
+        for _ in 0..20 {
+            let (scheme, host, path) = split_url(&at);
+            let url = format!("{}/{scheme}/{host}{path}", self.base);
+            // never followed by the client: a recorded Location names the real site
+            let answer = self.inner.send(&Request {
+                url: &url,
+                follow_redirects: false,
+                ..*r
+            })?;
+            match &answer.location {
+                Some(to) if r.follow_redirects && (300..400).contains(&answer.status) => {
+                    at = join_url(&at, to)
+                }
+                _ => return Ok(answer),
+            }
+        }
+        Err("too many redirects".into())
     }
 }
 
@@ -121,6 +168,19 @@ pub enum FetchError {
     /// Network or server error after the retries.
     #[error("{0}")]
     Failed(String),
+}
+
+/// Why an answer could not be read.
+enum Bad {
+    BrokeOff,
+    NotJson,
+    Final(FetchError),
+}
+
+impl From<serde_json::Error> for Bad {
+    fn from(e: serde_json::Error) -> Self {
+        if e.is_io() { Bad::BrokeOff } else { Bad::NotJson }
+    }
 }
 
 pub struct HttpCfg {
@@ -140,8 +200,61 @@ pub struct Http<'a> {
     robots: RefCell<HashMap<String, Option<Robots>>>,
 }
 
+fn escaped(s: &str, keep: impl Fn(u8) -> bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if keep(b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// `urllib.parse.urlencode`.
+pub fn urlencode<K: AsRef<str>, V: AsRef<str>>(params: &[(K, V)]) -> String {
+    let quote =
+        |s: &str| escaped(s, |b| b.is_ascii_alphanumeric() || b"_.-~ ".contains(&b)).replace(' ', "+");
+    let pairs = params
+        .iter()
+        .map(|(k, v)| format!("{}={}", quote(k.as_ref()), quote(v.as_ref())));
+    pairs.collect::<Vec<_>>().join("&")
+}
+
+/// The URL as it goes on the wire: with the parameters, and nothing a request line cannot hold.
+fn wire_url(url: &str, params: &[(&str, &str)]) -> String {
+    let url = url.split('#').next().unwrap_or(url);
+    let mut out = escaped(url, |b| b.is_ascii_graphic() && !b"\"<>`{}|\\^".contains(&b));
+    if !params.is_empty() {
+        out.truncate(out.find('?').unwrap_or(out.len()));
+        out.push('?');
+        out.push_str(&urlencode(params));
+    }
+    out
+}
+
+/// `urljoin` for what a Location header holds.
+fn join_url(url: &str, location: &str) -> String {
+    let (scheme, host, path) = split_url(url);
+    if location.contains("://") {
+        location.to_owned()
+    } else if let Some(rest) = location.strip_prefix("//") {
+        format!("{scheme}://{rest}")
+    } else if location.starts_with('/') {
+        format!("{scheme}://{host}{location}")
+    } else {
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+        format!(
+            "{scheme}://{host}{}{location}",
+            if dir.is_empty() { "/" } else { dir }
+        )
+    }
+}
+
 /// `https://host/path?q` -> (`https`, `host`, `/path?q`)
-fn split_url(url: &str) -> (&str, &str, &str) {
+pub fn split_url(url: &str) -> (&str, &str, &str) {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     (scheme, &rest[..end], &rest[end..])
@@ -167,44 +280,144 @@ impl<'a> Http<'a> {
     pub fn get_json<T>(
         &self,
         url: &str,
+        params: &[(&str, &str)],
         mut parse: impl FnMut(&mut dyn Read) -> serde_json::Result<T>,
+    ) -> Result<T, FetchError> {
+        self.fetch(url, params, None, &[], |body| parse(body).map_err(Into::into))
+    }
+
+    /// GET, the JSON answer as a value: for answers of a page or two.
+    pub fn get_value(&self, url: &str, params: &[(&str, &str)]) -> Result<Value, FetchError> {
+        self.get_value_with(url, params, &[])
+    }
+
+    pub fn get_value_with(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        headers: &[(&str, &str)],
+    ) -> Result<Value, FetchError> {
+        self.fetch(url, params, None, headers, |body| {
+            Ok(serde_json::from_reader(body)?)
+        })
+    }
+
+    /// A read-only search API that takes its query as a POST body (Workday); never for anything that changes state.
+    pub fn post_json(&self, url: &str, body: &Value) -> Result<Value, FetchError> {
+        self.fetch(url, &[], Some(body), &[], |body| {
+            Ok(serde_json::from_reader(body)?)
+        })
+    }
+
+    pub fn get_text(&self, url: &str, params: &[(&str, &str)]) -> Result<String, FetchError> {
+        self.request(url, params, None, &[], |mut r| match r.text(MAX_BODY) {
+            Ok(t) if r.content_type.contains("html") => {
+                Self::refuse_captcha(url, &t).map(|()| t).map_err(Bad::Final)
+            }
+            Ok(t) => Ok(t),
+            Err(_) => Err(Bad::BrokeOff),
+        })
+    }
+
+    /// Where `url` redirects to, without going there; None when it answers with a page of its own. One attempt.
+    pub fn redirect_target(&self, url: &str) -> Result<Option<String>, FetchError> {
+        if !self.allowed(url) {
+            return Err(FetchError::Blocked(format!("robots.txt disallows {url}")));
+        }
+        let host = split_url(url).1;
+        self.pace(host);
+        let r = self
+            .send(&wire_url(url, &[]), None, &[], false)
+            .map_err(|e| FetchError::Failed(format!("{url}: {e}")))?;
+        match r.status {
+            401 | 403 | 429 => Err(FetchError::Blocked(format!("HTTP {} from {host}", r.status))),
+            300..=399 => Ok(r.location.filter(|l| !l.is_empty()).map(|l| join_url(url, &l))),
+            _ => Ok(None),
+        }
+    }
+
+    fn refuse_captcha(url: &str, page: &str) -> Result<(), FetchError> {
+        let start = crate::pystr::head(page, 20_000);
+        if CAPTCHA_MARKERS.iter().any(|m| start.contains(m)) {
+            let host = split_url(url).1;
+            return Err(FetchError::Blocked(format!("captcha or bot check on {host}")));
+        }
+        Ok(())
+    }
+
+    fn fetch<T>(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        body: Option<&Value>,
+        headers: &[(&str, &str)],
+        mut parse: impl FnMut(&mut dyn Read) -> Result<T, Bad>,
+    ) -> Result<T, FetchError> {
+        self.request(url, params, body, headers, |mut r| {
+            if !r.content_type.contains("html") {
+                return parse(&mut r.body);
+            }
+            let page = r.text(MAX_BODY).map_err(|_| Bad::BrokeOff)?;
+            Self::refuse_captcha(url, &page).map_err(Bad::Final)?;
+            parse(&mut page.as_bytes())
+        })
+    }
+
+    fn send(
+        &self,
+        url: &str,
+        body: Option<&Value>,
+        headers: &[(&str, &str)],
+        follow_redirects: bool,
+    ) -> Result<Response, String> {
+        let mut all = vec![("user-agent", self.cfg.user_agent.as_str())];
+        all.extend_from_slice(headers);
+        self.transport.send(&Request {
+            url,
+            body,
+            headers: &all,
+            timeout: self.cfg.timeout,
+            follow_redirects,
+        })
+    }
+
+    fn request<T>(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        body: Option<&Value>,
+        headers: &[(&str, &str)],
+        mut read: impl FnMut(Response) -> Result<T, Bad>,
     ) -> Result<T, FetchError> {
         if !self.allowed(url) {
             return Err(FetchError::Blocked(format!("robots.txt disallows {url}")));
         }
         let host = split_url(url).1;
-        let shown = url.split('?').next().unwrap_or(url); // as Python reports it
+        let wire = wire_url(url, params);
         let mut last_error = String::new();
         for attempt in 0..=self.cfg.retries {
             self.pace(host);
-            match self.transport.get(url, &self.cfg.user_agent, self.cfg.timeout) {
+            match self.send(&wire, body, headers, true) {
                 Err(e) => last_error = e,
                 Ok(r) if matches!(r.status, 401 | 403 | 429) => {
                     return Err(FetchError::Blocked(format!("HTTP {} from {host}", r.status)));
                 }
                 Ok(r) if r.status >= 500 => last_error = format!("HTTP {}", r.status),
                 Ok(r) if r.status >= 400 => {
-                    return Err(FetchError::Failed(format!("HTTP {} for {shown}", r.status)));
+                    return Err(FetchError::Failed(format!("HTTP {} for {url}", r.status)));
                 }
-                Ok(mut r) if r.content_type.contains("html") => {
-                    let page = r.text(80_000);
-                    let page = crate::pystr::head(&page, 20_000);
-                    if CAPTCHA_MARKERS.iter().any(|m| page.contains(m)) {
-                        return Err(FetchError::Blocked(format!("captcha or bot check on {host}")));
-                    }
-                    return Err(FetchError::Failed(format!("{shown}: not JSON")));
-                }
-                Ok(mut r) => match parse(&mut r.body) {
+                Ok(r) => match read(r) {
                     Ok(v) => return Ok(v),
-                    Err(e) if e.is_io() => last_error = "the transfer broke off".into(),
-                    Err(_) => return Err(FetchError::Failed(format!("{shown}: not JSON"))),
+                    Err(Bad::BrokeOff) => last_error = "the transfer broke off".into(),
+                    Err(Bad::NotJson) => return Err(FetchError::Failed(format!("{url}: not JSON"))),
+                    Err(Bad::Final(e)) => return Err(e),
                 },
             }
             if attempt < self.cfg.retries {
                 (self.sleep)(Duration::from_secs(2 * u64::from(attempt + 1)));
             }
         }
-        Err(FetchError::Failed(format!("{shown}: {last_error}")))
+        Err(FetchError::Failed(format!("{url}: {last_error}")))
     }
 
     fn pace(&self, host: &str) {
@@ -243,13 +456,12 @@ impl<'a> Http<'a> {
     /// RFC 9309: 4xx means no restrictions; 5xx or unreachable means everything is disallowed.
     fn load_robots(&self, site: &str, host: &str) -> Option<Robots> {
         self.pace(host);
-        match self.transport.get(
-            &format!("{site}/robots.txt"),
-            &self.cfg.user_agent,
-            self.cfg.timeout,
-        ) {
+        match self.send(&format!("{site}/robots.txt"), None, &[], true) {
             Ok(r) if (400..500).contains(&r.status) => None,
-            Ok(mut r) if r.status < 400 => Some(Robots::parse(&r.text(1 << 20))),
+            Ok(mut r) if r.status < 400 => Some(match r.text(1 << 20) {
+                Ok(text) => Robots::parse(&text),
+                Err(_) => Robots::disallow_all(),
+            }),
             _ => Some(Robots::disallow_all()),
         }
     }
@@ -289,12 +501,14 @@ impl FakeTransport {
             Some((_, Ok((status, ctype, body)))) => Ok(Response {
                 status: *status,
                 content_type: ctype.clone(),
+                location: None,
                 body: Box::new(std::io::Cursor::new(body.clone())),
             }),
             Some((_, Err(e))) => Err(e.clone()),
             None => Ok(Response {
                 status: 404,
                 content_type: String::new(),
+                location: None,
                 body: Box::new(std::io::empty()),
             }),
         }
@@ -303,20 +517,17 @@ impl FakeTransport {
 
 #[cfg(any(test, feature = "testing"))]
 impl Transport for FakeTransport {
-    fn get(&self, url: &str, _: &str, _: Duration) -> Result<Response, String> {
-        self.seen.borrow_mut().push(url.to_owned());
-        self.answer(url)
-    }
-
-    fn post_json(&self, url: &str, body: &serde_json::Value, _: Duration) -> Result<Response, String> {
-        self.seen.borrow_mut().push(body.to_string());
-        self.answer(url)
+    fn send(&self, r: &Request) -> Result<Response, String> {
+        self.seen
+            .borrow_mut()
+            .push(r.body.map_or_else(|| r.url.to_owned(), Value::to_string));
+        self.answer(r.url)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::*;
 
@@ -333,8 +544,7 @@ mod tests {
 
     fn get(t: &FakeTransport, url: &str) -> (Result<Value, FetchError>, Vec<Duration>) {
         let naps = RefCell::new(Vec::new());
-        let out = Http::with_sleep(t, cfg(), |d| naps.borrow_mut().push(d))
-            .get_json(url, |r| serde_json::from_reader(r));
+        let out = Http::with_sleep(t, cfg(), |d| naps.borrow_mut().push(d)).get_value(url, &[]);
         (out, naps.into_inner())
     }
 
@@ -360,6 +570,27 @@ mod tests {
             Err(FetchError::Failed("https://h/x: not JSON".into()))
         );
         assert_eq!(t.seen.borrow().len(), 2);
+    }
+
+    #[test]
+    fn urls_on_the_wire() {
+        let params = [("q", "c++ visa"), ("area[]", "NLD"), ("t", "a,b_~é")];
+        assert_eq!(
+            wire_url("https://h/x#top", &params),
+            "https://h/x?q=c%2B%2B+visa&area%5B%5D=NLD&t=a%2Cb_~%C3%A9"
+        );
+        assert_eq!(
+            wire_url("https://h/é b?a=1&b=%20", &[]),
+            "https://h/%C3%A9%20b?a=1&b=%20"
+        );
+        for (location, want) in [
+            ("https://o/z", "https://o/z"),
+            ("//o/z", "https://o/z"),
+            ("/z", "https://h/z"),
+            ("z", "https://h/a/z"),
+        ] {
+            assert_eq!(join_url("https://h/a/b?c", location), want);
+        }
     }
 
     #[test]
