@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from ..clock import Clock, iso
 from ..config.settings import AppConfig
+from ..domain.errors import StaleState
 from ..ports.notifier import Notifier
 from . import app_data, control, email_apply, failures
 from .app_data import ApplicationData
@@ -492,6 +493,9 @@ def on_fill_result(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue
 def _start_submit(conn, clock, queue: Queue, app_id: str, expected: str) -> bool:
     key = side_effect_key(conn, app_id)
     se = control.SideEffects(conn, clock)
+    state = conn.execute("SELECT state FROM applications WHERE id = ?", (app_id,)).fetchone()[0]
+    if state != expected:                      # a late result: nothing is reserved for a submit that will not be
+        raise StaleState(f"application {app_id} is {state}, expected {expected}")
     if not se.plan(key, "submit", {"app_id": app_id}):
         return False  # already reserved: never submit twice
     data = _app_data(conn, app_id)
@@ -641,7 +645,10 @@ def submit_lost(conn: sqlite3.Connection, clock: Clock, notifier: Notifier | Non
     if conn.execute("SELECT state FROM applications WHERE id = ?", (app_id,)).fetchone()[0] == "submitting":
         transition(conn, clock, "application", app_id, "submit_unknown", expected="submitting", actor="apply",
                    data={"error": "worker lease expired during submit"})
-    if retry_unknown(conn, clock, cfg, app_id, "worker lease expired during submit"):
+    if conn.execute("SELECT state FROM applications WHERE id = ?", (app_id,)).fetchone()[0] != "submit_unknown":
+        return                                 # its result had arrived after all
+    # A retry frees the key, so only an unknown outcome is retried: a known one means it was (or was not) sent.
+    if se.status(key) == "unknown" and retry_unknown(conn, clock, cfg, app_id, "worker lease expired during submit"):
         return
     job = _job(conn, app_id)
     if notifier is not None:

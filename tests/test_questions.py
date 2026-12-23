@@ -303,6 +303,18 @@ def test_wrong_answer_is_undone_and_asked_again(app_cfg, clock):
     assert kbmod.load(app_cfg.paths.home / "kb").answer_for("Have you worked at Snowflake in the past?").answer == "No"
 
 
+def test_the_only_saved_answer_can_be_undone(app_cfg):
+    kb = app_cfg.paths.home / "kb"
+    setup_kb(app_cfg)
+    (kb / "answers.yaml").unlink()
+    questions.save_answer(app_cfg, "why us", "Why us?", "line one\n  note: null\nline two")
+    assert kbmod.load(kb).answers[0].answer == "line one\n  note: null\nline two"
+    assert questions._remove_answer(app_cfg, "why us")
+    assert kbmod.load(kb).answers == []
+    questions.save_answer(app_cfg, "why us", "Why us?", "x")
+    assert len(kbmod.load(kb).answers) == 1
+
+
 def test_worked_at_answers_stay_with_their_company():
     import re
     p = questions.pattern_for("Have you worked at Snowflake in the past?", "Snowflake")

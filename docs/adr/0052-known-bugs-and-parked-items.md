@@ -27,7 +27,11 @@ decision of the owner's. They are done together, in both versions where the code
   its name is in Cyrillic; a card is shown when its letter file is gone; the kill switch goes on past a process it may
   not stop.
 
+* **Saved answers**: undoing the only one no longer breaks `kb/answers.yaml`; an answer made of separators is not saved.
+
 **Applying**
+* **A lost worker lease never frees the key of a sent application**: only an unknown outcome is retried. A late form
+  result no longer reserves a submit that will not happen.
 * **A site is left alone** after `policy.yaml: pause_site_after_failures` applications in a row (5; null = off) failed
   for the same reason of the site's own: its captcha, sign-in, submit button, a page that leads away or times out, hh's
   refusal of the resume. A form question without an answer, a closed job or a lost connection never counts. The wait is

@@ -180,5 +180,5 @@ def load(kb_dir: Path) -> KnowledgeBase:
         profile=Profile.model_validate(y("profile.yaml")),
         roles=facts.get("roles", []),
         facts=facts.get("facts", []),
-        answers=y("answers.yaml").get("answers", []),
+        answers=y("answers.yaml").get("answers") or [],
     )

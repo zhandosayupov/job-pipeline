@@ -32,7 +32,7 @@ from ..domain.job import Posting
 from ..domain.message import InMessage
 from ..ports.notifier import Notifier
 from . import calendar as cal
-from . import control, questions
+from . import control, live, questions
 from . import reply as replymod
 from . import triage as tr
 from .app_data import ApplicationData
@@ -724,6 +724,8 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBas
     res.errors += p.errors
     res.ghosted = mark_ghosted(conn, clock, ic.ghosted_after_days)
     res.reminders = remind(conn, clock, cfg, notifier)
+    live.protect_live(conn, clock, cfg, notifier)
+    live.remind_replies(conn, clock, cfg, notifier)
     return res
 
 
