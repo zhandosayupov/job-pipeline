@@ -145,8 +145,8 @@ pub struct GmailImap<S: Read + Write> {
     folders: Option<BTreeMap<&'static str, String>>,
 }
 
-pub fn gmail_imap(user: &str, password: &str) -> Result<GmailImap<TlsStream>> {
-    let stream = net::connect(GMAIL_HOST, PORT).map_err(|e| ImapError(e.to_string()))?;
+pub fn gmail_imap(user: &str, password: &str, host: &str) -> Result<GmailImap<TlsStream>> {
+    let stream = net::connect(host, PORT).map_err(|e| ImapError(e.to_string()))?;
     GmailImap::login(stream, user, password)
 }
 

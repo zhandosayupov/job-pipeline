@@ -145,6 +145,22 @@ impl<'a> Collector<'a> {
         Ok(true)
     }
 
+    /// Postings found elsewhere (job-alert e-mails) go through the same prefilter and dedupe.
+    pub fn ingest_postings(&self, source: &str, postings: Vec<Posting>) -> Result<SourceResult> {
+        let started = iso(self.clock.now());
+        let mut res = SourceResult {
+            source: source.into(),
+            status: "ok".into(),
+            fetched: postings.len(),
+            ..SourceResult::default()
+        };
+        for p in postings {
+            self.ingest(p, &mut res)?;
+        }
+        self.record_run(&res, &started)?;
+        Ok(res)
+    }
+
     fn source(&self, name: &str, cfg: &SourceCfg) -> Result<SourceResult> {
         let started = iso(self.clock.now());
         let mut res = SourceResult {
