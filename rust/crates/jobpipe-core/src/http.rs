@@ -270,6 +270,32 @@ pub fn split_url(url: &str) -> (&str, &str, &str) {
     (scheme, &rest[..end], &rest[end..])
 }
 
+/// `urlsplit(url).hostname` in lower case. None without a host, and for a URL Python refuses to split.
+pub fn hostname(url: &str) -> Option<String> {
+    let url: String = url
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
+    let scheme_ok = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    };
+    let rest = match url.split_once(':') {
+        Some((scheme, rest)) if scheme_ok(scheme) => rest,
+        _ => &url,
+    };
+    let authority = rest.strip_prefix("//")?.split(['/', '?', '#']).next()?;
+    let at = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = match (at.split_once('['), at.contains(']')) {
+        (Some((_, bracketed)), true) => bracketed.split(']').next()?,
+        (None, false) => at.split(':').next()?,
+        _ => return None,
+    };
+    Some(host.to_lowercase()).filter(|h| !h.is_empty())
+}
+
 impl<'a> Http<'a> {
     pub fn new(transport: &'a dyn Transport, cfg: HttpCfg) -> Self {
         Self::with_sleep(transport, cfg, std::thread::sleep)

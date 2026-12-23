@@ -101,6 +101,23 @@ impl Entity {
         }
     }
 
+    /// The states tagged `needs_human` (ADR 0017): the owner approves, answers, decides or shows up.
+    pub fn needs_human(self) -> &'static [&'static str] {
+        match self {
+            Entity::Job => &[], // a protected one on the shortlist also waits for him
+            Entity::Application => &[
+                "apply_failed",
+                "awaiting_approval",
+                "interview",
+                "offer",
+                "replied",
+                "screening",
+                "submit_unknown",
+            ],
+            Entity::Conversation => &["draft_ready"],
+        }
+    }
+
     pub fn edges(self) -> Edges {
         match self {
             Entity::Job => JOB,
