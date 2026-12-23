@@ -112,7 +112,8 @@ def seed(path: Path, rnd: random.Random, jobs: int = 160) -> None:
             add("events", ts=ago(rnd.choice([3, 20, 100, 24 * 90]) - i / 100), entity="application", entity_id=app,
                 kind="transition", from_state="x", to_state=to, actor="worker", data_json=why)
         if rnd.random() < 0.6:
-            soon = [-2, 0.4, 0.9, 1.2, 5, 23, 40]
+            # not near 1.25 h or 24 h, where a reminder starts: the two versions run seconds apart
+            soon = [-2, 0.4, 0.9, 1.6, 5, 23, 40]
             talks = [{"start": ago(-rnd.choice(soon) - i / 1000), "summary": "Звонок — Acme", "end": None,
                       "url": rnd.choice([None, "", "https://meet.example/x"]),
                       "reminded": rnd.choice([[], [], ["24h"], ["1h"]])}
