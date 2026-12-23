@@ -245,10 +245,12 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBas
         limit: int = 10) -> list[TailorResult]:
     """Tailor up to `limit` drafts and send their approval cards."""
     from .cards import auto_approve, send_application_card
+    from .live import protect_live
 
     results = []
     if control.is_paused(conn):
         return results
+    protect_live(conn, clock, cfg, notifier)    # before new work: none where a process is going on
     auto_approve(conn, clock, cfg)              # policy.auto_approve_min_score: new work + approvals
     apps = conn.execute(
         "SELECT rowid, * FROM applications WHERE state = 'draft' "

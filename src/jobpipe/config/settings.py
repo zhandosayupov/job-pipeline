@@ -220,9 +220,9 @@ class PolicyCfg(_Model):
     absent_experience: str = "ask"
     # «🤖 LLM» on a question: after this many failed LLM answers the button is not offered again.
     question_llm_max_fails: int = 2
-    # sensitive_answers.compensation: salary_rule (owner, 2026-12-05): at least this much a year; the
-    # posting's upper bound when it is higher. In salary_market_countries only the posting's upper bound
-    # is used, and a posting without a range is asked (no market figure is made up).
+    # sensitive_answers.compensation: salary_rule: the upper bound of the posting's own range, in its currency
+    # (owner, 2026-12-23). This floor (owner, 2026-12-05) only when the posting names no salary. In
+    # salary_market_countries a posting without a range is asked (no market figure is made up).
     salary_floor_usd_year: int = 200_000
     salary_market_countries: list[str] = Field(default_factory=lambda: ["KZ"])
     # Shortlisted jobs scoring at least this (label score 0-100) on an auto-apply platform, at a
