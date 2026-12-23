@@ -84,6 +84,17 @@ impl Fields<'_> {
         self.take(name, v, None)
     }
 
+    pub fn int(&mut self, name: &str) -> i64 {
+        let v = self.required(name).map(int);
+        self.take(name, v, 0)
+    }
+
+    /// `int | None = None`
+    pub fn maybe_int(&mut self, name: &str) -> Option<i64> {
+        let v = self.raw(name).filter(|v| !v.is_null()).map(|v| int(v).map(Some));
+        self.take(name, v, None)
+    }
+
     pub fn int_or(&mut self, name: &str, default: i64) -> i64 {
         let v = self.raw(name).map(int);
         self.take(name, v, default)

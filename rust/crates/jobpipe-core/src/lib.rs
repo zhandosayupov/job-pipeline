@@ -12,6 +12,7 @@ pub mod log;
 pub mod notifier;
 pub mod pyjson;
 pub mod pystr;
+pub mod pyyaml;
 pub mod queue;
 pub mod robots;
 pub mod states;
