@@ -47,7 +47,7 @@ def card_text(row: sqlite3.Row, label: dict) -> str:
     for key, title in (("visa_evidence", "Виза"), ("remote_evidence", "Remote")):
         if label.get(key):
             lines.append(f"{title}: «{label[key]}»")
-    lines.append(row["url"])
+    lines.append(row["url"] or "")
     return "\n".join(lines)
 
 
@@ -272,6 +272,9 @@ def auto_approve(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, create:
         f"SELECT j.rowid, j.* FROM jobs j WHERE j.state = 'shortlisted' AND j.protected = 0 AND {score} >= ? "
         "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id) "
         f"ORDER BY {score} DESC", (threshold,)).fetchall()
+    busy = {(c or "").strip().lower() for (c,) in conn.execute(
+        "SELECT DISTINCT j.company FROM applications a JOIN jobs j ON j.id = a.job_id "
+        "WHERE a.state NOT IN ('withdrawn', 'rejected')")} if create and rows else set()
     for row in rows if create else []:
         if created >= cfg.policy.auto_approve_per_run:
             break
@@ -279,11 +282,13 @@ def auto_approve(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, create:
             continue
         # One automatic application per company at a time (best-scoring job first): five
         # applications to one employer on one day look like spam. The owner can still tap more.
-        if conn.execute("SELECT 1 FROM applications a JOIN jobs j2 ON j2.id = a.job_id WHERE lower(j2.company) = "
-                        "lower(?) AND a.state NOT IN ('withdrawn', 'rejected')", (row["company"],)).fetchone():
+        # Compared here: SQLite's lower() leaves Cyrillic alone.
+        name = (row["company"] or "").strip().lower()
+        if name in busy:
             continue
         if not handle_job_action(conn, clock, cfg, "go", row["rowid"]).startswith("✅"):
             continue
+        busy.add(name)
         app_id = f"app:{row['id']}"
         data = app_data.load(conn, app_id)
         data.auto_approved = True
@@ -356,8 +361,11 @@ def application_card_text(conn: sqlite3.Connection, app_id: str) -> tuple[str, d
     plan = {}
     if arts.get("plan") and Path(arts["plan"]).exists():
         plan = json.loads(Path(arts["plan"]).read_text(encoding="utf-8"))
-    letter = Path(arts["letter"]).read_text(encoding="utf-8") if arts.get("letter") else ""
-    lines = [("🛡 " if job["protected"] else "") + f"Заявка: {job['company']} — {job['title']}", job["url"], ""]
+    letter = ""
+    if arts.get("letter"):
+        path = Path(arts["letter"])
+        letter = path.read_text(encoding="utf-8") if path.is_file() else f"(файла письма нет: {path.name})"
+    lines = [("🛡 " if job["protected"] else "") + f"Заявка: {job['company']} — {job['title']}", job["url"] or "", ""]
     if plan.get("summary"):
         lines += [f"Summary: {plan['summary']}", ""]
     diff = plan.get("diff") or []

@@ -311,3 +311,21 @@ def test_protected_command_starts_again_from_the_highest_score(app_cfg, clock):
     assert [r["rowid"] for r in cards.todo_rows(conn, app_cfg, True)] == [high, low]
     assert conn.execute("SELECT json_extract(data_json, '$.later_at') FROM jobs WHERE rowid = ?",
                         (other,)).fetchone()[0]                  # the /todo queue keeps its own «Позже»
+
+
+def test_one_automatic_application_per_company_in_cyrillic_too(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    app_cfg.policy.auto_approve_min_score = 75
+    for i, company in enumerate(["Ромашка", "РОМАШКА ", "Acme", "ACME"]):
+        job(conn, clock, f"j{i}", score=90 - i, company=company, url=f"https://boards.greenhouse.io/x/jobs/{i}")
+    assert cards.auto_approve(conn, clock, app_cfg) == (2, 0)
+    assert {r[0] for r in conn.execute("SELECT job_id FROM applications")} == {"j0", "j2"}
+
+
+def test_a_card_without_its_letter_file_or_link_is_still_shown(app_cfg, clock):
+    conn = open_db(app_cfg.paths.db_path, clock)
+    job(conn, clock, "x", score=80, company="Acme", url="https://x.example/1")
+    conn.execute("UPDATE jobs SET url = NULL")
+    create_entity(conn, clock, "application", "app:x", columns={"job_id": "x", "idempotency_key": "k"},
+                  data={"artifacts": {"letter": "/gone/letter.md"}})
+    assert "(файла письма нет: letter.md)" in cards.application_card_text(conn, "app:x")[0]

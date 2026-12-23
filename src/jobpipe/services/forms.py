@@ -182,7 +182,7 @@ def _pick_many(options: list[str], wanted: str) -> str | None:
 
 
 def _pick_option(options: list[str], wanted: str) -> str | None:
-    """Map an answer onto a select/radio option: exact, yes/no, then containment."""
+    """Map an answer onto a select/radio option: exact, yes/no, then one inside the other."""
     if not options:
         return wanted
     low = wanted.strip().lower()
@@ -195,9 +195,15 @@ def _pick_option(options: list[str], wanted: str) -> str | None:
             if rx.match(o.strip()):
                 return o
     for o in options:
-        if low and (low in o.lower() or o.lower() in low):
+        # whole words: "No" is not in "Not sure", nor "Male" in "female engineer", nor "Java" in "JavaScript"
+        opt = o.strip().lower()
+        if low and opt and (_has_words(opt, low) or (len(opt) > 1 and _has_words(low, opt))):
             return o
     return None
+
+
+def _has_words(text: str, words: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(words)}(?!\w)", text) is not None
 
 
 _COUNTRIES = {
@@ -438,10 +444,15 @@ def _as_number(value: str, label: str, topic: str | None, job_country: str | Non
     return str(number)
 
 
+_SALARY = re.compile(r"(\d{1,3}(?:[, \u00a0\u2009\u202f]\d{3})+(?!\d)|\d+)(\.\d+)?(\s?[kк](?!\w))?", re.I)
+
+
 def _salary_top(posting_salary: str | None) -> int | None:
-    """The upper bound of a published salary ("$120,000 - $175,000", "до 1 500 000 ₸"): its largest number."""
-    nums = [int(n.replace(",", "").replace(" ", "").replace(" ", ""))
-            for n in re.findall(r"\d[\d,\s ]*\d|\d", posting_salary or "")]
+    """The upper bound of a published salary ("$120,000 - $175,000", "$120k - $175k", "до 1 500 000 ₸"): its largest
+    number. Millions are not read: "$2M" beside a salary is somebody's funding, and a wrong number would be sent."""
+    text = re.sub(r"\b401\s?\(?k\)?", " ", posting_salary or "", flags=re.I)        # the pension plan
+    nums = [int(float(re.sub(r"\D", "", whole) + part) * (1000 if k else 1))
+            for whole, part, k in _SALARY.findall(text)]
     return max(nums) if nums else None
 
 
@@ -451,7 +462,8 @@ def salary_answer(policy: PolicyCfg, job_country: str | None, posting_salary: st
     top = _salary_top(posting_salary)
     if (job_country or "").upper() in {c.upper() for c in policy.salary_market_countries}:
         return posting_salary.strip() if top and posting_salary else None
-    if top and top >= policy.salary_floor_usd_year and posting_salary and "$" in posting_salary:
+    believable = top is not None and policy.salary_floor_usd_year <= top < 10_000_000     # not two numbers read as one
+    if top and believable and posting_salary and "$" in posting_salary:
         return f"{top:,} USD per year"
     return f"{policy.salary_floor_usd_year:,} USD per year"
 

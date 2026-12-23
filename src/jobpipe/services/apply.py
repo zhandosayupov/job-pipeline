@@ -95,7 +95,10 @@ def _on(host: str, *domains: str) -> bool:
 
 
 def platform_of(url: str, source: str | None = None) -> str | None:
-    host = (urlsplit(url).hostname or "").lower()
+    try:
+        host = (urlsplit(url or "").hostname or "").lower()
+    except ValueError:                                   # "https://[broken": one bad link must not stop a list
+        host = ""
     if _on(host, "greenhouse.io"):
         return "greenhouse"
     if _on(host, "jobs.lever.co"):

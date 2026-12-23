@@ -12,6 +12,15 @@ decision of the owner's. They are done together, in both versions where the code
   note, and its jobs stayed "wanted", so the run read up to 25 pages.
 * **A cut label answer**: the batch is asked again in two halves. The labeler had looked for words the router never
   writes. When one half fails too, its jobs are left for the next run and not counted as misses.
+* **Form answers** (Python; the Rust version follows with stage 4). An option of a list is matched by whole words: "Not
+  sure" had picked "No", "female engineer" had picked "Male". No match means a question to the owner. The top of a
+  published salary reads "$120k", keeps two amounts in a row apart, and an unbelievable amount (10 million or more) gives
+  the policy's floor. Millions ("$1.5M") are still not read.
+* **Role dates** in `kb/facts.yaml` are checked when it is read: YYYY-MM or YYYY (a day is cut off). Month 00 had
+  become December, and month 13 hung the truth gate.
+* **Smaller**: `/mute 1 месяц` is refused instead of meaning a minute; one automatic application per company also when
+  its name is in Cyrillic; a card is shown when its letter file is gone; the kill switch goes on past a process it may
+  not stop.
 
 **Applying**
 * **A site is left alone** after `policy.yaml: pause_site_after_failures` applications in a row (5; null = off) failed
