@@ -67,7 +67,6 @@ class WorkerCfg:
     min_idle_s: float = 0               # > 0: wait until the owner is away this long (off-screen: not needed)
     require_ac: bool = False            # True (--ac-only): never on battery
     captcha_wait_s: float = 300         # then on to other sites; the VM retries this one in 30 min
-    solver: str = "challenger"          # none | challenger: the free local solver of ADR 0031
     platforms: list[str] = field(default_factory=list)   # only these platforms' tasks (empty: all)
 
 
@@ -154,7 +153,6 @@ class Worker:
     def __init__(self, cfg: WorkerCfg, appliers: dict[str, ApplierCfg], core: Core,
                  page_factory: Callable[[str], Page], sleep: Callable[[float], None] = time.sleep,
                  rng: random.Random | None = None,
-                 solver_factory: Callable[[Page], object] | None = None,
                  on_view: Callable[[bool], None] | None = None):
         self.cfg = cfg
         self.appliers = appliers
@@ -162,7 +160,6 @@ class Worker:
         self.page_factory = page_factory
         self.sleep = sleep
         self.rng = rng or random.Random()
-        self.solver_factory = solver_factory
         self.on_view = on_view          # /view, /hide in Telegram: the browser windows on or off the screen
         self.muted = False              # /mute (ADR 0037): no window for a captcha, no waiting for the owner
         self.beat = time.monotonic()    # last sign of life of this loop (the process watchdog reads it)
@@ -356,7 +353,7 @@ class Worker:
         applier.job_title = task.get("title") or ""
         applier.open(task["url"])
         if applier.captcha() and not self._wait_captcha(applier, task):
-            raise ApplyError("captcha or bot check: the solver did not clear it (ADR 0031)")
+            raise ApplyError("captcha or bot check: not passed in the window")
         fields = applier.scan()
         resolved = self.core.resolve(task["app_id"], fields)
         files: dict[str, str] = {}
@@ -481,29 +478,8 @@ class Worker:
         return False
 
     def _wait_captcha(self, applier: Applier, task: dict) -> bool:
-        """Automatic first (ADR 0031): the local solver gets the whole window; only if it cannot
-        clear the challenge does the Edge window come on screen for the owner."""
-        solver = self._solver(applier.page)
-        if solver is not None:
-            self.core.heartbeat({"captcha": task["url"], "captcha_kind": applier.captcha_kind,
-                                 "state": "captcha: trying the local solver"})
-            # The clock, not the sleeps: one solve() call takes minutes, and counting only the 5 s sleeps
-            # held a worker tab on one captcha for hours (2026-12-06). At most 2 attempts as well.
-            deadline = time.monotonic() + self.cfg.captcha_wait_s
-            waited, attempts = 0.0, 0
-            while waited < self.cfg.captcha_wait_s and time.monotonic() < deadline and attempts < 2:
-                if not applier.captcha():
-                    return True
-                attempts += 1
-                try:
-                    solver.solve()
-                except Exception:
-                    log.exception("captcha solver failed; leaving it to the owner")
-                    break
-                self.sleep(5)
-                waited += 5
-            if not applier.captcha():
-                return True
+        """The Edge window comes on the screen and the owner passes the check there; the worker never tries to
+        (ADR 0059)."""
         if system.idle_seconds() > OWNER_AWAY_S:
             # Nobody at the laptop (at night): waiting for the owner only holds the tab. The application
             # fails now and goes back to the queue at 06:00 (requeue_failed); the tab takes the next one.
@@ -522,7 +498,7 @@ class Worker:
                 hide()
 
     def _owner_solves(self, applier: Applier, task: dict, poll: Callable[[], str]) -> bool:
-        """A challenge came up after the click (ADR 0036). The local solver stays out of it: the owner passes it in
+        """A challenge came up after the click (ADR 0036). The owner passes it in
         the window, the page then sends the form itself. True: the challenge is gone (`poll()` says anything but
         `captcha`) and the usual outcome check goes on; False: nobody at the laptop, no time left in the task's
         lease, or not passed in `captcha_wait_s`: the page is closed with nothing sent."""
@@ -571,16 +547,6 @@ class Worker:
         if isinstance(hb, dict) and "mute" in hb:
             self.muted = bool(hb["mute"])
         return self.muted
-
-    def _solver(self, page: Page) -> object | None:
-        """The port's solver, or None (--solver none / a fake page). Injectable for tests."""
-        if self.cfg.solver == "none":
-            return None
-        if self.solver_factory is not None:
-            return self.solver_factory(page)
-        from ..adapters.captcha import ChallengerSolver
-
-        return ChallengerSolver(page)
 
     def _captcha_loop(self, applier: Applier) -> bool:
         waited = 0.0

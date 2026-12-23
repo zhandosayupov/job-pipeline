@@ -67,7 +67,7 @@ MOMENTS = [
     "Tue, 01 Dec 2026 13:32:00 +0000",
 ]
 JOB = "https://boards.greenhouse.io/acme/jobs/{}"
-STATES = ["filling the form", "captcha: trying the local solver", "waiting for the e-mailed code (x)",
+STATES = ["filling the form", "waiting for the owner to solve a captcha", "waiting for the e-mailed code (x)",
           "waiting for the owner to type the e-mailed code", None, 7,
           "waiting for the owner to solve a captcha (hcaptcha, after the click)"]
 SUBJECTS = ["Security code for your application to Acme", "Your verification code", "Код подтверждения"]

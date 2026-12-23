@@ -316,11 +316,7 @@ def cmd_worker(cfg: AppConfig, args) -> int:
         return 1
     wcfg = WorkerCfg(core_url=core_url, token=token, worker_id=args.id, profiles_dir=wdir / "profiles",
                      mode=args.browser, min_idle_s=args.min_idle, require_ac=args.ac_only,
-                     solver=(env.get("JOBPIPE_SOLVER") or args.solver).strip().lower(),
                      platforms=[p.strip() for p in (args.platforms or "").split(",") if p.strip()])
-    if wcfg.solver not in ("challenger", "none"):
-        print("JOBPIPE_SOLVER in worker.env must be challenger or none", file=sys.stderr)
-        return 1
     appliers = load_appliers(wdir / "appliers.yaml" if (wdir / "appliers.yaml").exists()
                              else REPO_ROOT / "config.example" / "appliers.yaml").platforms
     if args.login:
@@ -651,8 +647,6 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--min-idle", type=float, default=0,
                     help="wait this many seconds without keyboard/mouse input (0: work alongside the owner)")
     wk.add_argument("--ac-only", action="store_true", help="work only on AC power (default: also on battery)")
-    wk.add_argument("--solver", choices=["challenger", "none"], default="challenger",
-                    help="captcha: try the free local solver first (default) or never")
     wk.add_argument("--parallel", type=int, default=2,
                     help="tasks at once, each in its own tab of the platform's browser (default 2)")
     wk.add_argument("--platforms", help="only these platforms' tasks, e.g. greenhouse,lever,ashby,generic "

@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::log;
-use crate::pystr::head;
 
 pub mod mute;
 mod telegram;
@@ -70,7 +69,7 @@ pub fn keyboard(buttons: &Buttons) -> Value {
     json!({"inline_keyboard": buttons.iter().map(row).collect::<Value>()})
 }
 
-/// When Telegram is not configured: the message goes to the log.
+/// When Telegram is not configured: the log says a message was not sent, never what it said.
 pub struct LogOnly;
 
 impl Notifier for LogOnly {
@@ -78,7 +77,7 @@ impl Notifier for LogOnly {
         log::warning(
             "notifier",
             "notification (telegram not configured)",
-            json!({"text": head(text, 500)}),
+            json!({"chars": text.chars().count()}),
         );
         false
     }

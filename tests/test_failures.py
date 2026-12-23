@@ -50,7 +50,7 @@ def fail(conn, clock, app, error="x", **kw):
     ("no apply link in the HN post: the worker had followed the footer «Apply to YC» (a sign-up page); nothing was "
      "sent.", "no_form"),
     ("captcha or bot check after the click: nothing went out", "captcha"),
-    ("captcha or bot check: the solver did not clear it (ADR 0031)", "captcha"),
+    ("captcha or bot check: not passed in the window", "captcha"),
     ("TimeoutError: Page.goto: Timeout 30000ms exceeded.", "timeout"),
     ("TimeoutError: Locator.click: Timeout 10000ms exceeded.", "timeout"),
     ("the form was refused: ✱ There was an error verifying your application. Please try again.", "refused"),

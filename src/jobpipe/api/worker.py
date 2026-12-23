@@ -119,15 +119,14 @@ class WorkerAPI:
                 name = ap.captcha_name(info.get("captcha_kind"))
                 label = f" ({name})" if name else ""
                 if after_click:
-                    # ADR 0036: no solver here, the window is already on the screen
+                    # ADR 0036: the window is already on the screen
                     self.notifier.send(f"🧩 Капча после «Отправить»{label}: {captcha_url}\n"
                                        "Окно Edge на экране ноута: реши проверку там, заявка отправится сама "
                                        "(жду до 5 минут).")
                 else:
                     self.notifier.send(f"🧩 Воркер упёрся в капчу/проверку{label}: {captcha_url}\n"
-                                       "Сначала пробует локальный решатель (ADR 0031). Не получилось — окно Edge "
-                                       "само появится на экране ноута: реши проверку там, задача продолжится сама "
-                                       "(ждёт до 5 минут).")
+                                       "Окно Edge само появится на экране ноута: реши проверку там, задача продолжится "
+                                       "сама (ждёт до 5 минут).")
         with self._conn() as conn:
             conn.execute("INSERT INTO workers(id, last_seen, info_json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE "
                          "SET last_seen = excluded.last_seen, info_json = excluded.info_json",
