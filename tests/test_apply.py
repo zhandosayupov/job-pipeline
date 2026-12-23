@@ -657,6 +657,27 @@ def test_submit_lost_never_overwrites_a_known_outcome(env, app_cfg, clock):
     assert se.status("apply:acme:gh:acme:1") == "done"
 
 
+def test_a_lost_lease_never_frees_the_key_of_a_sent_application(env, app_cfg, clock):
+    conn, _q, _api, notifier, _ = env
+    app_cfg.policy.interrupted_submits = "retry"
+    se = control.SideEffects(conn, clock)
+    se.plan("apply:acme:gh:acme:1", "submit")
+    se.mark("apply:acme:gh:acme:1", "done")
+    for s in ("filling", "submitting", "applied"):
+        ap.transition(conn, clock, "application", "app:gh:acme:1", s)
+    told = len(notifier.messages)
+    ap.submit_lost(conn, clock, notifier, "app:gh:acme:1", cfg=app_cfg)       # the lease of a result already here
+    assert se.status("apply:acme:gh:acme:1") == "done" and state(conn) == "applied"
+    assert len(notifier.messages) == told
+
+
+def test_a_late_fill_result_reserves_nothing(env, app_cfg, clock):
+    conn, q, _api, _notifier, _ = env
+    with pytest.raises(ap.StaleState):
+        ap._start_submit(conn, clock, q, "app:gh:acme:1", expected="filling")  # it is `ready` again
+    assert control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") is None
+
+
 @pytest.mark.parametrize("url,platform", [
     ("https://job-boards.greenhouse.io/acme/jobs/1", "greenhouse"),
     ("https://boards.greenhouse.io/acme/jobs/1", "greenhouse"),
@@ -1570,15 +1591,34 @@ def test_hh_response_counts_only_when_the_reloaded_vacancy_shows_it():
     assert a.submit() is False
 
 
-def test_salary_rule_floor_abroad_and_posting_top_in_kz():
+def test_salary_rule_takes_the_postings_own_range_and_the_floor_only_without_one():
+    """Forms outside Kazakhstan asked for the floor even where the posting published a lower range."""
     from jobpipe.services.forms import salary_answer
 
     pol = PolicyCfg()
-    assert salary_answer(pol, "US", None) == "200,000 USD per year"
-    assert salary_answer(pol, "US", "$120,000 - $250,000") == "250,000 USD per year"
-    assert salary_answer(pol, "US", "$220k - $300k") == "300,000 USD per year"
-    assert salary_answer(pol, "US", "120 000 175 000 $") == "200,000 USD per year"   # two numbers, not 120 billion
-    assert salary_answer(pol, "NL", "$90,000") == "200,000 USD per year"          # never under the floor
+    for country, posting, want in (
+            ("US", None, "200,000 USD per year"),
+            ("US", "", "200,000 USD per year"),
+            ("DE", "€80,000 - €95,000", "95,000 EUR per year"),
+            ("DE", "€80K – €95K • Offers Equity", "95,000 EUR per year"),
+            ("US", "$120,000 - $175,000", "175,000 USD per year"),
+            ("US", "$175K – $250K • Multiple Ranges", "250,000 USD per year"),
+            ("GB", "£100,000 to £150,000.", "150,000 GBP per year"),
+            ("CA", "CA$163K – CA$200K", "200,000 CAD per year"),
+            ("CA", "$140,000 - $225,000 USD", "225,000 USD per year"),
+            (None, "$185,000 - $260,000", "$260,000 per year"),
+            ("PL", "18 000 - 24 000 PLN per month", "24,000 PLN per month"),
+            ("NL", "EUR 5,000 monthly", "5,000 EUR per month"), ("DE", "€54.000 - 75.500", "75,500 EUR per year"),
+            # not one clear amount: the owner is asked, nothing is made up
+            ("NL", "€10k", None),
+            ("DE", "2000–3000 EUR", None),
+            ("US", "$90 per hour", None),
+            ("NL", "90 000", None),
+            ("US", "$120,000120,000", None),
+            ("NL", "€90,000 or $100,000", None),
+            ("DE", "€4.000 – €7.000", None), (None, "$3,800,000", None), ("US", "$33.00 - $39.50", None),
+            ("DE", "competitive", None)):
+        assert salary_answer(pol, country, posting) == want, (country, posting)
     assert salary_answer(pol, "KZ", "до 1 500 000 ₸") == "до 1 500 000 ₸"          # the posting's own top
     assert salary_answer(pol, "KZ", None) is None                                # no range: the owner
 
@@ -2338,6 +2378,29 @@ def test_number_fields_take_digits_and_only_in_the_answers_own_currency():
     assert years.answers and years.answers[0].value.isdigit()
     fields = scan_form('<label for="s">Salary expectation</label><input id="s" type="number" required>')
     assert [f.kind for f in fields] == ["number"]
+
+
+def test_a_number_field_takes_the_postings_amount_in_the_postings_currency():
+    policy = PolicyCfg(sensitive_answers={"compensation": "salary_rule"}, salary_market_countries=[])
+
+    def got(label, kind="number", posting="€80,000 - €95,000"):
+        res = resolve([FormField(key="#s", label=label, kind=kind, required=True)], KB, policy, job_country="DE",
+                      posting_salary=posting)
+        return [(a.value, a.source) for a in res.answers]
+
+    assert got("Salary expectations", "text") == [("95,000 EUR per year", "posting")]
+    assert got("Salary expectations") == got("Annual salary (EUR)") == [("95000", "posting")]
+    assert got("Monthly salary, EUR") == [("7917", "posting")]
+    for label in ("Expected salary in USD", "Hourly rate, salary"):
+        assert got(label) == [], label
+    assert got("Annual salary", posting="EUR 5,000 monthly") == []
+
+
+def test_what_the_owner_earns_now_is_never_the_rules_number():
+    policy = PolicyCfg(sensitive_answers={"compensation": "salary_rule"})
+    for label in ("What is your current salary?", "Current total compensation", "Ваша текущая зарплата"):
+        res = resolve([FormField(key="#s", label=label, kind="text", required=True)], KB, policy, job_country="US")
+        assert res.answers == [] and res.unanswered, label
 
 
 def test_german_uploads_take_the_cv_and_the_letter():

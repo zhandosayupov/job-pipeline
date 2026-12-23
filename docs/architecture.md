@@ -360,6 +360,7 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0012](adr/0012-captcha-human.md) | captcha and security checks are solved by the owner |
 | [0031](adr/0031-captcha-auto-solver.md) | captcha: free local solver first, the owner as fallback; auto e-mail code |
 | [0036](adr/0036-captcha-after-the-click.md) | a captcha after the submit click: the owner passes it in the window; the kind of captcha is recorded |
+| [0054](adr/0054-live-processes-and-the-postings-salary.md) | live processes are protected for 60 days; daily list of unanswered people; salary from the posting's range |
 | [0032](adr/0032-autonomy-batch-answers-and-page-checks.md) | form questions to the LLM in batches first; `/protected` queue; gone/login/cookie page checks; hh popup; one pinned dashboard |
 | [0033](adr/0033-form-answers-by-rule.md) | form questions settled by rule (demographics, worked-at, consent, profile facts) before the LLM |
 | [0034](adr/0034-hh-chat-bot-answers.md) | hh chats: employer messages into the inbox (phase 1); answering screening bots later, off by default |
