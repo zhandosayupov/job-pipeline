@@ -1,8 +1,11 @@
 """S7: interview slots from iCal, invitations and reminders, WhatsApp via the bot, filling
 placeholders from Telegram, kb extract checks, the daily LLM ping."""
 import re
-from datetime import UTC, datetime
+import shutil
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -13,6 +16,7 @@ from jobpipe.adapters.storage.db import open_db
 from jobpipe.config.settings import PolicyCfg, Secrets
 from jobpipe.services import calendar as cal
 from jobpipe.services import inbox as ib
+from jobpipe.services import kb as kbmod
 from jobpipe.services import kb_extract as kx
 from jobpipe.services import reply as rp
 from jobpipe.services import selfcheck
@@ -52,11 +56,11 @@ def test_booking_links_and_load_busy_with_mock_transport():
     cal.TRANSPORT = httpx.MockTransport(lambda req: httpx.Response(200, text=ICS))
     cal._cache.clear()
     try:
-        assert len(cal.load_busy("https://cal.example/secret.ics", "Asia/Almaty")) == 3
+        assert len(cal.load_busy("https://cal.example/secret.ics", "Asia/Almaty", NOW)) == 3
         cal.TRANSPORT = httpx.MockTransport(lambda req: httpx.Response(404))
         cal._cache.clear()
-        assert cal.load_busy("https://cal.example/secret.ics", "Asia/Almaty") is None   # placeholder stays
-        assert cal.load_busy(None, "Asia/Almaty") is None
+        assert cal.load_busy("https://cal.example/secret.ics", "Asia/Almaty", NOW) is None   # placeholder stays
+        assert cal.load_busy(None, "Asia/Almaty", NOW) is None
     finally:
         cal.TRANSPORT = None
         cal._cache.clear()
@@ -184,24 +188,101 @@ def test_kb_extract_keeps_only_quoted_facts(tmp_path):
     assert path.name == "facts.draft.yaml" and "Cut p99 ranking latency by 35%" in text and "# DRAFT" in text
 
 
-def test_daily_llm_ping_runs_once_a_day(app_cfg, clock):
+def test_every_provider_is_pinged_once_a_day_and_a_dead_one_is_told_about(app_cfg, clock):
+    from jobpipe.adapters.notifier.telegram import RecordingNotifier
+    from jobpipe.config.settings import LLMConfig, LLMModel, LLMProvider, LLMTask
+
+    def provider(env, **kw):
+        return LLMProvider(base_url="https://x.example", key_env=env, models=[LLMModel(id="m")], **kw)
+
     conn = open_db(app_cfg.paths.db_path, clock)
-    calls = []
+    app_cfg.llm = LLMConfig(providers={"a": provider("A"), "b": provider("B"), "off": provider("A", enabled=False),
+                                       "nokey": provider("NONE")}, tasks={"ping": LLMTask(chain=["a"])})
+    app_cfg.secrets = Secrets({"A": "k", "B": "k"})
+    calls, down, n = [], {}, RecordingNotifier()
 
-    class Down:
-        def complete(self, task, variables, schema=None, personal=False):
-            calls.append(task)
-            raise LLMUnavailable(task, [])
+    class Router:
+        def complete(self, task, variables, chain=None):
+            calls.append(chain[0])
+            if chain[0] in down:
+                raise LLMUnavailable(task, [down[chain[0]]])
 
-    assert not selfcheck.llm_check(conn, clock, lambda: Down()).ok and calls == ["ping"]
-    assert not selfcheck.llm_check(conn, clock, lambda: Down()).ok and calls == ["ping"]   # cached for the day
+    def llm():
+        return {c.name: c.ok for c in selfcheck.run(conn, clock, app_cfg, n, router_factory=Router)
+                if c.name.startswith("llm")}
+
+    down["b"] = "b/m: HTTP 401: no such key"
+    assert llm() == {"llm": True, "llm.a": True, "llm.b": True} and calls == ["a", "b"]       # once is a hiccup
+    assert llm() == {"llm": True, "llm.a": True, "llm.b": False} and calls == ["a", "b", "b"]  # a answered today
+    assert [m for m in n.messages if "llm" in m] == [
+        "🚨 selfcheck: llm.b — b did not answer 2 pings in a row (see /status)"]
+    down["b"] = "b/m: skipped (cooldown until later)"
+    assert not llm()["llm.b"]                                    # we did not ask: neither better nor worse
+    down.clear()
+    assert all(llm().values()) and "llm.b снова в порядке" in n.messages[-1]
     clock.advance(86400)
+    down.update(a="a/m: timeout", b="b/m: timeout")
+    before = len(n.messages)
+    assert llm() == {"llm": False}
+    assert len([m for m in n.messages[before:] if "llm" in m]) == 1                           # one alert, not three
 
-    class Up:
-        def complete(self, task, variables, schema=None, personal=False):
-            calls.append(task)
 
-    assert selfcheck.llm_check(conn, clock, lambda: Up()).ok and len(calls) == 2
+def _calendar(*events: str) -> str:
+    return "BEGIN:VCALENDAR\n" + "".join(f"BEGIN:VEVENT\n{e}\nEND:VEVENT\n" for e in events) + "END:VCALENDAR\n"
+
+
+@pytest.mark.parametrize("start, rule, expected", [
+    ("DTSTART;TZID=Asia/Almaty:20260105T100000", "FREQ=WEEKLY;BYDAY=MO,TH", ["11-26", "11-30", "12-03", "12-07"]),
+    ("DTSTART;TZID=Asia/Almaty:20261126T100000", "FREQ=WEEKLY;INTERVAL=2", ["11-26"]),
+    ("DTSTART;TZID=Asia/Almaty:20261120T100000", "FREQ=DAILY;COUNT=8", ["11-26", "11-27"]),
+    ("DTSTART;TZID=Asia/Almaty:20261120T100000", "FREQ=DAILY;UNTIL=20261128T000000Z", ["11-26", "11-27"]),
+    ("DTSTART;TZID=Asia/Almaty:20261120T100000", "FREQ=DAILY;UNTIL=20261128", ["11-26", "11-27", "11-28"]),
+    ("DTSTART;TZID=Asia/Almaty:20261002T100000", "FREQ=MONTHLY;BYDAY=1FR", ["12-04"]),
+    ("DTSTART;TZID=Asia/Almaty:20261030T100000", "FREQ=MONTHLY;BYDAY=-1MO", ["11-30"]),
+    ("DTSTART;TZID=Asia/Almaty:20261031T100000", "FREQ=MONTHLY;BYMONTHDAY=-1", ["11-30"]),
+    ("DTSTART;TZID=Asia/Almaty:20261001T100000", "FREQ=MONTHLY", ["12-01"]),
+    ("DTSTART;TZID=Asia/Almaty:20201205T100000", "FREQ=YEARLY;BYMONTH=12", ["12-05"]),
+])
+def test_recurring_events_are_busy_every_time(start, rule, expected):
+    ics = _calendar(f"UID:r\n{start}\nDTEND{start[7:-6]}110000\nRRULE:{rule}")
+    events = cal.busy_times(ics, "Asia/Almaty", NOW - timedelta(hours=12), NOW + timedelta(days=12))
+    assert [f"{e.start.astimezone(ZoneInfo('Asia/Almaty')):%m-%d}" for e in events] == expected
+    assert all(e.end - e.start == timedelta(hours=1) for e in events)
+
+
+def test_recurring_event_keeps_its_hour_over_a_clock_change_and_its_exceptions():
+    tz = "TZID=Europe/Berlin"
+    ics = _calendar(f"UID:s\nDTSTART;{tz}:20261019T100000\nDTEND;{tz}:20261019T103000\nRRULE:FREQ=WEEKLY\n"
+                    f"EXDATE;{tz}:20261102T100000",
+                    f"UID:s\nRECURRENCE-ID;{tz}:20261109T100000\nDTSTART;{tz}:20261110T150000\n"
+                    f"DTEND;{tz}:20261110T153000",
+                    f"UID:odd\nDTSTART;{tz}:20261019T080000\nRRULE:FREQ=WEEKLY;BYSETPOS=1")
+    since = datetime(2026, 10, 18, tzinfo=UTC)
+    events = cal.busy_times(ics, "Asia/Almaty", since, since + timedelta(days=31))
+    assert sorted(f"{e.start:%m-%d %H:%M}" for e in events if e.uid == "s") == [
+        "10-19 08:00", "10-26 09:00", "11-10 14:00", "11-16 09:00"]
+    assert len([e for e in events if e.uid == "odd"]) == 1       # an unknown rule: the first occurrence, as before
+
+
+def test_a_filled_answer_can_be_kept_for_next_time(env, app_cfg, clock):
+    conn, _app, mb, n, q = env
+    kb_dir = Path(app_cfg.paths.home) / "kb"
+    shutil.copytree(REPO / "config.example" / "kb", kb_dir, dirs_exist_ok=True)
+    mail = (b"From: Jane <jane@acme.example>\r\nTo: alex@example.com\r\nSubject: Acme C++ Engineer\r\n"
+            b"Message-ID: <k1@acme.example>\r\nDate: Thu, 26 Nov 2026 06:00:00 +0000\r\n\r\n"
+            b"Why are you leaving your current job?\r\n")
+    mb.add("inbox", mail, "T9")
+    run(conn, clock, app_cfg, mb, n, q)
+    rowid = conn.execute("SELECT rowid FROM conversations").fetchone()[0]
+    decide = lambda action: ib.message_decision(conn, clock, q, action, rowid, app_cfg)    # noqa: E731
+    assert decide("save") == "Запоминать нечего."
+    assert "причина ухода" in decide("fill")
+    _, buttons = ib.fill_next(conn, clock, "I want to work closer to the hardware.")
+    assert any(d == f"m:save:{rowid}" for row in buttons for _, d in row)
+    assert "💾 Запомнил" in decide("save") and decide("save") == "Запоминать нечего."
+    kept = kbmod.load(kb_dir).answer_for("Why are you leaving your current job?")
+    assert kept.answer == "I want to work closer to the hardware."
+    assert conn.execute("SELECT state FROM conversations").fetchone()[0] == "draft_ready"     # the draft still waits
 
 
 def test_slots_prefer_the_recruiters_working_hours():

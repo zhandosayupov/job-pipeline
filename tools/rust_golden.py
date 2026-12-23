@@ -117,6 +117,9 @@ POST_BITS = [
     "</div>", "</div>",
     "<div>", '<time datetime="2026-11-20T10:00:00+00:00" class="time">', "<time>", "<br/>", "<br>", "<b>", "</b>",
     '<div data-post="ch/7">', "<DIV CLASS='tgme_widget_message' DATA-POST=ch/8>", '<time datetime="">',
+    '<a href="https://acme.example/jobs/1?a=1&amp;b=2" target="_blank">', "<A HREF='HTTP://T.me.example/x'>", "</a>",
+    '<a href="https://t.me/recruiter">', '<a href="https://T.ME">', '<a href="?q=%23cpp">', "<a>",
+    '<a href="mailto:hr@acme.example">', '<a href="https://telegram.me/x">', '<a href="https://acme.example/2">',
 ]
 
 

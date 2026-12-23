@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import signal
 import socket
@@ -17,6 +18,8 @@ from ..adapters.storage.db import tx
 from ..clock import Clock, iso
 from ..domain.errors import Paused
 from .events import record_event
+
+log = logging.getLogger(__name__)
 
 PAUSED = "paused"
 
@@ -197,6 +200,8 @@ def stop_running(
         except ProcessLookupError:
             gone.append(pid)
             finish_run(conn, clock, row["id"], "failed", {"reason": "process vanished"})
+        except PermissionError:                   # another user's: the rest must still be stopped
+            log.error("cannot stop pid %s: not ours", pid)
     deadline = time.monotonic() + grace_s
     while targets and time.monotonic() < deadline:
         if all(not is_same_process(row) for _, _, row in targets):
@@ -209,7 +214,7 @@ def stop_running(
             try:
                 os.kill(pid, sigkill)
                 killed.append(pid)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
         finish_run(conn, clock, run_id, "killed", {"reason": "kill switch"})
     return KillReport(terminated, killed, gone, round(time.monotonic() - t0, 2))

@@ -114,7 +114,20 @@ impl<'a> Router<'a> {
 
     /// Plain text, whatever it is.
     pub fn complete(&self, task: &str, variables: &[(&str, &str)], personal: bool) -> Result<Completion<()>> {
-        self.run(task, variables, personal, false, |_| Ok(()))
+        self.run(task, variables, personal, false, None, |_| Ok(()))
+    }
+
+    /// The daily question of the self-check to one provider, past the task's own chain.
+    pub fn ping(&self, provider: &str) -> Result<Completion<()>> {
+        let chain = [provider.to_owned()];
+        self.run(
+            "ping",
+            &[("word", "selfcheck")],
+            false,
+            false,
+            Some(&chain),
+            |_| Ok(()),
+        )
     }
 
     /// A JSON answer read into `T`; an answer that does not fit is sent back once to be repaired.
@@ -124,7 +137,7 @@ impl<'a> Router<'a> {
         variables: &[(&str, &str)],
         personal: bool,
     ) -> Result<Completion<T>> {
-        self.run(task, variables, personal, true, parse)
+        self.run(task, variables, personal, true, None, parse)
     }
 
     fn run<T>(
@@ -133,6 +146,7 @@ impl<'a> Router<'a> {
         variables: &[(&str, &str)],
         personal: bool,
         json_mode: bool,
+        chain: Option<&[String]>,
         parse: fn(&str) -> std::result::Result<T, String>,
     ) -> Result<Completion<T>> {
         let cfg = self
@@ -155,7 +169,7 @@ impl<'a> Router<'a> {
             .sum();
         let estimate = (chars / 4) as i64 + cfg.max_tokens;
         let mut attempts: Vec<String> = Vec::new();
-        for target in self.expand(&cfg.chain) {
+        for target in self.expand(chain.unwrap_or(&cfg.chain)) {
             let (Some(provider), Some(model)) = (target.provider, &target.model) else {
                 note_once(
                     &mut attempts,
@@ -362,6 +376,9 @@ struct ProviderState {
     breaker_until: Option<String>,
 }
 
+/// How an attempt ends when the model never gave the JSON it was asked for: the labeler splits the batch then.
+pub const INVALID_OUTPUT: &str = "invalid output after repair";
+
 /// Once per provider, not once per model.
 fn note_once(attempts: &mut Vec<String>, line: String) {
     if !attempts.contains(&line) {
@@ -455,7 +472,7 @@ impl Call<'_> {
                     self.record("invalid_output", latency, Some(&reply), Some(&why))?;
                     if repaired {
                         router.failure(&self.name)?;
-                        attempts.push(format!("{}: invalid output after repair", self.name));
+                        attempts.push(format!("{}: {INVALID_OUTPUT}", self.name));
                         return Ok(None);
                     }
                     repaired = true;

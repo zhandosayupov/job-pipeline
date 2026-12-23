@@ -27,7 +27,8 @@ LONGEST = timedelta(hours=24)      # a quiet that never ends would hide everythi
 KEEP = 200                         # held messages kept; a longer quiet drops the oldest
 DIGEST_LINES = 15
 
-_DURATION = re.compile(r"^(\d+(?:[.,]\d+)?)\s*(m|min|м|мин|h|ч|час|d|д)\w*$", re.I)
+_DURATION = re.compile(r"^(\d+(?:[.,]\d+)?)\s*(m|mins?|minutes?|м|мин|минут[ауы]?|h|hrs?|hours?|ч|час|часа|часов|"
+                       r"d|days?|д|день|дня|дней)\.?$", re.I)      # «1 месяц» is not a minute
 _CLOCK = re.compile(r"^(?:until|till|до)?\s*(\d{1,2})[:.](\d{2})$", re.I)
 
 
@@ -55,9 +56,8 @@ def parse(arg: str, now: datetime, tz: str) -> datetime:
         end = now + DEFAULT
     elif (m := _DURATION.match(text)) is not None:
         amount, unit = float(m.group(1).replace(",", ".")), m.group(2).lower()
-        step = (timedelta(minutes=1) if unit in ("m", "min", "м", "мин")
-                else timedelta(hours=1) if unit in ("h", "ч", "час") else timedelta(days=1))
-        end = now + step * amount
+        step = timedelta(minutes=1) if unit[0] in "mм" else timedelta(hours=1) if unit[0] in "hч" else timedelta(days=1)
+        end = now + step * min(amount, LONGEST / timedelta(minutes=1))
     elif (m := _CLOCK.match(text)) is not None:
         hour, minute = int(m.group(1)), int(m.group(2))
         if hour > 23 or minute > 59:

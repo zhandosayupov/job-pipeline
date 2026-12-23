@@ -102,3 +102,17 @@ def test_stop_running_terminates_a_real_process_within_grace(conn, clock):
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+def test_a_process_that_is_not_ours_does_not_stop_the_kill_switch(conn, clock, monkeypatch):
+    ids = [control.start_run(conn, clock, f"run {i}", pid=pid) for i, pid in enumerate((111, 222))]
+    monkeypatch.setattr(control, "is_same_process", lambda row: True)
+
+    def kill(pid, sig):
+        if pid == 111:
+            raise PermissionError
+
+    monkeypatch.setattr(control.os, "kill", kill)
+    assert control.stop_running(conn, clock, grace_s=0).terminated == [222]
+    status = dict(conn.execute("SELECT id, status FROM runs").fetchall())
+    assert status == {ids[0]: "running", ids[1]: "killed"}

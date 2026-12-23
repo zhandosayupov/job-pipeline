@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class _M(BaseModel):
@@ -33,6 +33,17 @@ class Role(_M):
     kind: Literal["job", "project"] = "job"
     stack: list[str] = Field(default_factory=list)   # shown in a project's heading
     link: str | None = None
+
+    @field_validator("start", "end")
+    @classmethod
+    def _month(cls, v: str | None) -> str | None:
+        """A date that cannot be read would answer a form with a wrong month, or stop every answer."""
+        if not v:
+            return v
+        m = re.fullmatch(r"(\d{4})(?:-(\d{1,2})(?:-\d{1,2})?)?", v.strip())
+        if m is None or (m.group(2) and not 1 <= int(m.group(2)) <= 12):
+            raise ValueError(f"a role's date is YYYY-MM or YYYY, not {v!r}")
+        return m.group(1) + (f"-{int(m.group(2)):02d}" if m.group(2) else "")
 
 
 class Fact(_M):

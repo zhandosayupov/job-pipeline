@@ -40,6 +40,9 @@ interrupted_submits: ask
 # false: an application that cannot go out alone (a required question without an answer) waits
 # quietly in /questions instead of an «Отправить / Не отправлять» card.
 approval_cards: true
+# A site where this many applications in a row failed for the same reason of its own (captcha, sign-in, broken
+# page) gets no new ones for a day after the last failure. null = off.
+pause_site_after_failures: 5
 
 # A message touching any of these always needs your Approve, whatever the level above.
 sensitive_topics:

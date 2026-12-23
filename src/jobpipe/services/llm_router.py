@@ -38,6 +38,9 @@ def router_factory(cfg: AppConfig, conn, kb=None):
     return make
 
 
+INVALID_OUTPUT = "invalid output after repair"     # an attempt that ends so: services/label.py splits the batch
+
+
 class LLMUnavailable(Exception):
     """No provider in the chain produced a valid answer."""
 
@@ -132,6 +135,7 @@ class Router:
         *,
         schema: type[BaseModel] | None = None,
         personal: bool = False,
+        chain: list[str] | None = None,           # instead of the task's own chain
     ) -> Completion:
         if task not in self.cfg.tasks:
             raise ValueError(f"no LLM task {task!r} in llm.yaml")
@@ -144,7 +148,7 @@ class Router:
         est_tokens = sum(len(m["content"]) for m in messages) // 4 + tcfg.max_tokens
         attempts: list[str] = []
 
-        for target in self._expand(tcfg.chain):
+        for target in self._expand(tcfg.chain if chain is None else chain):
             reason = self._provider_skip_reason(target, personal)
             if reason:
                 line = f"{target.provider_name}: skipped ({reason})"
@@ -321,7 +325,7 @@ class Router:
                         )
                         continue
                     self._failure(name)
-                    attempts.append(f"{name}: invalid output after repair")
+                    attempts.append(f"{name}: {INVALID_OUTPUT}")
                     return None
             self._record(task, t, version, "ok", latency, resp.tokens_in, resp.tokens_out)
             self._success(name)

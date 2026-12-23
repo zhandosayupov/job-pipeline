@@ -112,7 +112,8 @@ def seed(path: Path, rnd: random.Random, jobs: int = 160) -> None:
             add("events", ts=ago(rnd.choice([3, 20, 100, 24 * 90]) - i / 100), entity="application", entity_id=app,
                 kind="transition", from_state="x", to_state=to, actor="worker", data_json=why)
         if rnd.random() < 0.6:
-            soon = [-2, 0.4, 0.9, 1.2, 5, 23, 40]
+            # not near 1.25 h or 24 h, where a reminder starts: the two versions run seconds apart
+            soon = [-2, 0.4, 0.9, 1.6, 5, 23, 40]
             talks = [{"start": ago(-rnd.choice(soon) - i / 1000), "summary": "Звонок — Acme", "end": None,
                       "url": rnd.choice([None, "", "https://meet.example/x"]),
                       "reminded": rnd.choice([[], [], ["24h"], ["1h"]])}
@@ -207,6 +208,8 @@ def llm(url: str, body: str, how: str, n: int) -> Answer:
             labels[-1]["id"] = [1, None][h % 2]
             labels[1:1] = [["x"]]
         text = json.dumps({"labels": labels, "note": 1}, ensure_ascii=False)
+        if how == "cut" and (len(jobs) > 3 or h % 3 == 0):                        # too long an answer, or bad luck
+            text = text[:-4]
     else:
         word = messages[1]["content"].rsplit('"echo": "', 1)[1].split('"')[0]
         text = ['{"ok": true, "echo": "%s"}', '```json\n{"ok": "yes", "echo": "%s"}\n```',
@@ -257,6 +260,7 @@ CASES = {
     "label-sloppy": Case(["run", "label", "--limit", "25"], "sloppy", {"label": {"batch_size": 4}}),
     "label-rough": Case(["run", "label"], "rough",
                           {"label": {"min_legal": 9, "senior_tracks": ["hft"], "batch_size": 7}}),
+    "label-cut": Case(["run", "label"], "cut", {"label": {"batch_size": 6}}),
     "label-down": Case(["run", "label"], "down"),
     "label-quota": Case(["run", "label"], config=no_quota),
     "label-budget": Case(["run", "label"], settings={"label": {"daily_max_jobs": 1}}),

@@ -212,7 +212,7 @@ def _kb_answers_path(cfg: AppConfig) -> Path:
     return Path(cfg.paths.home) / "kb" / "answers.yaml"
 
 
-def _save_answer(cfg: AppConfig, pattern: str, label: str, answer: str) -> None:
+def save_answer(cfg: AppConfig, pattern: str, label: str, answer: str) -> None:
     """Append to kb/answers.yaml, keeping the owner's comments; restore the file if it no longer loads."""
     from . import kb as kbmod
 
@@ -267,7 +267,7 @@ def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, val
         if any(x is None for x in picked):
             return "Такого варианта в форме нет. Выбери из: " + "; ".join(options)[:900]
         value = "; ".join(picked)
-    _save_answer(cfg, q["pattern"], q["label"], value)
+    save_answer(cfg, q["pattern"], q["label"], value)
     conn.execute("UPDATE questions SET state = 'answered', answer = ?, answered_at = ? WHERE id = ?",
                  (value, iso(clock.now()), qid))
     if by_owner:                      # the batch pass must not cancel an answer the owner is typing

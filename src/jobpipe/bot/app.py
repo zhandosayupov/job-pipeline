@@ -513,7 +513,16 @@ class BotService:
         from ..services.inbox import message_decision
 
         with self._conn() as conn:
-            return message_decision(conn, self.clock, Queue(conn, self.clock, self.cfg.settings.queue), action, rowid)
+            return message_decision(conn, self.clock, Queue(conn, self.clock, self.cfg.settings.queue), action, rowid,
+                                    self.cfg)
+
+    def message_buttons(self, rowid: int) -> list:
+        from ..services.inbox import card_buttons
+
+        with self._conn() as conn:
+            row = conn.execute("SELECT id FROM conversations WHERE rowid = ? AND state = 'draft_ready'",
+                               (rowid,)).fetchone()
+            return card_buttons(conn, row["id"]) if row else []
 
     def fill_pending(self) -> bool:
         from ..services.inbox import fill_pending
@@ -845,6 +854,12 @@ def build_dispatcher(service: BotService, owner_id: int) -> Dispatcher:
         _, action, rowid = cb.data.split(":", 2)
         result = await _ui(service.message_decision, action, int(rowid))
         await cb.answer(result[:190])
+        if action == "save":                       # the draft still waits: its other buttons stay
+            if cb.message is not None:
+                buttons = await _ui(service.message_buttons, int(rowid))
+                await cb.message.edit_reply_markup(reply_markup=_keyboard(buttons) if buttons else None)
+                await cb.message.answer(result)
+            return
         await _append_result(cb, result)
 
     @dp.message(Command("wa"))

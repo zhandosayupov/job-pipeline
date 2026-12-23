@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 from ..clock import Clock, iso
 from ..config.settings import AppConfig
 from ..ports.notifier import Notifier
-from . import app_data, control, email_apply
+from . import app_data, control, email_apply, failures
 from .app_data import ApplicationData
 from .events import record_event, transition
 from .forms import FormField, Resolution, resolve
@@ -95,7 +95,10 @@ def _on(host: str, *domains: str) -> bool:
 
 
 def platform_of(url: str, source: str | None = None) -> str | None:
-    host = (urlsplit(url).hostname or "").lower()
+    try:
+        host = (urlsplit(url or "").hostname or "").lower()
+    except ValueError:                                   # "https://[broken": one bad link must not stop a list
+        host = ""
     if _on(host, "greenhouse.io"):
         return "greenhouse"
     if _on(host, "jobs.lever.co"):
@@ -224,6 +227,7 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
     heal_lost_fills(conn, clock)
     heal_lost_submits(conn, clock, cfg, notifier)
     now = iso(clock.now())
+    stuck = failures.stuck_sites(conn, clock, cfg.policy.pause_site_after_failures)
     out = []
     # Every ready one is looked at, `limit` are sent: with the LIMIT in SQL the first 20 were capped or
     # deferred (OpenAI's limit) and nothing at all went to the worker for hours (2026-12-06).
@@ -252,6 +256,18 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
         platform = email_apply.PLATFORM if target else platform_of(job["url"], job["source"])
         if host_paused(conn, clock, urlsplit(job["url"]).hostname or ""):
             continue        # it refused us several times today: nothing more goes there until tomorrow
+        site = failures.where(platform, job["url"])
+        if site in stuck:
+            _stuck_note(conn, clock, notifier, site, *stuck[site])
+            continue
+        if not target and telegram_only(job):
+            # A post without a link to a form: the worker would only find that out three days in a row.
+            data.platform, data.owner_manual = platform, True
+            _save(conn, app["id"], data)
+            transition(conn, clock, "application", app["id"], "filling", expected="ready", actor="apply")
+            transition(conn, clock, "application", app["id"], "apply_failed", expected="filling", actor="apply",
+                       data={"error": "no apply link: a Telegram post without a form"})
+            continue
         if platform not in cfg.policy.apply_platforms:
             if not data.manual_notified:
                 notifier.send(f"Подай вручную: {job['company']} — {job['title']}\n{job['url']}\n"
@@ -280,6 +296,24 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
                       idempotency_key=f"fill:{app['id']}:{data.attempt}", max_attempts=2)
         out.append(app["id"])
     return out
+
+
+def telegram_only(job) -> bool:
+    """A job known only from a Telegram post that links to nothing outside Telegram: there is no form to fill.
+    Posts collected before the links were kept (2026-12-23) go to the worker as before."""
+    if not _on((urlsplit(job["url"]).hostname or "").lower(), "t.me", "telegram.me"):
+        return False
+    return (json.loads(job["data_json"] or "{}").get("extra") or {}).get("links") == []
+
+
+def _stuck_note(conn, clock, notifier, site: str, n: int, cause: str) -> None:
+    flag = f"stuck.noted.{site}"
+    last = control.get_flag(conn, flag) or ""
+    if last < iso(clock.now() - timedelta(hours=failures.STUCK_H)):
+        control.set_flag(conn, clock, flag, iso(clock.now()), actor="apply")
+        notifier.send(f"⏸ {site}: {n} заявок подряд не прошли по одной причине ({cause}). "
+                      f"Новые туда не отправляю {failures.STUCK_H} ч после последней неудачи, потом попробую снова.",
+                      silent=True)
 
 
 def _decide_email(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queue, notifier: Notifier,

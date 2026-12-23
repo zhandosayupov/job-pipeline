@@ -1,18 +1,21 @@
 //! `selfcheck` (`services/selfcheck.py`): hourly checks that tell the owner when production breaks, once when a check
 //! starts failing and once when it recovers. When all pass, an outside dead-man's switch is pinged.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use jobpipe_core::clock::{Clock, hours_since, iso, shift, system_time};
-use jobpipe_core::config::Config;
+use jobpipe_core::config::{Config, LlmProvider};
 use jobpipe_core::control::{SideEffects, get_flag, set_flag};
 use jobpipe_core::db::SCHEMA_VERSION;
 use jobpipe_core::http::{Request, Transport};
 use jobpipe_core::notifier::Notifier;
+use jobpipe_core::pyjson::dumps;
 use jobpipe_core::{Error, Result};
 use rusqlite::{Connection, OpenFlags, params};
+use serde::{Deserialize, Serialize};
 
 use crate::backup;
 use crate::llm::{LlmError, Router};
@@ -199,26 +202,69 @@ pub fn gather(conn: &Connection, clock: &dyn Clock, cfg: &Config) -> Result<Vec<
     Ok(out)
 }
 
-/// One `ping` a day, so a dead key or quota shows before labeling fails. Between pings the last result stands.
-fn llm(conn: &Connection, clock: &dyn Clock, router: &Router) -> Result<Check> {
-    const FLAG: &str = "selfcheck.llm_last";
+#[derive(Default, PartialEq, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Pings {
+    day: String,
+    /// Answered today.
+    ok: Vec<String>,
+    /// Pings in a row without an answer.
+    fails: BTreeMap<String, u32>,
+}
+
+/// One `ping` a day to every provider that is on and has a key, so a dead key or quota shows before labeling fails:
+/// the chain hides a dead provider behind the next one. One that did not answer is asked again every hour, and is told
+/// about after the second time in a row (a 503 passes). When nobody answers, that is the one alert.
+fn llm(conn: &Connection, clock: &dyn Clock, cfg: &Config, router: &Router) -> Result<Vec<Check>> {
+    const FLAG: &str = "selfcheck.llm_pings";
     let day = clock.now().strftime("%Y-%m-%d").to_string();
-    let last = get_flag(conn, FLAG)?.unwrap_or_default();
-    if last.starts_with(&format!("{day} ")) {
-        return Ok(check("llm", last.ends_with(" ok"), || {
-            "no LLM provider answered the daily ping (see /status)".into()
-        }));
-    }
-    let ok = match router.complete("ping", &[("word", "selfcheck")], false) {
-        Ok(_) => true,
-        Err(LlmError::Unavailable { .. } | LlmError::Other(Error::Config(_) | Error::Invalid(_))) => false,
-        Err(LlmError::Other(e)) => return Err(e),
+    let old: Pings = get_flag(conn, FLAG)?
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let on = |(name, p): &(String, LlmProvider)| {
+        (p.enabled && cfg.secrets.get(&p.key_env).is_some()).then(|| name.clone())
     };
-    let verdict = if ok { "ok" } else { "fail" };
-    set_flag(conn, clock, FLAG, &format!("{day} {verdict}"), "selfcheck")?;
-    Ok(check("llm", ok, || {
-        "no LLM provider answered the daily ping".into()
-    }))
+    let names: Vec<String> = cfg.llm.providers.0.iter().filter_map(on).collect();
+    let mut now = old.clone();
+    if now.day != day {
+        now.ok.clear();
+        now.day = day;
+    }
+    now.fails.retain(|name, _| names.contains(name));
+    for name in &names {
+        if now.ok.contains(name) {
+            continue;
+        }
+        match router.ping(name) {
+            Ok(_) => {
+                now.ok.push(name.clone());
+                now.fails.remove(name);
+            }
+            // skipped: our own quota, cooldown or breaker, which says nothing about the key or the service
+            Err(LlmError::Unavailable { attempts, .. }) => {
+                if !attempts.iter().all(|a| a.contains(": skipped (")) {
+                    *now.fails.entry(name.clone()).or_default() += 1;
+                }
+            }
+            Err(LlmError::Other(e)) => return Err(e),
+        }
+    }
+    if now != old {
+        set_flag(conn, clock, FLAG, &dumps(&now), "selfcheck")?;
+    }
+    let fails = |name: &str| now.fails.get(name).copied().unwrap_or(0);
+    if names.iter().all(|n| fails(n) > 0) {
+        return Ok(vec![check("llm", false, || {
+            "no LLM provider answered the daily ping (see /status)".into()
+        })]);
+    }
+    let mut out = vec![check("llm", true, String::new)];
+    out.extend(names.iter().map(|n| {
+        check(format!("llm.{n}"), fails(n) < 2, || {
+            format!("{n} did not answer {} pings in a row (see /status)", fails(n))
+        })
+    }));
+    Ok(out)
 }
 
 pub fn run(
@@ -231,7 +277,7 @@ pub fn run(
 ) -> Result<Vec<Check>> {
     let mut checks = gather(conn, clock, cfg)?;
     if cfg.llm.tasks.get("ping").is_some() {
-        checks.push(llm(conn, clock, router)?);
+        checks.extend(llm(conn, clock, cfg, router)?);
     }
     let mut q = conn.prepare("SELECT key FROM control WHERE key LIKE 'selfcheck.%' AND value = 'fail'")?;
     let failing = q

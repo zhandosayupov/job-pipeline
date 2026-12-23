@@ -370,3 +370,13 @@ def test_the_worker_forgets_the_quiet_when_the_vm_says_it_is_over():
     w.apply_heartbeat({"view": True, "mute": False})
     w.apply_heartbeat({"view": False, "mute": False})
     assert shown == [False, False, True, False]        # /view does not show windows while the quiet lasts
+
+
+@pytest.mark.parametrize("arg", ["1 месяц", "1 month", "2 moons", "1h30"])
+def test_a_word_that_is_no_unit_is_refused_not_read_as_a_minute(arg, clock):
+    with pytest.raises(ValueError):
+        mute.parse(arg, clock.now(), TZ)
+
+
+def test_a_huge_length_is_the_longest_one(clock):
+    assert mute.parse("9" * 30 + "d", clock.now(), TZ) - clock.now() == mute.LONGEST

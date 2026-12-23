@@ -192,32 +192,32 @@ pub fn arbeitnow(ctx: &mut Ctx) -> Result<()> {
     });
     const API: &str = "https://www.arbeitnow.com/api/job-board-api";
     let http = ctx.http;
-    ctx.unit("page1", |unit| {
-        let data = http.get_value(API, &[])?;
-        unit.new
-            .extend(items(&data, "data")?.iter().map(|j| arbeitnow_posting(j, false)));
-        Ok(())
-    })?;
-    // Every job listed under visa sponsorship: the listing gives the slugs, the API pages give the text. As in Python,
-    // the jobs of page 1 went to the collector already and do not get the note.
-    ctx.unit("visa", |unit| {
-        let mut wanted = HashSet::new();
+    // Every job listed under visa sponsorship: the listing gives the slugs, the API pages give the text. The listing is
+    // read first: a unit's jobs are stored as soon as it ends, so the note has to be there by then.
+    let mut wanted: HashSet<String> = HashSet::new();
+    ctx.unit("visa listing", |_| {
         for page in 1..=VISA_PAGES {
             let html = http.get_text(
                 "https://www.arbeitnow.com/visa-sponsorship-jobs",
                 &[("page", &page.to_string())],
             )?;
-            let before = wanted.len();
-            let mut found = false;
-            for slug in LISTED.first_groups(&html) {
-                found = true;
-                wanted.insert(slug.to_owned());
-            }
-            debug_assert!(wanted.len() >= before);
-            if !found {
+            let mut found = LISTED.first_groups(&html).map(str::to_owned).peekable();
+            if found.peek().is_none() {
                 break;
             }
+            wanted.extend(found);
         }
+        Ok(())
+    })?;
+    ctx.unit("page1", |unit| {
+        let data = http.get_value(API, &[])?;
+        for j in items(&data, "data")? {
+            let visa = text(j, "slug").is_some_and(|slug| wanted.remove(&slug));
+            unit.new.push(arbeitnow_posting(j, visa));
+        }
+        Ok(())
+    })?;
+    ctx.unit("visa", |unit| {
         for page in 2..=API_PAGES {
             if wanted.is_empty() {
                 break;

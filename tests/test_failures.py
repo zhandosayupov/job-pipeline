@@ -282,3 +282,32 @@ def test_failures_on_demand_shows_what_the_next_digest_will_say(app_cfg, clock):
     assert "Не вышло с прошлой сводки: 1." in svc.failures_text()
     with closing(connect(app_cfg.paths.db_path)) as c2:
         assert control.get_flag(c2, failures.REPORTED) is None        # looking does not move the mark
+
+
+# --- a site where everything fails the same way --------------------------------------------------------
+
+def test_a_site_is_stuck_after_the_same_failure_in_a_row(conn, clock):
+    site = "https://jobs.stuck.example/"
+    apps = [make_app(conn, clock, i, url=f"{site}{i}") for i in range(4)]
+    for app in apps[:3]:
+        fail(conn, clock, app, "TimeoutError: Page.goto: Timeout 30000ms exceeded.")
+    assert failures.stuck_sites(conn, clock, 4) == {} == failures.stuck_sites(conn, clock, None)
+    assert failures.stuck_sites(conn, clock, 3) == {"jobs.stuck.example": (3, "таймаут на странице")}
+    fail(conn, clock, apps[3], "captcha or bot check")                                # another reason: not in a row
+    assert failures.stuck_sites(conn, clock, 3) == {}
+
+
+def test_a_success_or_a_day_ends_the_wait_and_a_form_question_never_starts_it(conn, clock):
+    for i in range(3):
+        fail(conn, clock, make_app(conn, clock, i, platform="lever"), "captcha or bot check")
+        fail(conn, clock, make_app(conn, clock, 10 + i, platform="ashby"), "required fields still empty: Phone")
+        fail(conn, clock, make_app(conn, clock, 20 + i, platform="hh"), "ConnectError: gone")
+    assert set(failures.stuck_sites(conn, clock, 3)) == {"lever"}
+    clock.advance(25 * 3600)
+    assert failures.stuck_sites(conn, clock, 3) == {}
+    fail(conn, clock, make_app(conn, clock, 30, platform="lever"), "captcha or bot check")
+    assert failures.stuck_sites(conn, clock, 3)["lever"][0] == 4                      # still the same: wait again
+    app = make_app(conn, clock, 31, platform="lever")
+    transition(conn, clock, "application", app, "submitting")
+    transition(conn, clock, "application", app, "applied", actor="worker")
+    assert failures.stuck_sites(conn, clock, 3) == {}
