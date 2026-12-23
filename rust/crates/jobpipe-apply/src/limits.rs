@@ -226,7 +226,7 @@ pub fn workers_status(conn: &Connection, clock: &dyn Clock) -> Result<Vec<Worker
 }
 
 /// Refusals by one host within a day after which it is left alone. One is often a hiccup.
-const BLOCK_HOST_AFTER: i64 = 3;
+pub(crate) const BLOCK_HOST_AFTER: i64 = 3;
 
 /// The refusals of a host in the day that began with the first one: (its start, count). The flag is `start|count`.
 fn refusals(conn: &Connection, clock: &dyn Clock, host: &str) -> Result<Option<(String, i64)>> {

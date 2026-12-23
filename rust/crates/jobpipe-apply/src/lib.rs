@@ -1,6 +1,7 @@
 //! What is sent on the owner's behalf is built here, from the knowledge base only, behind the gates (ADR 0016).
 
 pub mod app_data;
+pub mod apply;
 pub mod cards;
 pub mod dashboard;
 pub mod derive;
@@ -9,9 +10,12 @@ pub mod funnel;
 pub mod kb;
 pub mod kb_extract;
 pub mod limits;
+pub mod pending;
 pub mod policy;
 pub mod protect;
+pub mod questions;
 pub mod render;
+pub mod setbacks;
 pub mod status;
 pub mod truth;
 
