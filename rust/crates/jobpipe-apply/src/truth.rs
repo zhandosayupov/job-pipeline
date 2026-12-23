@@ -167,7 +167,7 @@ static GAP_WORD: Rx = LazyLock::new(|| rx_case(r"[\w'’]+"));
 static FEW_WORDS: Rx = LazyLock::new(|| rx_case(r"\A[^\w,;:]+(?:[\w+#.-]+[^\w,;:]+){0,3}\Z"));
 
 /// `str.casefold()`, as far as the result can be one of the words above.
-fn casefold(s: &str) -> String {
+pub(crate) fn casefold(s: &str) -> String {
     let lower = s.to_lowercase();
     if lower.is_ascii() {
         return lower;

@@ -24,7 +24,7 @@ static DEMOGRAPHIC: Rx = LazyLock::new(|| {
         r"military|pronoun|hispanic|latin",
     ))
 });
-static WORKED_AT: Rx = LazyLock::new(|| {
+pub(crate) static WORKED_AT: Rx = LazyLock::new(|| {
     rx(concat!(
         r"(?:worked|been employed|employed)\s+(?:at|for|by|with)\s+(.+?)(?:\s+(?:before|in the past|",
         r"previously|as an?|in a)\b|[?(,]|$)|previously worked (?:at|for) (.+?)(?:[?(,]|$)",

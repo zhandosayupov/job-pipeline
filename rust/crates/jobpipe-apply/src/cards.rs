@@ -685,7 +685,7 @@ pub fn agreement(conn: &Connection) -> Result<(i64, i64)> {
 // --- application approval cards --------------------------------------------------------------------------------
 
 /// `Path.read_text()`, which turns every line end into `\n`.
-fn read(path: &str) -> Result<String> {
+pub(crate) fn read(path: &str) -> Result<String> {
     let text = std::fs::read_to_string(path).map_err(|e| Error::Invalid(format!("{path}: {e}")))?;
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
