@@ -129,6 +129,17 @@ def test_unanswered_people_are_listed_once_a_day_in_the_evening(env, app_cfg, cl
     assert remind() == 4
 
 
+def test_the_time_of_a_message_may_have_any_shape(env, app_cfg, clock):  # noqa: F811
+    conn, _, _, _, _ = env
+    notifier = RecordingNotifier()
+    clock.advance(7 * 3600)
+    for n, ts in enumerate(("2026-11-26T07:00:01Z", "2026-11-26T07:00:01+00:00", "2026-11-26T07:00:01", "2026-11-26?")):
+        message(conn, clock, f"p{n}@x.com", ts=ts)
+    assert live.remind_replies(conn, clock, app_cfg, notifier) == 4
+    assert notifier.messages[0].count(", приглашение, 26.11: ") == 3
+    assert ", приглашение: Interview" in notifier.messages[0]
+
+
 def test_protect_takes_several_names_and_the_example_covers_the_trading_firms(env, app_cfg, clock):  # noqa: F811
     text = BotService(app_cfg, clock).protect("WorldQuant; Point72 ;AQR")
     assert text.count("добавлена") == 3
