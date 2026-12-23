@@ -89,13 +89,16 @@ def unprotect(path: Path, conn: sqlite3.Connection, clock: Clock, name: str, act
     if len(kept) == len(cfg.companies):
         return False
     save_file(path, ProtectedCfg(companies=kept))
-    pool = ProtectedPool(ProtectedCfg(companies=kept))
-    rows = conn.execute("SELECT id, company, url, source FROM jobs WHERE protected = 1").fetchall()
-    for r in rows:
-        if not pool.match(r["company"], r["url"], r["source"], r["id"].split(":", 1)[-1]):
-            conn.execute("UPDATE jobs SET protected = 0 WHERE id = ?", (r["id"],))
+    unmark_jobs(conn, ProtectedPool(ProtectedCfg(companies=kept)))
     record_event(conn, clock, entity="protected", entity_id=key, kind="removed", actor=actor, data={"name": name})
     return True
+
+
+def unmark_jobs(conn: sqlite3.Connection, pool: ProtectedPool) -> None:
+    """Clear jobs.protected where no entry of the pool holds any more."""
+    for r in conn.execute("SELECT id, company, url, source FROM jobs WHERE protected = 1").fetchall():
+        if not pool.match(r["company"], r["url"], r["source"], r["id"].split(":", 1)[-1]):
+            conn.execute("UPDATE jobs SET protected = 0 WHERE id = ?", (r["id"],))
 
 
 def mark_jobs(conn: sqlite3.Connection, pool: ProtectedPool) -> int:

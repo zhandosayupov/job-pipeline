@@ -344,8 +344,13 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                             source = "kb_answer"
                 elif mode == "posting_range" and posting_salary:
                     value, source = posting_salary, "posting"
+                elif mode == "salary_rule" and _PAID_NOW.search(label):
+                    a = kb.answer_for(label)     # what the owner earns now is a fact: never the rule's number
+                    if a:
+                        value, source = (a.answer_ru if lang == "ru" and a.answer_ru else a.answer), "kb_answer"
                 elif mode == "salary_rule":
-                    value, source = salary_answer(policy, job_country, posting_salary), "policy"
+                    value = salary_answer(policy, job_country, posting_salary)
+                    source = "posting" if posting_salary else "policy"
                 elif mode == "preapproved":
                     a = kb.answer_for(label)
                     if a:
@@ -381,7 +386,7 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
                 and re.search(r"immediately|no notice period|right away|asap", value, re.I)):
             value = "0"      # "Notice Period (months)" with "Immediately..." saved (Ashby, 7 failed 2026-12-05)
         if value is not None and f.kind == "number":
-            value = _as_number(value, label, topic, job_country)
+            value = _as_number(value, label, topic, job_country, published=source == "posting")
         if value is not None and f.kind == "date":
             value = start_date_from(value)          # "Two weeks after..." -> a date; else asked
         elif value is not None and f.kind == "checkboxes":
@@ -409,6 +414,10 @@ def resolve(fields: list[FormField], kb: KnowledgeBase, policy: PolicyCfg, *, jo
     return res
 
 
+_PAID_NOW = re.compile(r"\b(?:current|present|previous|last|most recent)\b[^.?!]{0,30}\b(?:salary|compensation|pay)\b|"
+                       r"\b(?:salary|compensation|pay)\b[^.?!]{0,30}\b(?:now|at present|at the moment|"
+                       r"currently(?!\s+(?:look|seek|expect|target|aim|want|hop|desir)))\b|"
+                       r"(?:текущ|нынешн|предыдущ|последн)\w+[^.?!]{0,30}(?:зарплат|заработн|оклад|доход)", re.I)
 _OTHER_CURRENCY = re.compile(r"\b(?:eur|euros?|gbp|chf|pln|sek|nok|dkk|czk|huf|ron|kzt|rub|inr|cad|aud|sgd|aed)\b|"
                              r"[€£₸₽₹]|zł|local currency", re.I)
 _MONTHLY = re.compile(r"monthly|per month|a month|/\s*month|monatlich|monatsgehalt|mensuel|в месяц|месячн", re.I)
@@ -416,43 +425,109 @@ _SHORT_PERIOD = re.compile(r"hourly|per hour|daily|day rate|weekly|per week|по
 _AMOUNT = re.compile(r"\d+(?:[ ,]\d{3})*(?:\.\d+)?(?:\s*[kк](?![a-zа-я]))?", re.I)
 
 
-def _as_number(value: str, label: str, topic: str | None, job_country: str | None) -> str | None:
+def _as_number(value: str, label: str, topic: str | None, job_country: str | None,
+               published: bool = False) -> str | None:
     """A number field takes digits only: «200,000 USD per year» typed into one left it empty (13 applications,
     2026-12-13). None when the bare number would not say the same as the answer: a range, another currency than
-    the answer's (or an unnamed one outside the US), an hourly or daily rate."""
+    the answer's (or an unnamed one outside the US), an hourly or daily rate. `published`: the amount is the posting's
+    own, so a field that names no currency means the posting's."""
     found = _AMOUNT.findall(value)
     if len(found) != 1:
         return None
     text = found[0].rstrip("kKкК ").replace(",", "").replace(" ", "")
     number = float(text) * (1000 if found[0].rstrip()[-1] in "kKкК" else 1)
     if topic == "compensation" and value.strip() != found[0].strip():       # a bare number is the owner's own
-        if _OTHER_CURRENCY.search(label) or _SHORT_PERIOD.search(label):
+        if _SHORT_PERIOD.search(label) or (re.search(r"local currency", label, re.I) and not published):
             return None
-        if (re.search(r"usd|\$", value, re.I) and not re.search(r"usd|\$", label, re.I)
+        asked, given = _currencies(label), _currencies(value)
+        if given and asked and asked != given and not (asked == {"$"} and given == {"USD"}):
+            return None
+        if not given and _OTHER_CURRENCY.search(label):
+            return None
+        if not published and (re.search(r"usd|\$", value, re.I) and not re.search(r"usd|\$", label, re.I)
                 and (job_country or "").upper() != "US"):
             return None
         if _MONTHLY.search(label) and re.search(r"year|annual|annum|год", value, re.I):
             number /= 12
+        elif _MONTHLY.search(value) and _YEARLY.search(label):
+            return None                                  # a 13th salary, bonuses: not for us to multiply
     if number.is_integer() or topic == "compensation":
         return str(round(number))
     return str(number)
 
 
+_SALARY = re.compile(r"(\d{1,3}(?:[,. \u00a0\u2009\u202f]\d{3})+(?!\d)|\d+)([.,]\d{1,2}(?=\s?[kк](?!\w))|\.\d+)?"
+                     r"(\s?[kк](?!\w))?", re.I)
+_MILLIONS = re.compile(r"\d\s?(?:m|mio|mln|mn|млн|м)(?!\w)|\bmillions?\b|миллион", re.I)
+
+
 def _salary_top(posting_salary: str | None) -> int | None:
-    """The upper bound of a published salary ("$120,000 - $175,000", "до 1 500 000 ₸"): its largest number."""
-    nums = [int(n.replace(",", "").replace(" ", "").replace(" ", ""))
-            for n in re.findall(r"\d[\d,\s ]*\d|\d", posting_salary or "")]
+    """The upper bound of a published salary ("$120,000 - $175,000", "$120k - $175k", "до 1 500 000 ₸"): its largest
+    number; "€51.000" is fifty-one thousand, as Germans write it. Millions are not read: "$2M" beside a salary is
+    somebody's funding, and a wrong number would be sent."""
+    text = re.sub(r"\b401\s?\(?k\)?", " ", posting_salary or "", flags=re.I)        # the pension plan
+    nums = [int(float(re.sub(r"\D", "", whole) + part.replace(",", ".")) * (1000 if k else 1))
+            for whole, part, k in _SALARY.findall(text)]
     return max(nums) if nums else None
 
 
+_CURRENCIES = [(code, re.compile(rx, re.I)) for code, rx in (
+    ("CAD", r"\bcad\b|\bca?\$"), ("AUD", r"\baud\b|\bau?\$"), ("SGD", r"\bsgd\b|\bs\$"), ("HKD", r"\bhkd\b|\bhk\$"),
+    ("USD", r"\busd\b|\bus\$"), ("EUR", r"\beur(?:os?)?\b|€"), ("GBP", r"\bgbp\b|£"), ("CHF", r"\bchf\b"),
+    ("PLN", r"\bpln\b|zł"), ("SEK", r"\bsek\b"), ("NOK", r"\bnok\b"), ("DKK", r"\bdkk\b"), ("CZK", r"\bczk\b"),
+    ("HUF", r"\bhuf\b"), ("RON", r"\bron\b"), ("INR", r"\binr\b|₹"), ("AED", r"\baed\b"), ("KZT", r"\bkzt\b|₸"),
+    ("RUB", r"\brub\b|₽|руб"), ("JPY", r"\bjpy\b"), ("CNY", r"\bcny\b|\brmb\b|\bcn¥"))]
+_BIG_UNIT = {"EUR", "GBP", "USD", "CAD", "AUD", "SGD", "CHF", "$"}      # one unit is about a dollar
+_YEARLY = re.compile(r"year|annual|annum|\bp\.?a\b|yearly|\bгод|jahr", re.I)
+
+
+def _currencies(text: str) -> set[str]:
+    """The currencies a text names. A bare «$» stays «$»: in Canada or Singapore it is another dollar;
+    a bare «¥» stays «¥»."""
+    found = {code for code, rx in _CURRENCIES if rx.search(text)}
+    bare = re.search(r"(?<![a-z])\$", text, re.I) and not found & {"USD", "CAD", "AUD", "SGD", "HKD"}
+    if bare:
+        found.add("$")
+    if re.search("[¥￥]", text) and not found & {"JPY", "CNY"}:
+        found.add("¥")                                   # yen or yuan: the country tells
+    return found
+
+
+def posting_answer(posting_salary: str, job_country: str | None) -> str | None:
+    """The upper bound of the posting's own range, in its currency and for its period ("€80,000 - 95,000" ->
+    "95,000 EUR per year"). None (the owner is asked) when the text does not say one clear yearly or monthly amount."""
+    top, money = _salary_top(posting_salary), _currencies(posting_salary)
+    if not top or len(money) != 1 or _SHORT_PERIOD.search(posting_salary) or _MILLIONS.search(posting_salary):
+        return None
+    code = money.pop()
+    if code == "¥":
+        code = {"JP": "JPY", "CN": "CNY"}.get((job_country or "").upper(), "")
+        if not code:
+            return None
+    if code == "$" and (job_country or "").upper() == "US":
+        code = "USD"
+    if _MONTHLY.search(posting_salary):
+        period = "month"
+    elif _YEARLY.search(posting_salary) or (code in _BIG_UNIT and top >= 30_000):
+        period = "year"                                  # nobody pays 30,000 a month without saying so
+    else:
+        return None                                      # "€10k", "2000 EUR": a bonus, a month, a year?
+    if code in _BIG_UNIT and (top >= 1_000_000 or (period == "year" and top < 1_000)):
+        # somebody's funding, two numbers read as one, or "60-95" that meant thousands
+        return None
+    amount = f"${top:,}" if code == "$" else f"{top:,} {code}"
+    return f"{amount} per {period}"
+
+
 def salary_answer(policy: PolicyCfg, job_country: str | None, posting_salary: str | None) -> str | None:
-    """salary_rule: in a market country the posting's own upper bound, else None (asked); elsewhere the
-    posting's upper bound when it is at least the floor, else the floor in USD a year."""
+    """salary_rule: the posting's own range when it has one (the owner, 2026-12-23): its upper bound, or the range as
+    written in a market country; None (asked) when it cannot be read. Without a range: asked in a market country,
+    elsewhere the floor in USD a year."""
     top = _salary_top(posting_salary)
     if (job_country or "").upper() in {c.upper() for c in policy.salary_market_countries}:
         return posting_salary.strip() if top and posting_salary else None
-    if top and top >= policy.salary_floor_usd_year and posting_salary and "$" in posting_salary:
-        return f"{top:,} USD per year"
+    if posting_salary and posting_salary.strip():
+        return posting_answer(posting_salary, job_country)
     return f"{policy.salary_floor_usd_year:,} USD per year"
 
 

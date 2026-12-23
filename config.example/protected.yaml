@@ -22,3 +22,10 @@ companies:
   - {name: XTX Markets, ats_tokens: [xtxmarketstechnologies], domains: [xtxmarkets.com], reason: target_tier1}
   - {name: Tower Research Capital, aliases: [Tower Research], ats_tokens: [towerresearchcapital], domains: [tower-research.com], reason: target_tier1}
   - {name: Akuna Capital, ats_tokens: [akunacapital], domains: [akunacapital.com], reason: target_tier1}
+  # Firms that often hire through recruiters, who cannot introduce somebody who has already applied.
+  - {name: WorldQuant, domains: [worldquant.com], reason: target_tier1}
+  - {name: Point72, aliases: [Point72 Asset Management, Cubist Systematic Strategies], ats_tokens: [point72], domains: [point72.com], reason: target_tier1}
+  - {name: Schonfeld, aliases: [Schonfeld Strategic Advisors], ats_tokens: [schonfeld], domains: [schonfeld.com], reason: target_tier1}
+  - {name: AQR, aliases: [AQR Capital Management], ats_tokens: [aqr], domains: [aqr.com], reason: target_tier1}
+  - {name: Stevens Capital Management, aliases: [Stevens Capital], reason: target_tier1}
+  - {name: Da Vinci, aliases: [Da Vinci Derivatives, Davinciderivatives, Da Vinci Trading], reason: target_tier1}
