@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use jiff::civil::Date;
 use jobpipe_apply::derive::{Question, derive, names_own_employer};
 use jobpipe_apply::forms::{self, Application, FormField, Resolution};
-use jobpipe_apply::kb::Kb;
+use jobpipe_apply::kb::{Kb, Role};
 use jobpipe_apply::policy::{ApplyFacts, Decision, decide_apply, decide_message, needs_sponsorship};
 use jobpipe_apply::truth::{Claim, Context, TruthGate, canon, experience_years};
 use jobpipe_core::Result;
@@ -146,11 +146,15 @@ fn labels_and_options_are_understood() {
 #[test]
 fn numbers_salaries_and_dates_are_worded() {
     check("salary", |r| {
-        or_error(forms::salary_answer(policy(&r[0]), r[1].as_str(), r[2].as_str()))
+        json!(forms::salary_answer(policy(&r[0]), r[1].as_str(), r[2].as_str()))
     });
     check("numbers", |r| {
         let (topic, country) = (r[2].as_str(), r[3].as_str());
         json!(forms::as_number(text(&r[0]), text(&r[1]), topic, country))
+    });
+    check("dates", |r| {
+        let role = json!({"id": "r", "employer": "Acme", "start": r[0]});
+        json!(serde_json::from_value::<Role>(role).ok().map(|role| role.start))
     });
     check("start", |r| {
         json!(forms::start_date_from(text(&r[0]), day(&r[1])))

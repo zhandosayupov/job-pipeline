@@ -452,6 +452,8 @@ pub struct Policy {
     pub visa_when_country_unknown: UnknownCountry,
     pub similar_roles: SimilarRoles,
     pub interrupted_submits: Interrupted,
+    /// A site where this many applications in a row failed for the same reason of its own waits a day (ADR 0052).
+    pub pause_site_after_failures: Option<i64>,
     pub approval_cards: bool,
     pub l2_min_clean_approvals: i64,
     pub require_cv_approval: bool,
@@ -511,6 +513,7 @@ impl Default for Policy {
             visa_when_country_unknown: UnknownCountry::Ask,
             similar_roles: SimilarRoles::Ask,
             interrupted_submits: Interrupted::Ask,
+            pause_site_after_failures: Some(5),
             approval_cards: true,
             l2_min_clean_approvals: 20,
             require_cv_approval: true,

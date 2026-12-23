@@ -10,7 +10,7 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 use jobpipe_core::config::{AnswerMode, Policy};
 use jobpipe_core::pyjson::dumps;
-use jobpipe_core::pystr::{PyRegex, ascii_digits, int, is_digits, split, squeeze, strip};
+use jobpipe_core::pystr::{PyRegex, ascii_digits, int, is_digits, is_word, split, squeeze, strip};
 use jobpipe_core::{Error, Result};
 use jobpipe_services::lax;
 use serde::{Deserialize, Serialize};
@@ -388,7 +388,7 @@ fn projects_link(kb: &Kb) -> Option<String> {
 
 // --- options ---------------------------------------------------------------------------------------------------
 
-/// Maps an answer onto an option of a list: the same text, then yes/no, then one inside the other. Without options the
+/// Maps an answer onto an option of a list: the same text, then yes/no, then one inside the other as whole words. Without options the
 /// answer itself.
 pub fn pick_option(options: &[String], wanted: &str) -> Option<String> {
     if options.is_empty() {
@@ -400,13 +400,23 @@ pub fn pick_option(options: &[String], wanted: &str) -> Option<String> {
         let rx = [&YES, &NO].into_iter().find(|rx| rx.is_match(&low))?;
         first(&|o| rx.is_match(strip(o)))
     };
+    // whole words: "No" is not in "Not sure", nor "Male" in "female engineer", nor "Java" in "JavaScript"
     let inside = |o: &str| {
-        let o = o.to_lowercase();
-        o.contains(&low) || low.contains(&o)
+        let o = strip(o).to_lowercase();
+        !o.is_empty() && (has_words(&o, &low) || (o.chars().count() > 1 && has_words(&low, &o)))
     };
     first(&|o| strip(o).to_lowercase() == low)
         .or_else(yes_no)
         .or_else(|| first(&|o| !low.is_empty() && inside(o)))
+}
+
+fn has_words(text: &str, words: &str) -> bool {
+    let in_word = |c: Option<char>| c.is_some_and(is_word);
+    let mut at = text.char_indices().map(|(i, _)| i);
+    at.any(|i| {
+        let after = text[i..].strip_prefix(words);
+        after.is_some_and(|rest| !in_word(text[..i].chars().next_back()) && !in_word(rest.chars().next()))
+    })
 }
 
 /// Several answers ("English (B2); Russian (native)") onto checkbox options: each part by its first word ("English" ->
@@ -621,10 +631,9 @@ fn employment_value(part: &str, index: usize, options: &[String], kb: &Kb) -> Re
     if month.is_empty() {
         return Ok(None);
     }
-    // Python counts back from the end of the list: month 00 is December
     let bad = || Error::Config(format!("kb/facts.yaml: no such month: {date:?}"));
-    let number = int(month).filter(|n| (-11..=12).contains(n)).ok_or_else(bad)?;
-    let name = MONTHS[(number - 1).rem_euclid(12) as usize];
+    let number = int(month).filter(|n| (1..=12).contains(n)).ok_or_else(bad)?;
+    let name = MONTHS[(number - 1) as usize];
     let pick = |wanted: &str| pick_option(options, wanted).filter(|o| !o.is_empty());
     Ok(pick(name)
         .or_else(|| pick(&number.to_string()))
@@ -755,7 +764,7 @@ impl Resolver<'_> {
                 by_policy(work_auth_answer(label, policy, country, self.kb)).or_else(|| self.saved(label))
             }
             AnswerMode::PostingRange => salary.and_then(full).map(|s| (s.to_owned(), Source::Posting)),
-            AnswerMode::SalaryRule => by_policy(salary_answer(policy, country, salary)?),
+            AnswerMode::SalaryRule => by_policy(salary_answer(policy, country, salary)),
             AnswerMode::Preapproved => self.saved(label),
         })
     }
@@ -883,16 +892,31 @@ pub fn as_number(value: &str, label: &str, topic: Option<&str>, country: Option<
     Some(number.to_string())
 }
 
-/// The upper bound of a published salary ("$120,000 - $175,000", "до 1 500 000 ₸"): its largest number.
-fn salary_top(posting: &str) -> Result<Option<i128>> {
-    static DIGITS: Rx = LazyLock::new(|| rx_case(r"\d[\d,\s]*\d|\d"));
-    let number = |(a, b): (usize, usize)| {
-        let digits = posting[a..b].replace([',', ' ', '\u{a0}'], "");
-        let number = ascii_digits(&digits).parse();
-        number.map_err(|_| Error::Invalid(format!("a salary that cannot be read: {posting:?}")))
-    };
-    let all: Vec<i128> = DIGITS.find_iter(posting).map(number).collect::<Result<_>>()?;
-    Ok(all.into_iter().max())
+/// The upper bound of a published salary ("$120,000 - $175,000", "$120k - $175k", "до 1 500 000 ₸"): its largest
+/// number. Millions are not read: "$2M" beside a salary is somebody's funding, and a wrong number would be sent.
+fn salary_top(posting: &str) -> Option<i128> {
+    static PENSION: Rx = LazyLock::new(|| rx(r"\b401\s?\(?k\)?"));
+    static SALARY: Rx =
+        LazyLock::new(|| rx(r"(\d{1,3}(?:[, \u00a0\u2009\u202f]\d{3})+(?!\d)|\d+)(\.\d+)?(\s?[kк](?!\w))?"));
+    let mut text = String::new();
+    let mut from = 0;
+    for (a, b) in PENSION.find_iter(posting) {
+        text += &posting[from..a];
+        text.push(' ');
+        from = b;
+    }
+    text += &posting[from..];
+    let numbers = SALARY.captures_iter(&text).map(|found| {
+        let part = |i: usize| found.get(i).copied().flatten().map(|(a, b)| &text[a..b]);
+        let mut digits: String = ascii_digits(part(1).unwrap_or(""))
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        digits += &ascii_digits(part(2).unwrap_or(""));
+        let amount: f64 = digits.parse().unwrap_or(0.0);
+        (amount * if part(3).is_some() { 1000.0 } else { 1.0 }) as i128
+    });
+    numbers.max()
 }
 
 /// `f"{n:,}"`
@@ -909,22 +933,18 @@ fn grouped(n: i128) -> String {
 }
 
 /// `salary_rule`: in a market country the posting's own range, else None (asked); elsewhere the posting's upper bound
-/// when it is at least the floor, else the floor, in USD a year. Fails on a salary Python cannot read either.
-pub fn salary_answer(
-    policy: &Policy,
-    country: Option<&str>,
-    posting: Option<&str>,
-) -> Result<Option<String>> {
+/// when it is at least the floor and believable, else the floor, in USD a year.
+pub fn salary_answer(policy: &Policy, country: Option<&str>, posting: Option<&str>) -> Option<String> {
     let posting = posting.unwrap_or("");
-    let top = salary_top(posting)?.filter(|top| *top != 0);
+    let top = salary_top(posting).filter(|top| *top != 0);
     if listed(&policy.salary_market_countries, country.unwrap_or("")) {
-        return Ok(top.map(|_| strip(posting).to_owned()));
+        return top.map(|_| strip(posting).to_owned());
     }
     let floor = i128::from(policy.salary_floor_usd_year);
     let amount = top
-        .filter(|top| *top >= floor && posting.contains('$'))
+        .filter(|top| (floor..10_000_000).contains(top) && posting.contains('$')) // not two numbers read as one
         .unwrap_or(floor);
-    Ok(Some(format!("{} USD per year", grouped(amount))))
+    Some(format!("{} USD per year", grouped(amount)))
 }
 
 /// A date picker asks when the owner can start: the date their own saved notice answer gives ("Two weeks after signing

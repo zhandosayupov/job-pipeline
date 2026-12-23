@@ -9,7 +9,7 @@ use crate::clock::{Clock, iso};
 use crate::db::tx;
 use crate::events::{Event, record};
 use crate::pyjson::dumps;
-use crate::{Error, Result};
+use crate::{Error, Result, log};
 
 const PAUSED: &str = "paused";
 
@@ -231,7 +231,7 @@ enum Stop {
     Force,
 }
 
-/// False when there is no such process.
+/// False when there is no such process, or when it is not ours: the rest must still be stopped.
 #[cfg(unix)]
 fn signal(pid: u32, how: Stop) -> Result<bool> {
     use rustix::process::{Pid, Signal, kill_process};
@@ -245,6 +245,14 @@ fn signal(pid: u32, how: Stop) -> Result<bool> {
     match kill_process(target, signal) {
         Ok(()) => Ok(true),
         Err(rustix::io::Errno::SRCH) => Ok(false),
+        Err(rustix::io::Errno::PERM) => {
+            log::error(
+                "control",
+                "cannot stop a process that is not ours",
+                json!({"pid": pid}),
+            );
+            Ok(false)
+        }
         Err(e) => Err(Error::Invalid(format!("cannot stop pid {pid}: {e}"))),
     }
 }

@@ -35,7 +35,10 @@ pub fn is_muted(conn: &Connection, clock: &dyn Clock) -> Result<bool> {
 /// is that o'clock for the owner). At most 24 hours. [`Error::Invalid`] when it is not understood.
 pub fn parse(arg: &str, now: Timestamp, tz: &str) -> Result<Timestamp> {
     static LENGTH: LazyLock<PyRegex> = LazyLock::new(|| {
-        let p = r"^(\d+(?:[.,]\d+)?)\s*(m|min|м|мин|h|ч|час|d|д)\w*$";
+        let p = concat!(
+            r"^(\d+(?:[.,]\d+)?)\s*(m|mins?|minutes?|м|мин|минут[ауы]?|h|hrs?|hours?|ч|час|часа|часов|",
+            r"d|days?|д|день|дня|дней)\.?$", // «1 месяц» is not a minute
+        );
         PyRegex::new(p, true).expect("a valid pattern")
     });
     static TIME: LazyLock<PyRegex> = LazyLock::new(|| {
@@ -52,9 +55,9 @@ pub fn parse(arg: &str, now: Timestamp, tz: &str) -> Result<Timestamp> {
         now + DEFAULT
     } else if let Some((amount, unit)) = groups(&LENGTH) {
         let amount: f64 = amount.replace(',', ".").parse().map_err(|_| refused())?;
-        let minutes = match unit.as_str() {
-            "m" | "min" | "м" | "мин" => 1.0,
-            "h" | "ч" | "час" => 60.0,
+        let minutes = match unit.chars().next() {
+            Some('m' | 'м') => 1.0,
+            Some('h' | 'ч') => 60.0,
             _ => 1440.0,
         };
         let micros = (amount * minutes * 60e6).round_ties_even();

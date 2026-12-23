@@ -558,21 +558,28 @@ pub fn auto_approve(
     } else {
         Vec::new()
     };
+    // Compared here: SQLite's lower() leaves Cyrillic alone.
+    let mut busy: HashSet<String> = HashSet::new();
+    if !jobs.is_empty() {
+        let mut q = conn.prepare(
+            "SELECT DISTINCT j.company FROM applications a JOIN jobs j ON j.id = a.job_id \
+             WHERE a.state NOT IN ('withdrawn', 'rejected')",
+        )?;
+        for company in q.query_map([], |r| r.get::<_, Option<String>>(0))? {
+            busy.insert(company_key(company?.as_deref()));
+        }
+    }
     for job in jobs.iter().filter(|j| may_apply(cfg, j)) {
         if created >= cfg.policy.auto_approve_per_run {
             break;
         }
         // One automatic application per company at a time, the best job first: five to one employer in a day look like
         // spam. The owner can still tap more.
-        let busy = conn.query_row(
-            "SELECT 1 FROM applications a JOIN jobs j2 ON j2.id = a.job_id WHERE lower(j2.company) = lower(?) \
-             AND a.state NOT IN ('withdrawn', 'rejected')",
-            [&job.company],
-            |_| Ok(()),
-        );
-        if busy.optional()?.is_some() || !take(conn, clock, job, false)?.starts_with('✅') {
+        let company = company_key(job.company.as_deref());
+        if busy.contains(&company) || !take(conn, clock, job, false)?.starts_with('✅') {
             continue;
         }
+        busy.insert(company);
         let app_id = format!("app:{}", job.id);
         let mut data = app_data::load(conn, &app_id)?;
         data.set_auto_approved(true);
@@ -699,7 +706,14 @@ fn application_text(conn: &Connection, app_id: &str) -> Result<(String, AppData)
         }
         None => Value::Null,
     };
-    let letter = data.artifact("letter").map_or(Ok(String::new()), read)?;
+    let letter = match data.artifact("letter").map(Path::new) {
+        None => String::new(),
+        Some(path) if path.is_file() => read(&path.to_string_lossy())?,
+        Some(path) => {
+            let name = path.file_name().unwrap_or_default();
+            format!("(файла письма нет: {})", name.to_string_lossy())
+        }
+    };
     let mut lines = vec![
         format!("{}Заявка: {}", job.shield(), job.heading()),
         job.url.clone().unwrap_or_default(),

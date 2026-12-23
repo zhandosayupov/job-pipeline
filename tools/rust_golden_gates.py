@@ -24,7 +24,7 @@ from rust_golden import dump
 from jobpipe.config.settings import PolicyCfg
 from jobpipe.services import derive, forms, policy, truth
 from jobpipe.services.forms import FormField
-from jobpipe.services.kb import KnowledgeBase
+from jobpipe.services.kb import KnowledgeBase, Role
 from jobpipe.worker.scan import scan_form
 
 REPO = Path(__file__).resolve().parents[1]
@@ -111,8 +111,9 @@ def _kbs() -> list[dict]:
             {"topic": "salary", "question_patterns": ["salary", "compensation"], "answer": "85k EUR", "answer_ru": ""},
             {"topic": "years", "question_patterns": ["8\\+ years"], "answer": "No"},
             {"topic": "form", "question_patterns": ["^why", "hear about", "linkedin"], "answer": ""}]}
-    sick = {**other, "roles": [{"id": "a", "employer": "X", "start": "2020-07", "end": "Summer 2021"}], "facts": []}
-    days = {**other, "roles": [{"id": "a", "employer": "Acme", "title": "Dev", "start": "2020-07-15", "end": "2021-00"},
+    sick = {**other, "roles": [{"id": "a", "employer": "X", "start": "2020-07", "end": "2021-7"}], "facts": []}
+    days = {**other, "roles": [{"id": "a", "employer": "Acme", "title": "Dev", "start": "2020-07-15",
+                                "end": "2021-12-05"},
                                {"id": "b", "employer": "Beta", "start": "2021", "end": "2023-01"}], "facts": []}
     return [
         ex, projects, bare, other, sick, days,
@@ -378,13 +379,16 @@ COUNTRIES = [
 SALARIES = [
     None, None, "", "$120,000 - $250,000", "$90,000", "до 1 500 000 ₸", "€90k - €120k", "0", "competitive",
     "$1\u00a0000\u00a0000", "120\u202f000 $", "100 000\n200 000 USD", " $300,000 ", "$250 000, 2 000", "$95,000",
-    "1" * 25 + "$",
+    "1" * 25 + "$", "$120k - $300k", "$120-280K", "$92.5k", "250,000, 275,000 $", "120 000 175 000 $",
+    "$250,000 + 401k", "$250,000, 401(k) match", "$1.5M", "$250\u2009000\nplus 1,5 bonus", "$220 000 к", "$300 kg",
 ]
+DATES = ["2020-05", "2020", "2020-5", "2020-05-17", " 2020-05", "2020-00", "2020-13", "May 2020", "", "20", "2020-",
+         "2020-05-1x"]
 WANTED = [
     "Yes", "no", "Yes, I am open to relocation. Preferred: London", "Нет.", "Да, готов", "C1, working proficiency.",
     "", " ", "3", "12", "Russian (native); English (B2, Upper-Intermediate)", "Russian (native)", "Python; Rust; go",
     "English", "January", "other; ;", "Two weeks after signing the offer.", "a", "nothing", "Yes;No", "(Polish)",
-    "london", "I'D NEED",
+    "london", "I'D NEED", "Not sure", "female engineer", "Java", "Germany (Berlin)", "SMS", "Some experience",
 ]
 NOTICES = [
     "Two weeks after signing the offer.", "1 month", "Immediately. I have no notice period.", "Depends on the offer",
@@ -549,6 +553,13 @@ def _applied(pol: PolicyCfg, facts: dict) -> list:
     return [d.route.value, d.reasons]
 
 
+def _role_date(text: str) -> str | None:
+    try:
+        return Role(id="r", employer="Acme", start=text).start
+    except ValueError:
+        return None
+
+
 def build(cases: int = 55) -> dict:
     with _calendar():
         return _build(random.Random(SEED), cases)
@@ -607,6 +618,7 @@ def _build(rng: random.Random, cases: int) -> dict:
         "numbers": [[v, x, t, c, forms._as_number(v, x, t, c)] for v in AMOUNTS
                     for x, t, c in rng.sample([(x, t, c) for x in LABELS if "alary" in x or "arn" in x
                                                for t in ("compensation", None) for c in ("US", "DE", None)], 6)],
+        "dates": [[d, _role_date(d)] for d in DATES],
         "start": [[a, d, _on(d, forms.start_date_from, a)] for a in NOTICES for d in DAYS],
         "forms": [[fields, k, p, app, day, _on(day, _resolved, fields, kbs[k], pols[p], app)]
                   for fields, k, p, app, day in filled],

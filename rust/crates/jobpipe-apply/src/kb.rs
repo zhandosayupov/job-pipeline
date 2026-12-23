@@ -2,12 +2,13 @@
 //! `$JOBPIPE_HOME/kb/`, never in the repository.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use jobpipe_core::config::Ordered;
-use jobpipe_core::pystr::{PyRegex, split, squeeze};
+use jobpipe_core::pystr::{PyRegex, int, split, squeeze, strip};
 use jobpipe_core::{Error, Result};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -15,6 +16,36 @@ pub enum RoleKind {
     #[default]
     Job,
     Project,
+}
+
+/// A date that cannot be read would answer a form with a wrong month, or stop every answer.
+fn month(date: String) -> std::result::Result<String, String> {
+    static DATE: LazyLock<PyRegex> = LazyLock::new(|| {
+        PyRegex::new(r"^(\d{4})(?:-(\d{1,2})(?:-\d{1,2})?)?\Z", false).expect("a valid pattern")
+    });
+    if date.is_empty() {
+        return Ok(date);
+    }
+    let text = strip(&date);
+    let bad = || format!("a role's date is YYYY-MM or YYYY, not {date:?}");
+    let found = DATE.groups(text).ok_or_else(bad)?;
+    let year = found[1].unwrap_or("");
+    match found[2] {
+        None => Ok(year.to_owned()),
+        Some(m) => match int(m) {
+            Some(m @ 1..=12) => Ok(format!("{year}-{m:02}")),
+            _ => Err(bad()),
+        },
+    }
+}
+
+fn start_month<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    month(String::deserialize(d)?).map_err(D::Error::custom)
+}
+
+fn end_month<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    let date = Option::<String>::deserialize(d)?;
+    date.map(month).transpose().map_err(D::Error::custom)
 }
 
 /// A job held or a project: employer, title, dates.
@@ -27,9 +58,10 @@ pub struct Role {
     #[serde(default)]
     pub title: String,
     /// YYYY-MM or YYYY
+    #[serde(deserialize_with = "start_month")]
     pub start: String,
     /// None: present
-    #[serde(default)]
+    #[serde(default, deserialize_with = "end_month")]
     pub end: Option<String>,
     #[serde(default)]
     pub location: Option<String>,
