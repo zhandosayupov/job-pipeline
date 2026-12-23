@@ -99,6 +99,29 @@ def test_an_invitation_from_outside_our_applications_counts_by_the_senders_domai
     message(conn, clock, "hr@gamma.com", "screening_question")           # newsletters look like questions too
     message(conn, clock, "x@unknown.io")
     assert live.protect_live(conn, clock, app_cfg, notifier) == ["Orbita AI"]
+    add_app(conn, clock, "Novatek", "Engineer")
+    message(conn, clock, "hr@mail.novatek.co.uk")
+    assert live.protect_live(conn, clock, app_cfg, notifier) == ["Novatek"]
+
+
+def test_jobs_of_an_entry_that_ended_are_ordinary_again(env, app_cfg, clock):  # noqa: F811
+    conn, _, _, notifier, _ = env
+    path = app_cfg.paths.config_dir / "protected.yaml"
+    prot.save_file(path, ProtectedCfg(companies=[ProtectedEntry(name="Delta", until="2099-01-01"),
+                                                 ProtectedEntry(name="Omega")]))
+    shortlisted(conn, clock, "greenhouse:delta:7", "Delta")
+    shortlisted(conn, clock, "greenhouse:omega:7", "Omega")
+    prot.mark_jobs(conn, prot.ProtectedPool(prot.load_file(path)))
+
+    def marked():
+        return [r[0] for r in conn.execute("SELECT company FROM jobs WHERE protected = 1 ORDER BY company")]
+
+    live.protect_live(conn, clock, app_cfg, notifier)
+    assert marked() == ["Delta", "Omega"]
+    prot.save_file(path, ProtectedCfg(companies=[ProtectedEntry(name="Delta", until="2026-01-01"),
+                                                 ProtectedEntry(name="Omega")]))
+    live.protect_live(conn, clock, app_cfg, notifier)
+    assert marked() == ["Omega"]
 
 
 def test_unanswered_people_are_listed_once_a_day_in_the_evening(env, app_cfg, clock):  # noqa: F811
