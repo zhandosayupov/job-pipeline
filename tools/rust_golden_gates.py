@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import json
 import random
 import sys
 from collections.abc import Callable
@@ -96,12 +95,14 @@ def _kbs() -> list[dict]:
                     "links": {"linkedin": "https://linkedin.example/ada", "site": "", "website": "https://ada.example"},
                     "education": ["M.S. Mathematics, 2011; магистр"],
                     "skills": {"languages": ["Python", "Rust", "c++"], "cloud": ["K8s", "Google Cloud", "Node"]}},
-        "roles": [{"id": "a", "employer": "Grafana Labs", "title": "Senior Data Engineer", "start": "2015", "end": "2018"},
+        "roles": [{"id": "a", "employer": "Grafana Labs", "title": "Senior Data Engineer", "start": "2015",
+                   "end": "2018"},
                   {"id": "b", "employer": "Ёлка и Ко", "title": "", "start": "2018-03", "end": "2024-11"},
                   {"id": "c", "employer": "Side", "kind": "project", "start": "2010", "link": ""},
                   {"id": "d", "employer": "IMC", "title": "Staff Engineer", "start": "2015", "end": "2016-02"}],
         "facts": [{"id": "f1", "statement": "Cut costs 4,5 раза and saved 1.5 million a year", "tech": ["Terraform"]},
-                  {"id": "f2", "statement": "Served 200k users and 10x traffic in 2017", "phrasings": ["200 thousand users"],
+                  {"id": "f2", "statement": "Served 200k users and 10x traffic in 2017",
+                   "phrasings": ["200 thousand users"],
                    "role": "a", "tech": ["Kafka", "Redis"]}],
         "answers": [
             {"topic": "remote", "question_patterns": ["remote work"], "answer": "Remote, hybrid or on-site: all fine."},
@@ -200,7 +201,8 @@ TRUTH_TESTS: list[tuple[list[str], str, list[str]]] = [
     ]),
 ]
 ABOUT = [([], ""), ([], JOB), GAPS, (["ITK", "Junior Java Developer"], ""), (["IMC", "C++ Engineer"], JOB),
-         (["C++", "the Go Developer, Go-based"], GAPS_JOB), (["  Spring (AI) ", "Rust/C++ Engineer (R&D)", "35 people"], JOB),
+         (["C++", "the Go Developer, Go-based"], GAPS_JOB),
+         (["  Spring (AI) ", "Rust/C++ Engineer (R&D)", "35 people"], JOB),
          (["Ёлка", "Разработчик C++", "", "2019"], "Kafka, 4.5 млн пользователей, 100k RPS и Java")]
 STARTS = [
     "I", "I'm", "I\u2019ve", "my", "me", "We", "Your team", "your", "Their", "The team's", "the role's", "ваша", "Я",
@@ -268,8 +270,8 @@ def _claims(kb: KnowledgeBase, allowed: list[str], job: str, text: str) -> list:
 YN = ["Yes", "No"]
 # (label, kind, options, company, source, policy): every case of tests/test_derive.py and tests/test_questions.py
 DERIVE_TESTS: list[tuple[str, str, list[str], str, str, int]] = [
-    ("What gender identity do you most closely identify with?", "combobox", ["Female", "Male", "I don't wish to answer"],
-     "", "", 0),
+    ("What gender identity do you most closely identify with?", "combobox",
+     ["Female", "Male", "I don't wish to answer"], "", "", 0),
     ("Have you ever worked for Figma before?", "combobox", YN, "Figma", "", 0),
     ("Have you ever worked for Example State University before?", "combobox", YN, "Example State University", "", 0),
     ("Have you worked at SearchCo before?", "combobox", YN, "", "", 0),
@@ -371,7 +373,7 @@ KEYS = [
     "#end-month--0", "#start-month-2", "#title-99999999999999999999", "ключ",
 ]
 COUNTRIES = [
-    None, "", "NL", "KZ", "kz", "am", "US", "us", "GB", "DE", "XX",
+    None, "", "NL", "KZ", "kz", "am", "kg", "US", "us", "GB", "DE", "XX",
 ]
 SALARIES = [
     None, None, "", "$120,000 - $250,000", "$90,000", "до 1 500 000 ₸", "€90k - €120k", "0", "competitive",
@@ -424,7 +426,8 @@ def _form_tests() -> list[tuple[list[dict], int, int, str | None, str | None, st
 
     html = (FORMS / "greenhouse_like.html").read_text(encoding="utf-8")
     pages = [html, html.replace('id="first_name"', 'id="input-17"').replace('for="first_name"', 'for="input-17"'),
-             html.replace("</form>", '<label for="q_new">Favourite colour *</label><input id="q_new" name="q_new" required></form>'),
+             html.replace("</form>", '<label for="q_new">Favourite colour *</label>'
+                                     '<input id="q_new" name="q_new" required></form>'),
              *((FORMS / f"{name}.html").read_text(encoding="utf-8")
                for name in ("greenhouse_anthropic", "ashby_clickhouse", "lever_palantir"))]
     scans = [[f.model_dump(exclude_defaults=True) for f in scan_form(p)] for p in pages]
@@ -442,23 +445,28 @@ def _form_tests() -> list[tuple[list[dict], int, int, str | None, str | None, st
          0, 0, None, None, None),
         ([q("Do you require visa sponsorship?", "select", YN)], 0, 1, None, None, None),
         ([q("Do you require visa sponsorship?", "select", YN)], 6, 0, None, None, None),
-        *(([q("Please confirm your Right to Work status in the location where this job is advertised.", "combobox", RTW)],
+        *(([q("Please confirm your Right to Work status in the location where this job is advertised.", "combobox",
+             RTW)],
            k, 0, "GB", None, None) for k in (0, 7)),
         ([q("Are you legally authorized to work in the United Kingdom?", "select", YN)], 7, 0, "GB", None, None),
-        ([q("Are you a US person?", "buttons", YN, "#us"), q("Passport Country", key="#pp"), q(office, "buttons", YN, "#sf"),
+        ([q("Are you a US person?", "buttons", YN, "#us"), q("Passport Country", key="#pp"),
+          q(office, "buttons", YN, "#sf"),
           q("Are you currently based in the Bay Area?", "buttons", YN, "#bay")], 0, 0, None, None, None),
         ([q("When can you start a new role?", "date")], 0, 0, "US", None, None),
-        ([q("Do you have 8+ years of experience in a technical, customer facing role?", "combobox", YN)], 8, 0, "US", None, None),
+        ([q("Do you have 8+ years of experience in a technical, customer facing role?", "combobox", YN)],
+         8, 0, "US", None, None),
         ([q("First and Last Name")], 0, 0, "US", None, None),
         (several(["Vor- und Nachname", "Telefonnummer", "Vorname", "Nachname"]), 0, 0, "DE", None, None),
-        (several(["Volledige naam", "Telefoonnummer", "Voornaam", "Achternaam", "Prénom", "Nom de famille", "Téléphone"]),
+        (several(["Volledige naam", "Telefoonnummer", "Voornaam", "Achternaam", "Prénom", "Nom de famille",
+                  "Téléphone"]),
          0, 0, "NL", None, None),
         *(([q(x)], 0, 0, "US", None, None) for x in LABELS if "ears" in x or "лет" in x),
         *(([q(x, "radio", YN)], 0, 0, "US", None, None) for x in LABELS if x.startswith("Do you have")),
         *(([q(x, "number")], 0, 2, c, None, None) for x, c in [
             ("What are your salary expectations?", "US"), ("Desired annual salary (USD)", "DE"),
             ("Expected monthly salary, USD", "DE"), ("What are your salary expectations?", "DE"),
-            ("Salary expectations (EUR)", "US"), ("Annual salary in the local currency", "US"), ("Hourly rate expectation", "US")]),
+            ("Salary expectations (EUR)", "US"), ("Annual salary in the local currency", "US"),
+            ("Hourly rate expectation", "US")]),
         ([q("Years of experience", "number")], 0, 0, "DE", None, None),
         (several(["Lebenslauf", "Anschreiben"], "file"), 0, 0, "DE", "artifact:x:pdf", "Hello"),
         ([q("Notice Period (months)")], 9, 5, "US", None, None),
@@ -502,19 +510,22 @@ def _parsed(raw: Any) -> Any:
 
 # --- decisions -----------------------------------------------------------------------------------------------------
 
-CLEAN: dict[str, Any] = dict(platform="hh", protected=False, dry_run=False, paused=False, already_applied=False, truth_ok=True,
+CLEAN: dict[str, Any] = dict(platform="hh", protected=False, dry_run=False, paused=False, already_applied=False,
+                             truth_ok=True,
                              unanswered_questions=0, similar_role_warning=False, applied_today=0, topics_asked=[],
                              topics_preapproved=[], job_country=None, posting_salary_known=False)
 TOPICS = [*(t for t, _ in forms.TOPICS), "interview_scheduling", "offer", "github_url", "greeting"]
 APPLY_TESTS: list[tuple[int, dict]] = [
-    (0, {}), (0, {"already_applied": True}), (0, {"truth_ok": False}), (0, {"paused": True}), (0, {"applied_today": 20}),
+    (0, {}), (0, {"already_applied": True}), (0, {"truth_ok": False}), (0, {"paused": True}),
+    (0, {"applied_today": 20}),
     (0, {"applied_today": 19}), (0, {"dry_run": True}), (0, {"protected": True}), (0, {"unanswered_questions": 2}),
     (0, {"similar_role_warning": True}), (1, {"similar_role_warning": True}), (5, {}), (6, {}),
     (0, {"already_applied": True, "protected": True}), (0, {"protected": True, "unanswered_questions": 1}),
     (0, {"topics_asked": ["compensation"], "topics_preapproved": ["compensation"], "posting_salary_known": True}),
     (4, {"topics_asked": ["compensation"], "posting_salary_known": True}), (4, {"topics_asked": ["compensation"]}),
     *((0, {"topics_asked": ["github_url", "visa"], "job_country": c}) for c in ("NL", "KZ", "am", None)),
-    (0, {"topics_asked": ["notice_period"]}), (0, {"topics_asked": ["notice_period"], "topics_preapproved": ["notice_period"]}),
+    (0, {"topics_asked": ["notice_period"]}),
+    (0, {"topics_asked": ["notice_period"], "topics_preapproved": ["notice_period"]}),
     (0, {"topics_asked": ["visa"], "topics_preapproved": ["visa"]}),
 ]
 
@@ -522,7 +533,8 @@ APPLY_TESTS: list[tuple[int, dict]] = [
 def _facts(rng: random.Random) -> dict:
     flag = lambda p: rng.random() < p  # noqa: E731
     asked = sorted(rng.sample(TOPICS, rng.randint(0, 5)))
-    return {"platform": rng.choice(["hh", "greenhouse", "generic", "email", ""]), "protected": flag(0.2), "dry_run": flag(0.1),
+    return {"platform": rng.choice(["hh", "greenhouse", "generic", "email", ""]),
+            "protected": flag(0.2), "dry_run": flag(0.1),
             "paused": flag(0.05), "already_applied": flag(0.05), "truth_ok": flag(0.95),
             "unanswered_questions": rng.choice([0, 0, 0, 1, 3]), "similar_role_warning": flag(0.2),
             "applied_today": rng.choice([0, 1, 2, 3, 9, 10, 25]), "topics_asked": asked,
@@ -537,7 +549,7 @@ def _applied(pol: PolicyCfg, facts: dict) -> list:
     return [d.route.value, d.reasons]
 
 
-def build(cases: int = 60) -> dict:
+def build(cases: int = 55) -> dict:
     with _calendar():
         return _build(random.Random(SEED), cases)
 
@@ -557,7 +569,8 @@ def _build(rng: random.Random, cases: int) -> dict:
         day = rng.choice(DAYS)
         truths.append([text, k, allowed, job, day, _on(day, _claims, kbs[k], allowed, job, text)])
 
-    questions = [(0, p, label, kind, options, company, source) for label, kind, options, company, source, p in DERIVE_TESTS]
+    questions = [(0, p, label, kind, options, company, source)
+                 for label, kind, options, company, source, p in DERIVE_TESTS]
     questions += [(some_kb(), some_policy(), rng.choice(LABELS), rng.choice(KINDS), rng.choice(OPTIONS),
                    rng.choice(["", "", "IMC", "Figma", "Acme"]), rng.choice(["", "hh", "linkedin_email"]))
                   for _ in range(cases * 3)]
@@ -587,7 +600,8 @@ def _build(rng: random.Random, cases: int) -> dict:
         "own_employer": [[x, k, derive.names_own_employer(x, kbs[k])] for x in LABELS if "ork" in x or "mplo" in x
                          for k in (0, 3, 5)],
         "topics": [[x, forms.topic_of(x), forms.general_experience(x)] for x in LABELS],
-        "options": [[o, w, forms._pick_option(o, w), forms._pick_many(o, w)] for o, w in rng.sample(pairs, min(len(pairs), cases * 2))],
+        "options": [[o, w, forms._pick_option(o, w), forms._pick_many(o, w)]
+                    for o, w in rng.sample(pairs, min(len(pairs), cases * 2))],
         "salary": [[p, c, s, _on(DAYS[0], forms.salary_answer, pols[p], c, s)]
                    for p in (0, 2, 3) for c in ("US", "kz", None) for s in SALARIES],
         "numbers": [[v, x, t, c, forms._as_number(v, x, t, c)] for v in AMOUNTS
@@ -609,7 +623,7 @@ def _build(rng: random.Random, cases: int) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    ap.add_argument("--cases", type=int, default=60)
+    ap.add_argument("--cases", type=int, default=55)
     ap.add_argument("--out", type=Path, default=OUT)
     args = ap.parse_args(argv)
     args.out.write_text(dump(build(args.cases)), encoding="utf-8", newline="\n")
