@@ -8,8 +8,8 @@
 Each case is one command, run twice in a row by both programs, each on its own copy of a made-up database with jobs,
 applications, tasks and messages in every state. The LLM providers and Telegram are played by a server on this machine
 (see `compare.py`): nothing reaches the network, and nothing is read from or written to a real home. Compared are every
-table, the output, the exit code and every request (messages to the owner included). Not compared: the times and random
-delays, and the refresh of the pinned dashboard, which stays in Python until the bot is ported. Linux only.
+table, the output, the exit code and every request (messages to the owner and the pinned dashboard included). Not
+compared: the times and random delays. Gmail is not configured, so no command signs in anywhere. Linux only.
 """
 from __future__ import annotations
 
@@ -37,8 +37,8 @@ from compare import REPO, Answer, Server, Web, db_of, edit
 OWNER, TOKEN = 4242, "1:made-up-token-of-the-tests"
 NOW = datetime.now(UTC)
 STAMPS = base.WHEN | {"lease_until", "cooldown_until", "breaker_until", "notified_at", "digested_at", "processed_at",
-                      "latency_ms", "lease_owner"}
-RANDOM = {"retry_in_s", "ms"}
+                      "latency_ms", "lease_owner", "answered_at", "auto_tried_at", "llm_queued_at"}
+RANDOM = {"retry_in_s", "ms", "tailored_at"}
 
 
 def ago(hours: float) -> str:
@@ -152,6 +152,9 @@ def seed(path: Path, rnd: random.Random, jobs: int = 160) -> None:
             run_id=rnd.choice([None, 1, 5, 9]), notified_at=rnd.choice([None, ago(1)]),
             data_json=rnd.choice([{}, {"app_id": f"app:hh:{i}"}]),
             created_at=ago(5), updated_at=ago(rnd.choice([5, 24 * 99]) + i))
+    for i, ask in enumerate(["Why us?", "What is your notice period?", "Years of Rust?"], 1):
+        add("questions", pattern=f"^q{i}$", label=ask, kind="text", created_at=ago(5),
+            app_ids_json=[f"app:hh:{i}"])
     for name in ("greenhouse", "lever", "hn", "gone"):
         for h in (40, rnd.choice([2, 20, 35])):
             add("source_runs", source=name, started_at=ago(h + 0.1), finished_at=rnd.choice([None, ago(h + 0.02)]),
@@ -208,6 +211,12 @@ def llm(url: str, body: str, how: str, n: int) -> Answer:
             labels[-1]["id"] = [1, None][h % 2]
             labels[1:1] = [["x"]]
         text = json.dumps({"labels": labels, "note": 1}, ensure_ascii=False)
+        if how == "cut" and (len(jobs) > 3 or h % 3 == 0):                        # too long an answer, or bad luck
+            text = text[:-4]
+    elif '"echo": "' not in messages[1]["content"]:       # questions, a CV, a letter, mail: the golden tests know them
+        text = ['{"items": [], "answers": [], "summary": "C++ engineer", "category": "info_request", "questions": [], '
+                '"letter": "Hello,\\n\\nI would like to join.", "answer": "Yes", "claims": []}', "Hello", "{}"][
+                    max(0, h % 6 - 3)]
     else:
         word = messages[1]["content"].rsplit('"echo": "', 1)[1].split('"')[0]
         text = ['{"ok": true, "echo": "%s"}', '```json\n{"ok": "yes", "echo": "%s"}\n```',
@@ -249,15 +258,38 @@ def no_quota(home: Path) -> None:
     edit(home / "config" / "llm.yaml", lambda d: d["providers"]["gemini"].update(rpd=0))
 
 
+def mail_tasks() -> str:
+    """A reply to put into Gmail, which is not configured, and the tasks that need the LLM only."""
+    draft = {"draft": {"n": 1, "ok": True, "text": "Hello", "reply_to": {
+        "addr": "jane@acme.example", "subject": "Re: x", "ext_id": "<1@x>", "references": ""}}}
+    out = ["INSERT INTO conversations(id, channel, state, data_json, created_at, updated_at) VALUES "
+           f"('c:draft', 'gmail', 'approved', '{json.dumps(draft)}', '{ago(1)}', '{ago(1)}');"]
+    for kind, payload in (("inbox.process", {}), ("inbox.reply", {"conv_id": "conv:1"}), ("question.llm", {"qid": 1}),
+                          ("inbox.draft", {"conv_id": "c:draft", "key": "draft:c:1"})):
+        out.append("INSERT INTO tasks(type, status, payload_json, max_attempts, next_run_at, created_at, updated_at) "
+                   f"VALUES ('{kind}', 'pending', '{json.dumps(payload)}', 1, '{ago(1)}', '{ago(1)}', '{ago(1)}');")
+    return "".join(out)
+
+
 CASES = {
     "queue": Case(["run", "queue"]),
     "queue-types": Case(["run", "queue", "--types", "selftest.ok,llm.ping"], "rough"),
     "queue-paused": Case(["run", "queue"], sql="INSERT INTO control VALUES ('paused', '1', '')"),
     "queue-deaf": Case(["run", "queue"], "deaf"),
+    "queue-mail": Case(["run", "queue", "--types", "apply.email,inbox.draft,inbox.reply,inbox.process,question.llm"],
+                       sql=mail_tasks()),
+    "apply": Case(["run", "apply"]),
+    "apply-few": Case(["run", "apply", "--limit", "2"], "rough"),
+    "apply-paused": Case(["run", "apply"], sql="INSERT INTO control VALUES ('paused', '1', '')"),
+    "tailor": Case(["run", "tailor", "--limit", "3"]),
+    "tailor-down": Case(["run", "tailor"], "down"),
+    "inbox": Case(["run", "inbox"]),
+    "inbox-deaf": Case(["run", "inbox"], "deaf"),
     "label": Case(["run", "label"]),
     "label-sloppy": Case(["run", "label", "--limit", "25"], "sloppy", {"label": {"batch_size": 4}}),
     "label-rough": Case(["run", "label"], "rough",
                           {"label": {"min_legal": 9, "senior_tracks": ["hft"], "batch_size": 7}}),
+    "label-cut": Case(["run", "label"], "cut", {"label": {"batch_size": 6}}),
     "label-down": Case(["run", "label"], "down"),
     "label-quota": Case(["run", "label"], config=no_quota),
     "label-budget": Case(["run", "label"], settings={"label": {"daily_max_jobs": 1}}),
@@ -281,6 +313,7 @@ CASES = {
 def make_home(root: Path, db: Path, case: Case) -> Path:
     root.mkdir()
     shutil.copytree(REPO / "config.example", root / "config")
+    shutil.copytree(REPO / "config.example" / "kb", root / "kb")
     (root / "data" / "artifacts" / "app").mkdir(parents=True)
     shutil.copy(db, db_of(root))
     for name, hours in (("old.png", 24 * 20), ("new.png", 2), ("old.pdf", 24 * 20)):
@@ -299,8 +332,10 @@ def make_home(root: Path, db: Path, case: Case) -> Path:
     def models(d: dict) -> None:
         d["retry_backoff_s"] = 0
         for p in d["providers"].values():
-            p.update(rpm=10**6, rpd=10**6)
+            p.update(rpm=10**6, rpd=10**6, trains_on_data=False)       # personal prompts go out, too
         d["providers"]["groq"]["enabled"] = True
+        for t in d["tasks"].values():
+            t["chain"] = ["gemini"]
         d["tasks"]["label"]["chain"] = ["gemini", "groq", "gemini/gemini-flash-latest"]
 
     edit(root / "config" / "settings.yaml", settings)
@@ -321,9 +356,6 @@ def command(which: str, rust: str, url: str, home: Path, args: list[str]) -> lis
 
 
 def python_child(url: str, home: str, args: list[str]) -> int:
-    from jobpipe.services import dashboard
-
-    dashboard.refresh = lambda *a, **kw: None         # comes to Rust with the bot
     return base.python_child(url, home, False, args)
 
 
@@ -334,8 +366,11 @@ def plain(text: str) -> str:
     text = re.sub(r"not valid JSON: [^\n\";)]*", "not valid JSON", text)
     text = re.sub(r"transport: [^\n\";)]*", "transport", text)
     text = re.sub(r"malformed response: [^\n\";)]*", "malformed response", text)
+    text = re.sub(r"(RuntimeError|config): Gmail", "Gmail", text)
+    text = re.sub(r"until 20\d\d-\d\d-\d\dT[\d:.]*Z?", "until TIME", text)
+    text = re.sub(r"📌 jobpipe · [\d.]+ [\d:]+", "📌 jobpipe · TIME", text)
     text = re.sub(r"jobpipe-\d{8}-\d{6}\.db", "jobpipe-TIME.db", text)
-    text = re.sub(r"/tmp/jobpipe-commands-\w+/\w+/[\w-]+/", "HOME/", text)
+    text = re.sub(r"/[\w/.-]*?/jobpipe-commands-\w+/\w+/[\w-]+/", "HOME/", text)
     text = re.sub(r"(\d)\.\d h ago", r"\1.x h ago", text)      # the second program runs some seconds later
     return re.sub(r"(limit \d+)\.0 h", r"\1 h", text)
 
@@ -366,7 +401,8 @@ def asked(got: dict) -> list:
     """Method, address and body; the user agent only where it is ours."""
     out = []
     for method, scheme, host, path, query, body, agent, _ in got["requests"]:
-        body = json.loads(plain(body)) if body else ""
+        # the letters are unescaped first: a time of day in the pinned message hides behind \u.... otherwise
+        body = json.loads(plain(json.dumps(json.loads(body), ensure_ascii=False))) if body else ""
         out.append((method, f"{scheme}://{host}{path}", query, body,
                     "" if "telegram" in host or "ping" in host else agent))
     return out
@@ -394,6 +430,7 @@ def check(name: str, case: Case, args, url: str, db: Path, work: Path) -> int:
     bad = 0
     for i in (1, 2):
         got = {}
+        base.same_hour(30)
         for w, home in homes.items():
             Web.site = staticmethod(site(case.how))
             got[w] = base.run(command(w, args.rust, url, home, case.args), home, (0, 1))

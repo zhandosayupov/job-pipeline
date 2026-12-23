@@ -30,7 +30,7 @@ from ..config.settings import AppConfig
 from ..ports.notifier import Notifier
 from . import control
 from .events import transition
-from .llm_router import LLMUnavailable
+from .llm_router import INVALID_OUTPUT, LLMUnavailable
 
 log = logging.getLogger(__name__)
 BUDGET_FLAG = "label.budget_notified"
@@ -218,36 +218,22 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, router, notifier
             break
         batch = rows[i: i + lc.batch_size]
         try:
-            labels = _label_batch(cfg, router, batch)
+            labels, batch = _label_or_split(cfg, router, batch)
         except LLMUnavailable as e:
-            if "invalid_output" in str(e) and len(batch) > 1:
-                # A long answer was cut (seen: 3022 tokens, "Expecting ':' delimiter"): label each half on
-                # its own instead of losing the whole batch.
-                labels = {}
-                half = len(batch) // 2
-                for part in (batch[:half], batch[half:]):
-                    try:
-                        labels.update(_label_batch(cfg, router, part))
-                    except LLMUnavailable as e3:
-                        log.warning("label half-batch failed", extra={"data": {"error": str(e3)[:300]}})
-                if not labels:
-                    res.failed_batches += 1
-                    continue
-            elif not _rate_limited_only(e) or rate_waits >= MAX_RATE_WAITS:
+            if not _rate_limited_only(e) or rate_waits >= MAX_RATE_WAITS:
                 res.failed_batches += 1
                 log.warning("label batch failed", extra={"data": {"error": str(e)[:300]}})
                 continue
-            else:
-                # Every target was only over its per-minute quota (free Gemini: 10/min): wait for the
-                # window instead of dropping the batch (live: 6 of 15 batches lost this way).
-                rate_waits += 1
-                sleep(RATE_WAIT_S)
-                try:
-                    labels = _label_batch(cfg, router, batch)
-                except LLMUnavailable as e2:
-                    res.failed_batches += 1
-                    log.warning("label batch failed", extra={"data": {"error": str(e2)[:300]}})
-                    continue
+            # Every target was only over its per-minute quota (free Gemini: 10/min): wait for the
+            # window instead of dropping the batch (live: 6 of 15 batches lost this way).
+            rate_waits += 1
+            sleep(RATE_WAIT_S)
+            try:
+                labels, batch = _label_or_split(cfg, router, batch)
+            except LLMUnavailable as e2:
+                res.failed_batches += 1
+                log.warning("label batch failed", extra={"data": {"error": str(e2)[:300]}})
+                continue
         for row in batch:
             lab = labels.get(row["id"])
             if lab is None:
@@ -285,6 +271,28 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, router, notifier
                 transition(conn, clock, "job", row["id"], "skipped", expected="labeled", actor="label")
                 res.skipped += 1
     return res
+
+
+def _label_or_split(cfg: AppConfig, router, batch: list[sqlite3.Row]) -> tuple[dict[str, JobLabel], list[sqlite3.Row]]:
+    """The labels and the jobs they were asked for. A long answer gets cut (seen: 3022 tokens, "Expecting ':'
+    delimiter"): each half is then labeled on its own instead of losing the whole batch. The jobs of a half that
+    failed too are left out: nobody answered about them, which is no miss of theirs."""
+    try:
+        return _label_batch(cfg, router, batch), batch
+    except LLMUnavailable as e:
+        if len(batch) < 2 or not any(a.endswith(INVALID_OUTPUT) for a in e.attempts):
+            raise
+        labels, asked = {}, []
+        half = len(batch) // 2
+        for part in (batch[:half], batch[half:]):
+            try:
+                labels.update(_label_batch(cfg, router, part))
+                asked += part
+            except LLMUnavailable as e2:
+                log.warning("label half-batch failed", extra={"data": {"error": str(e2)[:300]}})
+        if not asked:
+            raise
+        return labels, asked
 
 
 def _label_batch(cfg: AppConfig, router, batch: list[sqlite3.Row]) -> dict[str, JobLabel]:

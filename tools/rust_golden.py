@@ -12,6 +12,7 @@ All texts are made up here; nothing is copied from real postings.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import html
 import json
 import random
@@ -23,6 +24,7 @@ import yaml
 
 from jobpipe.adapters.sources.base import iso_utc
 from jobpipe.adapters.sources.community import parse_tg_page
+from jobpipe.adapters.sources.russian import parse_hh_search
 from jobpipe.config.settings import FiltersCfg, PolicyCfg
 from jobpipe.domain import states
 from jobpipe.domain.job import Posting
@@ -117,6 +119,9 @@ POST_BITS = [
     "</div>", "</div>",
     "<div>", '<time datetime="2026-11-20T10:00:00+00:00" class="time">', "<time>", "<br/>", "<br>", "<b>", "</b>",
     '<div data-post="ch/7">', "<DIV CLASS='tgme_widget_message' DATA-POST=ch/8>", '<time datetime="">',
+    '<a href="https://acme.example/jobs/1?a=1&amp;b=2" target="_blank">', "<A HREF='HTTP://T.me.example/x'>", "</a>",
+    '<a href="https://t.me/recruiter">', '<a href="https://T.ME">', '<a href="?q=%23cpp">', "<a>",
+    '<a href="mailto:hr@acme.example">', '<a href="https://telegram.me/x">', '<a href="https://acme.example/2">',
 ]
 
 
@@ -231,9 +236,44 @@ def build(cases: int = 250) -> dict:
         "personal": [[s, h, pseudo.restore(h)] for s, h in zip(letters, hidden, strict=True)],
         "failures": [[s, *failures.classify(s)] for s in FAILURES],
         "telegram": [[s, parse_tg_page(s)] for s in previews],
+        "hh_pages": [_hh_case(last) for _ in range(cases // 4)],
         "states": {name: {"initial": initial, "edges": {s: sorted(t) for s, t in table.items()}}
                    for name, (table, initial) in states.MACHINES.items()},
     }
+
+
+def _hh_case(r: random.Random) -> list:
+    """An hh search page as the worker sends it, and what the parser reads from it."""
+    def maybe(odds: float, values: list):
+        return r.choice(values) if r.random() < odds else None
+
+    jobs = []
+    for _ in range(r.randint(0, 3)):
+        j = {"vacancyId": maybe(0.8, [101, 0, "102", ""]), "id": maybe(0.5, [7, "8"]),
+             "name": maybe(0.9, [*TITLES, "", "A & B <c>"]),
+             "company": maybe(0.8, [{"visibleName": "Acme"}, {"visibleName": "", "name": "Beta"}, {"name": "5"}, {}]),
+             "compensation": maybe(0.8, [{"noCompensation": True, "from": 5}, {"from": 900000, "currencyCode": "KZT"},
+                                         {"to": 5000, "currency": "USD"}, {"from": 1, "to": 2.5, "currencyCode": None},
+                                         {"from": 0, "to": 0}, {}]),
+             "snippet": maybe(0.7, [{"req": "Low <highlighttext>C++</highlighttext>.", "resp": None},
+                                    {"requirement": "a &lt; b", "responsibility": "Ведёте <b>проект</b>"}, {}]),
+             "publicationTime": maybe(0.8, [{"$": "2026-11-30T10:00:00+05:00"}, "2026-11-30", {"@timestamp": 5}, "?"]),
+             "@workSchedule": maybe(0.4, ["remote", "fullDay", ""]),
+             "workSchedule": maybe(0.4, [{"id": "remote"}, {"id": None}, "remote", "shift"]),
+             "workFormats": maybe(0.4, [["REMOTE"], [{"@workFormat": "REMOTE"}, "OFFICE"], [{"x": 1}], []]),
+             "area": maybe(0.8, [{"name": "Алматы"}, {"name": None}, {}]),
+             "links": maybe(0.6, [{"desktop": "https://hh.kz/vacancy/101?query=c?d"}, {"desktop": ""}, {}])}
+        jobs.append({k: v for k, v in j.items() if v is not None or r.random() < 0.3})
+    state = r.choice([{"vacancySearchResult": {"vacancies": jobs}}] * 8 + [{}, {"vacancySearchResult": None}])
+    page = r.choice(['<p>x</p><template id="HH-Lux-InitialState">%s</template> tail'] * 8
+                    + ['<template a="b"\nid="HH-Lux-InitialState" c>%s</template>', "<template>%s</template>"])
+    page = page.replace("%s", html.escape(json.dumps(state, ensure_ascii=r.random() < 0.5)))
+    url = r.choice(["https://hh.kz/search/vacancy?text=c", "https://hh.ru/search", ""])
+    try:
+        want = [dataclasses.asdict(p) for p in parse_hh_search(page, url)]
+    except Exception:
+        want = None
+    return [page, url, want]
 
 
 def dump(data: dict) -> str:

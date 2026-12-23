@@ -162,40 +162,41 @@ class Arbeitnow:
                 extra={"tags": j.get("tags"), "visa_sponsorship": visa or None},
             )
 
-        def unit():
-            for j in http.get_json(self.url).get("data", []):
-                out.postings.append(posting(j))
+        # The owner, 2026-12-07: every job arbeitnow lists under visa sponsorship (~750 over 14 pages, the API ignores
+        # that filter). The listing gives the slugs; the API pages give the text. The listing is read first: a unit's
+        # jobs are stored as soon as it ends, so the note has to be there by then.
+        wanted: set[str] = set()
 
-        out.run_unit("page1", unit)
-
-        def visa():
-            # The owner, 2026-12-07: every job arbeitnow lists under visa sponsorship (~750 over 14 pages,
-            # the API ignores that filter). The listing gives the slugs; the API pages give the text.
-            wanted: set[str] = set()
+        def listing():
             for page in range(1, self.VISA_PAGES + 1):
                 html = http.get_text(self.VISA_URL, {"page": page})
                 found = set(re.findall(r'href="https://www\.arbeitnow\.com/jobs/companies/[^/"]+/([^/"?#]+)"',
                                        html))
                 if not found:
                     break
-                wanted |= found
-            seen = {p.source_job_id for p in out.postings}
+                wanted.update(found)
+
+        def page1():
+            for j in http.get_json(self.url).get("data", []):
+                slug = j.get("slug") or ""
+                out.postings.append(posting(j, visa=slug in wanted))
+                wanted.discard(slug)
+
+        def visa():
             for page in range(2, self.API_PAGES + 1):
-                if not (wanted - seen):
+                if not wanted:
                     break
                 data = http.get_json(self.url, {"page": page}).get("data", [])
                 if not data:
                     break
                 for j in data:
                     slug = j.get("slug") or ""
-                    if slug in wanted and slug not in seen:
+                    if slug in wanted:
                         out.postings.append(posting(j, visa=True))
-                        seen.add(slug)
-            for p in out.postings:            # page 1 jobs that are on the visa listing too
-                if p.source_job_id in wanted and not p.extra.get("visa_sponsorship"):
-                    p.extra["visa_sponsorship"] = True
-                    p.description = VISA_NOTE + p.description
+                        wanted.discard(slug)
 
+        out.run_unit("visa listing", listing)
+        out.run_unit("page1", page1)
         out.run_unit("visa", visa)
         return out
 

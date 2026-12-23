@@ -8,6 +8,7 @@ pub mod community;
 pub mod deeplink;
 pub mod geo;
 pub mod greenhouse;
+pub mod hh;
 pub mod hn_apply;
 pub mod html;
 pub mod posting;

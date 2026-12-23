@@ -25,6 +25,7 @@ from . import control
 REPORTED = "failures.reported_at"     # up to when the last summary told the owner
 WINDOW_H = 24                         # how far back the first summary looks
 MAX_CAUSES = 8                        # lines in a summary; the rest are counted
+STUCK_H, STUCK_LOOK_DAYS = 24, 14       # a stuck site waits this long; how far back its failures are read
 MANUAL_LINKS = 8                      # pages without a form are listed with their links, the rest are counted
 
 # (key, pattern on the error text, label). The first match wins. The texts are what the worker and the Applier report
@@ -49,6 +50,9 @@ CAUSES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("timeout", r"timeout|timed out", "таймаут на странице"),
     ))
 OTHER = ("other", "прочее")
+# Causes that are the site's, whatever the job: a form with a question nobody answered says nothing about the next one,
+# and a lost connection or a closed browser is the laptop's.
+SITE_CAUSES = frozenset({"left_form", "login", "captcha", "submit_button", "hh", "timeout"})
 # What the example adds: the words after the first colon («required fields still empty after filling: Salary»), or the
 # whole text when the field name stands before it («Location: no option 'Almaty' in the list»).
 AFTER_COLON = frozenset({"empty_required", "refused"})
@@ -77,7 +81,7 @@ def classify(error: str | None) -> tuple[str, str]:
     return OTHER
 
 
-def _where(platform: str | None, url: str) -> str:
+def where(platform: str | None, url: str) -> str:
     if platform and platform != "generic":
         return platform
     host = urlsplit(url or "").hostname or "?"
@@ -100,8 +104,41 @@ def collect(conn: sqlite3.Connection, since: str, until: str | None = None) -> l
         latest[r["entity_id"]] = Failed(
             app_id=r["entity_id"], error=str(edata.get("error") or ""), state=r["state"],
             manual=bool(adata.get("owner_manual")), company=r["company"] or "", title=r["title"] or "",
-            url=r["url"] or "", where=_where(adata.get("platform"), r["url"] or ""), ts=r["ts"])
+            url=r["url"] or "", where=where(adata.get("platform"), r["url"] or ""), ts=r["ts"])
     return list(latest.values())
+
+
+def stuck_sites(conn: sqlite3.Connection, clock: Clock, after: int | None,
+                waited: bool = False) -> dict[str, tuple[int, str]]:
+    """{site: (applications, cause)} where the last `after` applications or more failed for the same reason of the
+    site's own and nothing went out in between. A site is left alone for STUCK_H hours after its latest failure;
+    then one more failure starts the next wait, and one success ends it. With `waited`, also the sites whose wait is
+    over and which have not shown yet that they work: they get one application at a time."""
+    if not after:
+        return {}
+    rows = conn.execute(
+        "SELECT e.entity_id, e.ts, e.to_state, json_extract(e.data_json, '$.error') AS error, "
+        "json_extract(a.data_json, '$.platform') AS platform, j.url FROM events e "
+        "JOIN applications a ON a.id = e.entity_id JOIN jobs j ON j.id = a.job_id "
+        "WHERE e.entity = 'application' AND e.kind = 'transition' AND e.to_state IN ('apply_failed', 'applied') "
+        "AND e.actor != 'owner' AND e.ts >= ? ORDER BY e.id DESC",
+        (iso(clock.now() - timedelta(days=STUCK_LOOK_DAYS)),)).fetchall()
+    fresh = iso(clock.now() - timedelta(hours=STUCK_H))
+    causes: dict[str, str] = {}
+    apps: dict[str, set[str]] = {}
+    ended: set[str] = set()
+    for r in rows:                                              # the newest first
+        site = where(r["platform"], r["url"] or "")
+        if site in ended or (r["to_state"] == "apply_failed" and r["error"] is None):
+            continue
+        key = "" if r["to_state"] == "applied" else classify(r["error"])[0]
+        if key not in SITE_CAUSES or causes.setdefault(site, key) != key or (
+                not waited and site not in apps and r["ts"] < fresh):
+            ended.add(site)
+            continue
+        apps.setdefault(site, set()).add(r["entity_id"])
+    labels = {k: label for k, _, label in CAUSES}
+    return {w: (len(ids), labels[causes[w]]) for w, ids in apps.items() if len(ids) >= after}
 
 
 def _outcome(f: Failed) -> str:

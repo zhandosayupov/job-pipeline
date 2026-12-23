@@ -1,0 +1,26 @@
+[package]
+name = "jobpipe-bot"
+description = "The resident process: the Telegram bot and the HTTP API for the laptop worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jobpipe-apply.workspace = true
+jobpipe-collect.workspace = true
+jobpipe-core.workspace = true
+jobpipe-mail.workspace = true
+jobpipe-services.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+jobpipe-core = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

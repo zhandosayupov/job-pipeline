@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::lax::{Answer, Fields};
-use crate::llm::{LlmError, Router};
+use crate::llm::{INVALID_OUTPUT, LlmError, Router};
 
 const BUDGET_FLAG: &str = "label.budget_notified";
 /// `unknown = 8` in prompts/label.
@@ -291,6 +291,21 @@ fn rate_limited_only(e: &LlmError) -> bool {
     !attempts.is_empty() && attempts.iter().all(busy)
 }
 
+enum Found {
+    Label(Box<JobLabel>),
+    /// The model answered and left this job out.
+    Missing,
+    NotAsked,
+}
+
+/// The label of each job, by its short id.
+fn find(jobs: usize, labels: &[JobLabel]) -> Vec<Found> {
+    let of = |n: usize| labels.iter().find(|l| strip(&l.id) == format!("j{n}")).cloned();
+    (1..=jobs)
+        .map(|n| of(n).map_or(Found::Missing, |l| Found::Label(Box::new(l))))
+        .collect()
+}
+
 pub struct Labeler<'a> {
     pub conn: &'a Connection,
     pub clock: &'a dyn Clock,
@@ -334,11 +349,11 @@ impl Labeler<'_> {
             if batch.is_empty() {
                 continue; // closed or labeled by someone else meanwhile
             }
-            let mut labels = self.ask(&batch);
+            let mut labels = self.ask_or_split(&batch);
             if labels.as_ref().is_err_and(rate_limited_only) && waits < MAX_RATE_WAITS {
                 waits += 1;
                 (self.sleep)(RATE_WAIT);
-                labels = self.ask(&batch);
+                labels = self.ask_or_split(&batch);
             }
             let labels = match labels {
                 Ok(labels) => labels,
@@ -354,13 +369,48 @@ impl Labeler<'_> {
                 }
             };
             for (n, job) in batch.into_iter().enumerate() {
-                match labels.iter().find(|l| strip(&l.id) == format!("j{}", n + 1)) {
-                    Some(label) => self.store(job, label, now, &mut res)?,
-                    None => self.miss(job)?,
+                match &labels[n] {
+                    Found::Label(label) => self.store(job, label, now, &mut res)?,
+                    Found::Missing => self.miss(job)?,
+                    Found::NotAsked => {}
                 }
             }
         }
         Ok(res)
+    }
+
+    /// What became of each job of the batch. A long answer gets cut, so each half is then labeled on its own instead of
+    /// losing the whole batch. Of a half that failed too nobody answered: that is no miss of its jobs.
+    fn ask_or_split(&self, batch: &[Job]) -> std::result::Result<Vec<Found>, LlmError> {
+        let error = match self.ask(batch) {
+            Ok(labels) => return Ok(find(batch.len(), &labels)),
+            Err(e) => e,
+        };
+        let cut = matches!(&error, LlmError::Unavailable { attempts, .. }
+            if attempts.iter().any(|a| a.ends_with(INVALID_OUTPUT)));
+        if batch.len() < 2 || !cut {
+            return Err(error);
+        }
+        let (left, right) = batch.split_at(batch.len() / 2);
+        let (mut out, mut answered) = (Vec::new(), false);
+        for part in [left, right] {
+            match self.ask(part) {
+                Ok(labels) => {
+                    answered = true;
+                    out.extend(find(part.len(), &labels));
+                }
+                Err(LlmError::Other(e)) => return Err(LlmError::Other(e)),
+                Err(e) => {
+                    log::warning(
+                        "label",
+                        "label half-batch failed",
+                        json!({"error": head(&e.to_string(), 300)}),
+                    );
+                    out.extend(part.iter().map(|_| Found::NotAsked));
+                }
+            }
+        }
+        if answered { Ok(out) } else { Err(error) }
     }
 
     /// One call for a batch. Short ids (j1..jN) keep the prompt small and stop the model from inventing ids.

@@ -152,8 +152,39 @@ def test_tg_parser_reads_text_and_time():
         '<time datetime="2026-11-20T10:00:00+00:00"></time></div>'
     )
     assert parse_tg_page(html) == [
-        {"post": "ch/5", "datetime": "2026-11-20T10:00:00+00:00", "text": "Hiring C++ dev\nRemote"}
+        {"post": "ch/5", "datetime": "2026-11-20T10:00:00+00:00", "text": "Hiring C++ dev\nRemote", "links": []}
     ]
+
+
+def test_tg_parser_keeps_links_out_of_telegram():
+    html = ('<div class="tgme_widget_message" data-post="ch/6"><a href="https://outside.example/not-the-text">x</a>'
+            '<div class="tgme_widget_message_text">C++ dev, '
+            '<a href="https://acme.example/apply?a=1&amp;b=2">apply</a> or '
+            '<a href="https://t.me/recruiter">write</a> <a href="?q=%23cpp">#cpp</a> '
+            '<a href="https://acme.example/apply?a=1&amp;b=2">here</a> <a href="https://t.me.example/x">y</a></div></div>')
+    assert parse_tg_page(html)[0]["links"] == ["https://acme.example/apply?a=1&b=2", "https://t.me.example/x"]
+
+
+def test_arbeitnow_marks_visa_jobs_of_the_first_page_too():
+    """The first page was stored before the visa listing was read: its jobs never got the note, and the search for
+    them went on through every page of the API."""
+    seen, stored = [], []
+    job = {"company_name": "Acme", "title": "C++ dev", "location": "Berlin", "description": "<p>text</p>"}
+
+    def answer(req):
+        page = req.url.params.get("page")
+        if req.url.path.startswith("/visa"):
+            links = "".join(f'<a href="https://www.arbeitnow.com/jobs/companies/acme/{s}">' for s in ("one", "three"))
+            return httpx.Response(200, text=links if page == "1" else "")
+        slugs = {None: ["one", "two"], "2": ["three", "four"]}.get(page, ["more"])
+        return httpx.Response(200, json={"data": [{**job, "slug": s, "url": f"https://x.example/{s}"} for s in slugs]})
+
+    ctx = SourceContext(params={}, cursors={}, companies=[], sink=stored.extend)
+    out = SOURCES["arbeitnow"]().fetch(fixture_http({"www.arbeitnow.com": answer}, seen), ctx)
+    assert out.status == "ok"
+    assert {p.source_job_id: p.extra["visa_sponsorship"] for p in stored} == {"one": True, "two": None, "three": True}
+    assert [p.description.startswith("Visa sponsorship") for p in stored] == [True, False, True]
+    assert not any("page=3" in u for u in seen if "job-board-api" in u)          # both were found: no more pages
 
 
 def test_career_site_sitemap_gives_closures_and_remembers_seen_pages():

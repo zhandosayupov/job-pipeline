@@ -1,5 +1,7 @@
 //! Kill switch, run registry and side-effect journal (`services/control.py`, ADR 0014).
 
+use std::time::{Duration, Instant};
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -7,9 +9,9 @@ use crate::clock::{Clock, iso};
 use crate::db::tx;
 use crate::events::{Event, record};
 use crate::pyjson::dumps;
-use crate::{Error, Result};
+use crate::{Error, Result, log};
 
-const PAUSED: &str = "paused";
+pub const PAUSED: &str = "paused";
 
 pub fn get_flag(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn
@@ -20,7 +22,7 @@ pub fn get_flag(conn: &Connection, key: &str) -> Result<Option<String>> {
 pub fn set_flag(conn: &Connection, clock: &dyn Clock, key: &str, value: &str, actor: &str) -> Result<()> {
     tx(conn, |c| {
         let old = get_flag(c, key)?;
-        upsert(c, clock, key, value)?;
+        put(c, clock, key, value)?;
         if old.as_deref() != Some(value) {
             let e = Event {
                 entity: "control",
@@ -37,7 +39,8 @@ pub fn set_flag(conn: &Connection, clock: &dyn Clock, key: &str, value: &str, ac
     })
 }
 
-fn upsert(conn: &Connection, clock: &dyn Clock, key: &str, value: &str) -> Result<()> {
+/// Bookkeeping, not a decision: no event row.
+pub fn put(conn: &Connection, clock: &dyn Clock, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO control(key, value, updated_at) VALUES (?, ?, ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
@@ -48,11 +51,16 @@ fn upsert(conn: &Connection, clock: &dyn Clock, key: &str, value: &str) -> Resul
 
 /// The self-check's mark that `run <command>` finished (`selfcheck.touch`): no event row.
 pub fn touch(conn: &Connection, clock: &dyn Clock, command: &str) -> Result<()> {
-    upsert(conn, clock, &format!("last_run.{command}"), &iso(clock.now()))
+    put(conn, clock, &format!("last_run.{command}"), &iso(clock.now()))
 }
 
 pub fn is_paused(conn: &Connection) -> Result<bool> {
     Ok(get_flag(conn, PAUSED)?.as_deref() == Some("1"))
+}
+
+/// Nothing is sent on a platform until the owner turned its dry run off.
+pub fn is_dry_run(conn: &Connection, platform: &str) -> Result<bool> {
+    Ok(get_flag(conn, &format!("dry_run.{platform}"))?.as_deref() != Some("0"))
 }
 
 /// Call before any external action and between the steps of a long loop.
@@ -118,21 +126,140 @@ pub fn is_same_process(pid: u32, recorded: Option<&str>) -> bool {
     recorded.is_none_or(|r| process_identity(pid).as_deref() == Some(r))
 }
 
+/// A row of `runs` that says it still runs on this host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    pub id: i64,
+    pub command: String,
+    pub pid: u32,
+    pub proc_start: Option<String>,
+    pub started_at: String,
+}
+
+impl Run {
+    fn alive(&self) -> bool {
+        is_same_process(self.pid, self.proc_start.as_deref())
+    }
+}
+
+pub fn running_runs(conn: &Connection) -> Result<Vec<Run>> {
+    let mut q = conn.prepare(
+        "SELECT id, command, pid, proc_start, started_at FROM runs WHERE status = 'running' AND host = ? ORDER BY id",
+    )?;
+    let rows = q.query_map([hostname()], |r| {
+        Ok(Run {
+            id: r.get(0)?,
+            command: r.get(1)?,
+            pid: r.get(2)?,
+            proc_start: r.get(3)?,
+            started_at: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn vanished(conn: &Connection, clock: &dyn Clock, run: &Run) -> Result<()> {
+    finish_run(
+        conn,
+        clock,
+        run.id,
+        "failed",
+        &json!({"reason": "process vanished"}),
+    )
+}
+
 /// Marks `running` rows of this host whose process is gone (a crash, a reboot) as failed.
 pub fn reap_stale_runs(conn: &Connection, clock: &dyn Clock) -> Result<usize> {
-    let mut q = conn
-        .prepare("SELECT id, pid, proc_start FROM runs WHERE status = 'running' AND host = ? ORDER BY id")?;
-    let rows: Vec<(i64, u32, Option<String>)> = q
-        .query_map([hostname()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
     let mut n = 0;
-    for (id, pid, start) in rows {
-        if !is_same_process(pid, start.as_deref()) {
-            finish_run(conn, clock, id, "failed", &json!({"reason": "process vanished"}))?;
-            n += 1;
-        }
+    for run in running_runs(conn)?.iter().filter(|r| !r.alive()) {
+        vanished(conn, clock, run)?;
+        n += 1;
     }
     Ok(n)
+}
+
+/// What the kill switch did, by pid.
+#[derive(Debug, Default, PartialEq)]
+pub struct KillReport {
+    pub terminated: Vec<u32>,
+    /// Those of them that had to be killed after the grace.
+    pub killed: Vec<u32>,
+    pub already_gone: Vec<u32>,
+    /// Rounded to hundredths, as the owner reads it.
+    pub elapsed_s: f64,
+}
+
+/// SIGTERM to every recorded process of this host that still runs, except `exclude_pid` (this process when None), then
+/// SIGKILL to those alive after `grace`. A pid that now belongs to another process is never signalled.
+pub fn stop_running(
+    conn: &Connection,
+    clock: &dyn Clock,
+    grace: Duration,
+    exclude_pid: Option<u32>,
+    sleep: &mut dyn FnMut(Duration),
+) -> Result<KillReport> {
+    let start = Instant::now();
+    let own = exclude_pid.unwrap_or_else(std::process::id);
+    let (mut report, mut targets) = (KillReport::default(), Vec::new());
+    for run in running_runs(conn)?.into_iter().filter(|r| r.pid != own) {
+        if run.alive() && signal(run.pid, Stop::Ask)? {
+            report.terminated.push(run.pid);
+            targets.push(run);
+        } else {
+            report.already_gone.push(run.pid);
+            vanished(conn, clock, &run)?;
+        }
+    }
+    let asked = Instant::now();
+    while asked.elapsed() < grace && targets.iter().any(Run::alive) {
+        sleep(Duration::from_millis(200));
+    }
+    for run in &targets {
+        // checked again: it may have ended and its pid been given away during the grace
+        if run.alive() && signal(run.pid, Stop::Force)? {
+            report.killed.push(run.pid);
+        }
+        finish_run(conn, clock, run.id, "killed", &json!({"reason": "kill switch"}))?;
+    }
+    report.elapsed_s = (start.elapsed().as_secs_f64() * 100.0).round() / 100.0;
+    Ok(report)
+}
+
+#[derive(Clone, Copy)]
+enum Stop {
+    Ask,
+    Force,
+}
+
+/// False when there is no such process, or when it is not ours: the rest must still be stopped.
+#[cfg(unix)]
+fn signal(pid: u32, how: Stop) -> Result<bool> {
+    use rustix::process::{Pid, Signal, kill_process};
+    let Some(target) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return Ok(false); // 0 would be the whole process group
+    };
+    let signal = match how {
+        Stop::Ask => Signal::TERM,
+        Stop::Force => Signal::KILL,
+    };
+    match kill_process(target, signal) {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::SRCH) => Ok(false),
+        Err(rustix::io::Errno::PERM) => {
+            log::error(
+                "control",
+                "cannot stop a process that is not ours",
+                json!({"pid": pid}),
+            );
+            Ok(false)
+        }
+        Err(e) => Err(Error::Invalid(format!("cannot stop pid {pid}: {e}"))),
+    }
+}
+
+#[cfg(not(unix))]
+fn signal(pid: u32, _: Stop) -> Result<bool> {
+    Err(Error::Invalid(format!("cannot stop pid {pid} on this system")))
 }
 
 pub fn hostname() -> String {
@@ -214,11 +341,24 @@ impl SideEffects<'_> {
 
     /// Keys with an unknown outcome. An hh resume raise is left out: it costs nothing to repeat (ADR 0040).
     pub fn unknown(&self, only_unnotified: bool) -> Result<Vec<String>> {
-        let mut q = self.conn.prepare(
+        self.keys(
             "SELECT key FROM side_effects WHERE status = 'unknown' AND (? = 0 OR notified_at IS NULL) \
              AND kind != 'hh_raise' ORDER BY updated_at",
-        )?;
-        Ok(q.query_map([only_unnotified], |r| r.get(0))?
+            [only_unnotified],
+        )
+    }
+
+    /// The same with the raises, for `/status`.
+    pub fn all_unknown(&self) -> Result<Vec<String>> {
+        self.keys(
+            "SELECT key FROM side_effects WHERE status = 'unknown' ORDER BY updated_at",
+            [],
+        )
+    }
+
+    fn keys(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<String>> {
+        let mut q = self.conn.prepare(sql)?;
+        Ok(q.query_map(params, |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
@@ -352,6 +492,102 @@ mod tests {
             })
             .unwrap();
         assert_eq!(left, 1, "this process is alive");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn child_run(conn: &Connection, clock: &FakeClock, script: &str) -> (std::process::Child, i64) {
+        let child = std::process::Command::new("sh")
+            .args(["-c", script])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = start_run(conn, clock, "run queue").unwrap();
+        conn.execute(
+            "UPDATE runs SET pid = ?, proc_start = ? WHERE id = ?",
+            params![child.id(), process_identity(child.id()), id],
+        )
+        .unwrap();
+        (child, id)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_status(conn: &Connection, id: i64) -> (String, String) {
+        conn.query_row("SELECT status, info_json FROM runs WHERE id = ?", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_kill_switch_ends_a_real_process_within_the_grace() {
+        let (conn, clock) = (memory_db(), FakeClock::new("2026-11-26T06:00:00Z"));
+        let own = start_run(&conn, &clock, "bot").unwrap();
+        let (mut child, id) = child_run(&conn, &clock, "exec sleep 60");
+        let mut nap = |d| {
+            std::thread::sleep(d);
+            child.try_wait().unwrap(); // the parent reaps it; a zombie still counts as alive
+        };
+        let report = stop_running(&conn, &clock, Duration::from_secs(8), None, &mut nap).unwrap();
+        assert_eq!(report.terminated, [child.id()]);
+        assert!(report.killed.is_empty() && report.already_gone.is_empty() && report.elapsed_s < 8.0);
+        assert!(!child.wait().unwrap().success());
+        let want = ("killed".into(), "{\"reason\": \"kill switch\"}".into());
+        assert_eq!(run_status(&conn, id), want);
+        assert_eq!(run_status(&conn, own).0, "running", "never itself");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_ignores_the_request_is_killed() {
+        use std::io::BufRead;
+        use std::os::unix::process::ExitStatusExt;
+        let (conn, clock) = (memory_db(), FakeClock::new("2026-11-26T06:00:00Z"));
+        let (mut child, id) = child_run(
+            &conn,
+            &clock,
+            "trap '' TERM; echo ready; while :; do sleep 0.05; done",
+        );
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let grace = Duration::from_millis(300);
+        let report = stop_running(&conn, &clock, grace, None, &mut std::thread::sleep).unwrap();
+        assert_eq!(
+            (&report.terminated, &report.killed),
+            (&vec![child.id()], &vec![child.id()])
+        );
+        assert_eq!(child.wait().unwrap().signal(), Some(9));
+        assert_eq!(run_status(&conn, id).0, "killed");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_kill_switch_never_signals_a_reused_pid() {
+        let (conn, clock) = (memory_db(), FakeClock::new("2026-11-26T06:00:00Z"));
+        let (mut child, id) = child_run(&conn, &clock, "exec sleep 60");
+        conn.execute("UPDATE runs SET proc_start = 'someone-else' WHERE id = ?", [id])
+            .unwrap();
+        let report = stop_running(&conn, &clock, Duration::from_secs(1), None, &mut |_| {}).unwrap();
+        assert!(report.terminated.is_empty());
+        assert_eq!(report.already_gone, [child.id()]);
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the innocent process is still alive"
+        );
+        let want = ("failed".into(), "{\"reason\": \"process vanished\"}".into());
+        assert_eq!(run_status(&conn, id), want);
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_dry_run_is_on_until_it_is_turned_off() {
+        let (conn, clock) = (memory_db(), FakeClock::new("2026-11-26T06:00:00Z"));
+        assert!(is_dry_run(&conn, "hh").unwrap());
+        set_flag(&conn, &clock, "dry_run.hh", "0", "owner").unwrap();
+        assert!(!is_dry_run(&conn, "hh").unwrap() && is_dry_run(&conn, "lever").unwrap());
     }
 
     #[test]

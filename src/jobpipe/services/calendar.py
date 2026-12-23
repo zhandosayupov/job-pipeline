@@ -8,12 +8,14 @@
   and meeting link, so the interview can be recorded and reminded.
 
 The iCal parser is deliberately small: VEVENT DTSTART/DTEND in UTC, with TZID, or all-day.
-Recurring events (RRULE) are taken at their first occurrence only (listed in docs/TODO.md).
+`busy_times` repeats recurring events (RRULE by day, week, month or year, with EXDATE and moved occurrences); a rule
+it does not know keeps its first occurrence only. An invitation (`parse_ics`) is always taken at its first one.
 """
 from __future__ import annotations
 
+import contextlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -41,22 +43,68 @@ class Event:
     uid: str = ""
 
 
+@dataclass(frozen=True)
+class _Raw:
+    """A VEVENT with what repeats it."""
+
+    event: Event
+    begins: datetime                                       # in its own time zone, where the rule counts days
+    rule: str = ""
+    skipped: frozenset[datetime] = field(default_factory=frozenset)      # EXDATE, UTC
+    moved: datetime | None = None                          # RECURRENCE-ID: this one replaces that occurrence
+    cancelled: bool = False                                # kept only for the occurrence it takes away
+
+
 def _unfold(text: str) -> list[str]:
     return re.sub(r"\r?\n[ \t]", "", text).splitlines()
 
 
 def _dt(value: str, params: str, default_tz: str) -> datetime:
+    return _own(value, params, default_tz).astimezone(UTC)
+
+
+def _own(value: str, params: str, default_tz: str) -> datetime:
     if re.fullmatch(r"\d{8}", value):                                  # all-day
         d = datetime.strptime(value, "%Y%m%d").date()
-        return datetime.combine(d, time(0), ZoneInfo(default_tz)).astimezone(UTC)
+        return datetime.combine(d, time(0), ZoneInfo(default_tz))
     if value.endswith("Z"):
         return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-    m = re.search(r"TZID=([^;:]+)", params)
-    try:
-        tz = ZoneInfo(m.group(1).strip('"')) if m else ZoneInfo(default_tz)
-    except ZoneInfoNotFoundError:
-        tz = ZoneInfo(default_tz)
-    return datetime.strptime(value[:15], "%Y%m%dT%H%M%S").replace(tzinfo=tz).astimezone(UTC)
+    m = re.search(r'TZID=("[^"]+"|[^;:]+)', params)
+    tz = _named_zone(m.group(1).strip('"')) if m else None
+    return datetime.strptime(value[:15], "%Y%m%dT%H%M%S").replace(tzinfo=tz or ZoneInfo(default_tz))
+
+
+# Outlook writes its own names for time zones (CLDR windowsZones); an unknown one had meant the owner's zone, so an
+# interview was announced hours off.
+OUTLOOK_ZONES = {
+    "UTC": "UTC", "GMT Standard Time": "Europe/London", "Greenwich Standard Time": "Atlantic/Reykjavik",
+    "W. Europe Standard Time": "Europe/Berlin", "Romance Standard Time": "Europe/Paris",
+    "Central Europe Standard Time": "Europe/Budapest", "Central European Standard Time": "Europe/Warsaw",
+    "GTB Standard Time": "Europe/Bucharest", "FLE Standard Time": "Europe/Kiev",
+    "E. Europe Standard Time": "Europe/Chisinau",
+    "Turkey Standard Time": "Europe/Istanbul", "Israel Standard Time": "Asia/Jerusalem",
+    "Russian Standard Time": "Europe/Moscow", "Arab Standard Time": "Asia/Riyadh",
+    "Arabian Standard Time": "Asia/Dubai",
+    "Georgian Standard Time": "Asia/Tbilisi", "Caucasus Standard Time": "Asia/Yerevan",
+    "Ekaterinburg Standard Time": "Asia/Yekaterinburg", "West Asia Standard Time": "Asia/Tashkent",
+    "Qyzylorda Standard Time": "Asia/Qyzylorda", "Central Asia Standard Time": "Asia/Bishkek",
+    "India Standard Time": "Asia/Kolkata", "N. Central Asia Standard Time": "Asia/Novosibirsk",
+    "China Standard Time": "Asia/Shanghai", "Singapore Standard Time": "Asia/Singapore",
+    "Tokyo Standard Time": "Asia/Tokyo", "Korea Standard Time": "Asia/Seoul",
+    "AUS Eastern Standard Time": "Australia/Sydney", "Eastern Standard Time": "America/New_York",
+    "Central Standard Time": "America/Chicago", "Mountain Standard Time": "America/Denver",
+    "Pacific Standard Time": "America/Los_Angeles", "E. South America Standard Time": "America/Sao_Paulo",
+}
+
+
+def _named_zone(name: str) -> ZoneInfo | None:
+    """The zone a calendar names: "Europe/Berlin", Outlook's "W. Europe Standard Time", "/example.org/Europe/Berlin"."""
+    tail = "/".join(name.split("/")[-2:])
+    for known in (OUTLOOK_ZONES.get(name), name, tail):
+        with contextlib.suppress(ZoneInfoNotFoundError, ValueError, OSError):
+            if known:
+                return ZoneInfo(known)
+    return None
 
 
 def _text(v: str) -> str:
@@ -64,28 +112,126 @@ def _text(v: str) -> str:
 
 
 def parse_ics(text: str, default_tz: str = "Asia/Almaty") -> list[Event]:
+    return [r.event for r in _read(text, default_tz) if not r.cancelled]
+
+
+def _read(text: str, default_tz: str) -> list[_Raw]:
     events, cur = [], None
     for line in _unfold(text):
         if line == "BEGIN:VEVENT":
-            cur = {}
+            cur = {"EXDATE": []}
         elif line == "END:VEVENT" and cur is not None:
-            if "DTSTART" in cur and cur.get("STATUS", ("", ""))[0].upper() != "CANCELLED":
+            cancelled = cur.get("STATUS", ("", ""))[0].upper() == "CANCELLED"
+            if "DTSTART" in cur and (not cancelled or "RECURRENCE-ID" in cur):
                 start = _dt(*cur["DTSTART"], default_tz)
                 end = _dt(*cur["DTEND"], default_tz) if "DTEND" in cur else start + timedelta(hours=1)
                 desc = cur.get("DESCRIPTION", ("", ""))[0]
                 loc = _text(cur.get("LOCATION", ("", ""))[0])
                 link = (MEETING_LINK.search(loc) or MEETING_LINK.search(_text(desc)))
-                events.append(Event(start, end, _text(cur.get("SUMMARY", ("", ""))[0]), loc,
-                                    link.group(0) if link else "", cur.get("UID", ("", ""))[0]))
+                event = Event(start, end, _text(cur.get("SUMMARY", ("", ""))[0]), loc,
+                              link.group(0) if link else "", cur.get("UID", ("", ""))[0])
+                events.append(_Raw(event, _own(*cur["DTSTART"], default_tz), cur.get("RRULE", ("", ""))[0],
+                                   frozenset(_dt(v, p, default_tz) for v, p in cur["EXDATE"]),
+                                   _dt(*cur["RECURRENCE-ID"], default_tz) if "RECURRENCE-ID" in cur else None,
+                                   cancelled))
             cur = None
         elif cur is not None and ":" in line:
             head, value = line.split(":", 1)
             name, _, params = head.partition(";")
-            if name in ("DTSTART", "DTEND"):
+            if name == "EXDATE":
+                cur[name] += [(v.strip(), params) for v in value.split(",") if v.strip()]
+            elif name in ("DTSTART", "DTEND", "RRULE", "RECURRENCE-ID"):
                 cur[name] = (value.strip(), params)
             elif name in ("SUMMARY", "LOCATION", "DESCRIPTION", "UID", "STATUS"):
                 cur[name] = (value, params)
     return events
+
+
+DAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+RULE_PARTS = {"FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "BYMONTHDAY", "BYMONTH", "WKST"}
+MAX_YEARS = 20                       # a rule is followed this long from its first day
+
+
+def _matcher(rule: dict[str, str], first: date):
+    """A test «does the rule fall on this day», or None for a rule this module does not know."""
+    freq, every = rule.get("FREQ"), int(rule.get("INTERVAL", "1"))
+    by_day = [re.fullmatch(r"([+-]?\d+)?(MO|TU|WE|TH|FR|SA|SU)", d) for d in rule.get("BYDAY", "").split(",") if d]
+    by_date = [int(d) for d in rule.get("BYMONTHDAY", "").split(",") if d]
+    if (set(rule) - RULE_PARTS or every < 1 or None in by_day or rule.get("WKST", "MO") != "MO"
+            or (by_day and by_date) or (freq != "MONTHLY" and (by_date or any(m.group(1) for m in by_day)))
+            or (freq == "YEARLY" and by_day) or rule.get("BYMONTH", str(first.month)) != str(first.month)
+            or ("BYMONTH" in rule and freq != "YEARLY")):
+        return None
+    weekdays = {DAYS.index(m.group(2)) for m in by_day}
+
+    def in_month(d: date) -> bool:
+        last = (d.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        if by_date:
+            return d.day in by_date or d.day - last.day - 1 in by_date
+        if by_day:
+            nth, from_end = (d.day - 1) // 7 + 1, -((last.day - d.day) // 7 + 1)
+            return any(DAYS.index(m.group(2)) == d.weekday() and (not m.group(1) or int(m.group(1)) in (nth, from_end))
+                       for m in by_day)
+        return d.day == first.day
+
+    if freq == "DAILY":
+        return lambda d: (d - first).days % every == 0 and (not weekdays or d.weekday() in weekdays)
+    if freq == "WEEKLY":
+        monday = first - timedelta(days=first.weekday())
+        return lambda d: (d - monday).days // 7 % every == 0 and d.weekday() in (weekdays or {first.weekday()})
+    if freq == "MONTHLY":
+        return lambda d: ((d.year - first.year) * 12 + d.month - first.month) % every == 0 and in_month(d)
+    if freq == "YEARLY":
+        return lambda d: (d.year - first.year) % every == 0 and (d.month, d.day) == (first.month, first.day)
+    return None
+
+
+def _occurrences(raw: _Raw, since: datetime, until: datetime) -> list[datetime]:
+    """The starts (UTC) of a recurring event that touch [since, until]."""
+    length, first, zone = raw.event.end - raw.event.start, raw.begins.date(), raw.begins.tzinfo
+    try:
+        rule = dict(part.split("=", 1) for part in raw.rule.upper().split(";") if part)
+        left = int(rule.get("COUNT", "0")) or None
+        fits = _matcher(rule, first)
+        stop = _dt(rule["UNTIL"], "", str(zone)) if "UNTIL" in rule else None
+        if stop and "T" not in rule["UNTIL"]:
+            stop += timedelta(days=1, seconds=-1)            # a day: the whole of it
+    except ValueError:
+        fits = None
+    if fits is None:
+        return [raw.event.start]
+    out, day = [], first
+    while (day - first).days <= MAX_YEARS * 366:
+        # the first day counts whether the rule falls on it or not (RFC 5545)
+        if day == first or fits(day):
+            start = datetime.combine(day, raw.begins.time(), zone).astimezone(UTC)
+            if start > until or (stop and start > stop):
+                break
+            if start + length >= since:
+                out.append(start)
+            if left is not None:
+                left -= 1
+                if not left:
+                    break
+        day += timedelta(days=1)
+    return out
+
+
+def busy_times(text: str, tz: str, since: datetime, until: datetime) -> list[Event]:
+    """Every event of a calendar as it happens: a recurring one as many times as it falls between the two moments."""
+    raws = _read(text, tz)
+    moved = {(r.event.uid, r.moved) for r in raws if r.moved}
+    out = []
+    for r in raws:
+        if r.cancelled:
+            continue
+        if not r.rule or r.moved:
+            out.append(r.event)
+            continue
+        length = r.event.end - r.event.start
+        out += [replace(r.event, start=s, end=s + length) for s in _occurrences(r, since, until)
+                if s not in r.skipped and (r.event.uid, s) not in moved]
+    return out
 
 
 def free_slots(busy: list[Event], now: datetime, *, tz: str = "Asia/Almaty", days: int = 5, start_h: int = 10,
@@ -151,7 +297,10 @@ TRANSPORT = None          # tests set an httpx.MockTransport here
 _cache: dict[str, tuple[float, list[Event]]] = {}
 
 
-def load_busy(url: str | None, tz: str, *, ttl_s: float = 600) -> list[Event] | None:
+BUSY_DAYS = 40                       # free_slots looks at most 14 working days ahead
+
+
+def load_busy(url: str | None, tz: str, now: datetime, *, ttl_s: float = 600) -> list[Event] | None:
     """Busy events from the secret iCal address; None when not configured or not reachable
     (then the draft keeps its placeholder: never propose times we could not check)."""
     import time as _time
@@ -169,13 +318,13 @@ def load_busy(url: str | None, tz: str, *, ttl_s: float = 600) -> list[Event] | 
             r.raise_for_status()
     except httpx.HTTPError:
         return None
-    events = parse_ics(r.text, tz)
+    events = busy_times(r.text, tz, now - timedelta(days=1), now + timedelta(days=BUSY_DAYS))
     _cache[url] = (_time.monotonic(), events)
     return events
 
 
 def slot_lines(url: str | None, now: datetime, *, tz: str, country: str | None, lang: str) -> list[str] | None:
-    busy = load_busy(url, tz)
+    busy = load_busy(url, tz, now)
     if busy is None:
         return None
     slots = free_slots(busy, now, tz=tz, their_tz=COUNTRY_TZ.get((country or "").upper()))

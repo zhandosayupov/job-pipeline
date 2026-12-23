@@ -38,7 +38,8 @@ pub fn read<T: Answer>(object: &Map<String, Value>) -> Result<T, String> {
 }
 
 impl Fields<'_> {
-    fn note(&mut self, name: &str, kind: &str) {
+    /// Records a problem with a field, for rules that only one answer type has.
+    pub fn note(&mut self, name: &str, kind: &str) {
         self.problems.push(format!("{}{name}: {kind}", self.path));
     }
 
@@ -84,6 +85,17 @@ impl Fields<'_> {
         self.take(name, v, None)
     }
 
+    pub fn int(&mut self, name: &str) -> i64 {
+        let v = self.required(name).map(int);
+        self.take(name, v, 0)
+    }
+
+    /// `int | None = None`
+    pub fn maybe_int(&mut self, name: &str) -> Option<i64> {
+        let v = self.raw(name).filter(|v| !v.is_null()).map(|v| int(v).map(Some));
+        self.take(name, v, None)
+    }
+
     pub fn int_or(&mut self, name: &str, default: i64) -> i64 {
         let v = self.raw(name).map(int);
         self.take(name, v, default)
@@ -125,6 +137,26 @@ impl Fields<'_> {
         let said = self.raw(name).and_then(Value::as_str).unwrap_or(default);
         let said = strip(said).to_lowercase().replace([' ', '-'], "_");
         allowed.iter().find(|w| **w == said).copied().unwrap_or(default)
+    }
+
+    /// `Literal[...] = default`: one of the listed words exactly.
+    pub fn literal_or(
+        &mut self,
+        name: &str,
+        allowed: &[&'static str],
+        default: &'static str,
+    ) -> &'static str {
+        let said = |v: &Value| allowed.iter().find(|w| v == **w).copied().ok_or("literal_error");
+        let v = self.raw(name).map(said);
+        self.take(name, v, default)
+    }
+
+    /// `extra="forbid"`: call it last, as pydantic reports the unknown fields after the known ones.
+    pub fn no_other_fields(&mut self, known: &[&str]) {
+        for name in self.object.keys().filter(|k| !known.contains(&k.as_str())) {
+            self.problems
+                .push(format!("{}{name}: extra_forbidden", self.path));
+        }
     }
 
     pub fn object<T: Answer>(&mut self, name: &str) -> Option<T> {

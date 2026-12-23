@@ -93,6 +93,8 @@ pub struct Post {
     pub id: String,
     pub text: String,
     pub datetime: Option<String>,
+    /// Links out of Telegram. The preview turns every address into a link, so a post without one has no form.
+    pub links: Vec<String>,
 }
 
 /// Collects the posts of the t.me/s/<channel> preview.
@@ -128,6 +130,18 @@ impl Handler for Preview {
                 }
             }
             "br" => self.data("\n", false),
+            "a" => {
+                static OUT: LazyLock<PyRegex> = LazyLock::new(|| {
+                    PyRegex::new(r"^https?://(?!(?:t|telegram)\.me(?:/|$))", true).expect("a valid pattern")
+                });
+                if let Some((post, href)) = self.posts.last_mut().zip(attrs.get("href"))
+                    && self.in_text
+                    && OUT.is_match(href)
+                    && !post.links.iter().any(|l| l == href)
+                {
+                    post.links.push(href.to_owned());
+                }
+            }
             "time" => {
                 if let Some((post, at)) = self
                     .posts
@@ -165,6 +179,7 @@ pub fn read_preview(page: &str) -> Vec<Post> {
     p.posts.retain_mut(|post| {
         let lines: Vec<String> = splitlines(&post.text).into_iter().map(squeeze).collect();
         post.text = strip(&lines.join("\n")).to_owned();
+        post.links.truncate(10);
         !post.text.is_empty()
     });
     p.posts
@@ -200,7 +215,7 @@ pub fn telegram(ctx: &mut Ctx) -> Result<()> {
                     url: format!("https://t.me/{channel}/{id}"),
                     description: post.text,
                     posted_at: post.datetime.and_then(|d| iso_utc(&Value::String(d))),
-                    extra: json!({"channel": channel})
+                    extra: json!({"channel": channel, "links": post.links})
                         .as_object()
                         .cloned()
                         .unwrap_or_default(),

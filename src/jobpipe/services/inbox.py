@@ -32,7 +32,7 @@ from ..domain.job import Posting
 from ..domain.message import InMessage
 from ..ports.notifier import Notifier
 from . import calendar as cal
-from . import control, live
+from . import control, live, questions
 from . import reply as replymod
 from . import triage as tr
 from .app_data import ApplicationData
@@ -465,7 +465,7 @@ def make_draft(conn, clock, cfg: AppConfig, kb: KnowledgeBase, router, notifier:
     n = int(data.get("drafts", 0)) + 1
     web_only = m.channel == "gmail" and bool(NO_REPLY.search(m.from_addr))
     data.update({"drafts": n, "draft": {
-        "n": n, "text": d.text, "lang": d.lang, "ok": d.ok, "placeholders": d.placeholders,
+        "n": n, "text": d.text, "lang": d.lang, "ok": d.ok, "placeholders": d.placeholders, "keep": d.keep,
         "topics": sorted(d.topics), "generated": d.generated, "notes": d.notes, "category": t.category,
         "reply_to": {"ext_id": m.ext_id, "references": m.references, "addr": m.from_addr, "subject": m.subject,
                      "thread_key": m.thread_key},
@@ -533,6 +533,8 @@ def card_buttons(conn, conv_id: str) -> list[list[tuple[str, str]]]:
         rows.append([(label, f"m:ok:{rid}")])
     if d.get("placeholders"):
         rows.append([("✍️ Заполнить " + d["placeholders"][0][9:-2][:30], f"m:fill:{rid}")])
+    if d.get("last_answer"):
+        rows.append([("💾 Запомнить ответ", f"m:save:{rid}")])
     rows.append([("🔁 Переделать", f"m:redo:{rid}"),
                  ("✅ Ответил сам" if d["web_only"] else "🙅 Не отвечать", f"m:no:{rid}")])
     return rows
@@ -566,7 +568,8 @@ def approve(conn, clock, queue: Queue, conv_id: str, actor: str = "owner") -> st
     return "Черновик появится в Gmail в течение минуты; отправишь сам (код письма не отправляет)."
 
 
-def message_decision(conn: sqlite3.Connection, clock: Clock, queue: Queue, action: str, rowid: int) -> str:
+def message_decision(conn: sqlite3.Connection, clock: Clock, queue: Queue, action: str, rowid: int,
+                     cfg: AppConfig | None = None) -> str:
     conv = conn.execute("SELECT rowid, * FROM conversations WHERE rowid = ?", (rowid,)).fetchone()
     if conv is None:
         return "Переписка не найдена."
@@ -587,6 +590,17 @@ def message_decision(conn: sqlite3.Connection, clock: Clock, queue: Queue, actio
             return "Заполнять нечего."
         control.set_flag(conn, clock, FILL_FLAG, f"{rowid}|{iso(clock.now())}", actor="owner")
         return f"Напиши следующим сообщением: {d['placeholders'][0][9:-2]}. (/cancel — передумал)"
+    if action == "save":
+        kept = d.get("last_answer")
+        if not kept or cfg is None:
+            return "Запоминать нечего."
+        questions.save_answer(cfg, questions.pattern_for(kept["question"]), kept["question"], kept["answer"])
+        d["last_answer"] = None
+        _save_conv(conn, conv["id"], data)
+        record_event(conn, clock, entity="conversation", entity_id=conv["id"], kind="note", actor="owner",
+                     data={"kept_answer": kept["question"][:200]})
+        return ("💾 Запомнил. На такой же вопрос отвечу этим текстом, в письмах и в анкетах: "
+                f"«{kept['question'][:150]}»")
     if action == "no":
         _walk(conn, clock, conv["id"], ["triaged", "waiting"], data={"declined": d.get("n")}, actor="owner")
         record_event(conn, clock, entity="conversation", entity_id=conv["id"], kind="reply_outcome", actor="owner",
@@ -876,6 +890,8 @@ def fill_next(conn, clock, text: str) -> tuple[str, list | None]:
     hole = d["placeholders"].pop(0)
     d["text"] = d["text"].replace(hole, text.strip(), 1)
     d.setdefault("filled", []).append(hole)
+    question = (d.get("keep") or {}).get(hole)
+    d["last_answer"] = {"question": question, "answer": text.strip()} if question else None
     _save_conv(conn, conv["id"], data)
     record_event(conn, clock, entity="conversation", entity_id=conv["id"], kind="note", actor="owner",
                  data={"filled": hole})

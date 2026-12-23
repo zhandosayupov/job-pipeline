@@ -238,6 +238,9 @@ class PolicyCfg(_Model):
     # A submit whose outcome is unknown (the worker vanished, no confirmation seen): "ask" the owner, or
     # "retry" it once (fill and submit again; at worst a duplicate application).
     interrupted_submits: Literal["ask", "retry"] = "ask"
+    # A site where this many applications in a row failed for the same reason of the site's own (its captcha, its
+    # sign-in, a broken page) gets no new ones for a day after the last failure. null = off.
+    pause_site_after_failures: int | None = 5
     # With apply at L2, an application that cannot go out alone (a required question without an answer)
     # waits quietly for /questions instead of an «Отправить / Не отправлять» card.
     approval_cards: bool = True

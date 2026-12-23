@@ -113,6 +113,11 @@ impl Prefilter {
         })
     }
 
+    /// A posting whose title or company is on `filters.years_exceptions`: the years gate leaves it alone.
+    pub fn years_excepted(&self, text: &str) -> bool {
+        self.years_exceptions.first(text).is_some()
+    }
+
     pub fn decide(&self, p: &Posting) -> Decision {
         // Title rules first: they drop about 90% of the postings, and the signals read the whole description.
         let title_drop = |rule, matched: Option<&str>| Decision {

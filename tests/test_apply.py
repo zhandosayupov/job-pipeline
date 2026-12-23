@@ -657,6 +657,27 @@ def test_submit_lost_never_overwrites_a_known_outcome(env, app_cfg, clock):
     assert se.status("apply:acme:gh:acme:1") == "done"
 
 
+def test_a_lost_lease_never_frees_the_key_of_a_sent_application(env, app_cfg, clock):
+    conn, _q, _api, notifier, _ = env
+    app_cfg.policy.interrupted_submits = "retry"
+    se = control.SideEffects(conn, clock)
+    se.plan("apply:acme:gh:acme:1", "submit")
+    se.mark("apply:acme:gh:acme:1", "done")
+    for s in ("filling", "submitting", "applied"):
+        ap.transition(conn, clock, "application", "app:gh:acme:1", s)
+    told = len(notifier.messages)
+    ap.submit_lost(conn, clock, notifier, "app:gh:acme:1", cfg=app_cfg)       # the lease of a result already here
+    assert se.status("apply:acme:gh:acme:1") == "done" and state(conn) == "applied"
+    assert len(notifier.messages) == told
+
+
+def test_a_late_fill_result_reserves_nothing(env, app_cfg, clock):
+    conn, q, _api, _notifier, _ = env
+    with pytest.raises(ap.StaleState):
+        ap._start_submit(conn, clock, q, "app:gh:acme:1", expected="filling")  # it is `ready` again
+    assert control.SideEffects(conn, clock).status("apply:acme:gh:acme:1") is None
+
+
 @pytest.mark.parametrize("url,platform", [
     ("https://job-boards.greenhouse.io/acme/jobs/1", "greenhouse"),
     ("https://boards.greenhouse.io/acme/jobs/1", "greenhouse"),
@@ -1214,7 +1235,15 @@ def test_emailed_code_is_taken_from_the_mailbox_and_entered_without_a_tap(env, a
     clock.advance(16)
     mailbox.append(mail("Security code for your application to Beta", "Your security code is 33334444.",
                         clock.now()))
-    assert api.take_code() == "33334444"
+    mailbox.append(b"Subject: Security code\nDate: Fri, 31 Dec 9999 23:59:59 -1200\n\nYour security code is 99998888.")
+    assert api.take_code() == "33334444"                    # a mail nobody can read hides nothing
+
+
+def test_a_message_without_an_id_does_not_hold_up_the_others(env):
+    conn, _q, api, _notifier, _ = env
+    good = {"chat_id": 1, "msg_id": 2, "text": "Hello", "username": "jane"}
+    assert api.inbound([good, {"text": "no id"}, 5, {**good, "msg_id": 3}]) == {"stored": 2}
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE type = 'inbox.process'").fetchone()[0] == 1
 
 
 def test_security_code_mail_is_parsed_and_stale_codes_are_left_alone(env, app_cfg, clock):
@@ -2017,6 +2046,64 @@ def test_a_host_that_refused_three_times_is_left_alone_for_a_day(env, app_cfg, c
     assert not ap.host_paused(conn, clock, host)
     assert ap._note_refusal(conn, clock, host) == 1                         # a new day starts a new count
     assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
+
+
+def fail_in_a_row(conn, clock, n):
+    for i in range(n):
+        create_entity(conn, clock, "job", f"s:{i}", columns={"source": "x", "kind": "ats", "company": f"C{i}",
+                                                             "title": "Dev", "url": f"https://x.example/{i}"})
+        create_entity(conn, clock, "application", f"app:s:{i}", data={"platform": "greenhouse"},
+                      columns={"job_id": f"s:{i}", "idempotency_key": f"s{i}"})
+        for to in ("tailoring", "ready", "filling", "apply_failed"):
+            transition(conn, clock, "application", f"app:s:{i}", to, actor="worker",
+                       data={"error": "captcha or bot check"} if to == "apply_failed" else None)
+
+
+def test_nothing_new_goes_to_a_site_where_everything_fails_the_same_way(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    fail_in_a_row(conn, clock, app_cfg.policy.pause_site_after_failures)
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == [] == ap.schedule(conn, clock, app_cfg, q, notifier)
+    ours = conn.execute("SELECT state FROM applications WHERE id = 'app:gh:acme:1'").fetchone()[0]
+    assert ours == "ready" and len(notifier.messages) == 1 and "⏸ greenhouse: 5 заявок" in notifier.messages[0]
+    # the wait is over: one application is the test, the others go after its result
+    create_entity(conn, clock, "job", "s:new", columns={"source": "x", "kind": "ats", "company": "New", "title": "Dev",
+                                                        "url": "https://boards.greenhouse.io/new/jobs/9"})
+    create_entity(conn, clock, "application", "app:s:new",
+                  data={"platform": "greenhouse", "approved_cv": True, "artifacts": {"pdf": "x"}},
+                  columns={"job_id": "s:new", "idempotency_key": "snew"})
+    for to in ("tailoring", "ready"):
+        transition(conn, clock, "application", "app:s:new", to)
+    clock.advance(25 * 3600)
+    app_cfg.policy.company_caps = {}
+    [first] = ap.schedule(conn, clock, app_cfg, q, notifier)
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == []
+    transition(conn, clock, "application", first, "submitting")
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == []
+    transition(conn, clock, "application", first, "applied", actor="worker")
+    [second] = ap.schedule(conn, clock, app_cfg, q, notifier)
+    assert {first, second} == {"app:gh:acme:1", "app:s:new"}
+
+
+def test_the_site_pause_can_be_switched_off(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    fail_in_a_row(conn, clock, 9)
+    app_cfg.policy.pause_site_after_failures = None
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
+
+
+@pytest.mark.parametrize("links, manual", [([], True), (["https://acme.example/apply"], False), (None, False)])
+def test_a_telegram_post_without_a_link_goes_straight_to_the_owner(env, app_cfg, clock, links, manual):
+    conn, q, _api, notifier, _ = env
+    extra = {} if links is None else {"extra": {"links": links}}
+    conn.execute("UPDATE jobs SET url = 'https://t.me/ch/5', source = 'telegram', data_json = ?", (json.dumps(extra),))
+    sent = ap.schedule(conn, clock, app_cfg, q, notifier)
+    if not manual:
+        assert sent == ["app:gh:acme:1"] and state(conn) == "filling"
+        return
+    assert sent == [] and state(conn) == "apply_failed" and data(conn)["owner_manual"] and notifier.messages == []
+    assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+    assert [r["url"] for r in ap.pending_rows(conn)] == ["https://t.me/ch/5"]    # listed by /pending
+    assert ap.requeue_failed(conn, clock, app_cfg, force=True) == 0
 
 
 def test_refused_fills_count_toward_the_host_pause(env, app_cfg, clock):

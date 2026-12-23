@@ -7,6 +7,8 @@ check): a VM that is down cannot send its own alert, the outside service does.
 """
 from __future__ import annotations
 
+import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -19,6 +21,8 @@ from ..ports.notifier import Notifier
 from . import control
 
 LAST_RUN = "last_run."
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -131,32 +135,51 @@ def _integrity(path: Path) -> bool:
         return False
 
 
-def llm_check(conn: sqlite3.Connection, clock: Clock, router_factory) -> Check | None:
-    """Once a day: one `ping` through the router, so a dead key or quota shows before labeling fails.
-    Between pings the last result stands (no quota spent every hour)."""
+LLM_FLAG = "selfcheck.llm_pings"
+
+
+def llm_checks(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, router_factory) -> list[Check]:
+    """One `ping` a day to every provider that is on and has a key, so a dead key or quota shows before labeling
+    fails: the chain hides a dead provider behind the next one. One that did not answer is asked again every hour, and
+    is told about after the second time in a row (a 503 passes). When nobody answers, that is the one alert."""
     from .llm_router import LLMUnavailable
 
     day = clock.now().date().isoformat()
-    last = control.get_flag(conn, "selfcheck.llm_last") or ""
-    if last.startswith(day + " "):
-        ok = last.endswith(" ok")
-        return Check("llm", ok, "" if ok else "no LLM provider answered the daily ping (see /status)")
-    try:
-        router_factory().complete("ping", {"word": "selfcheck"})
-        result = "ok"
-    except (LLMUnavailable, ValueError):
-        result = "fail"
-    control.set_flag(conn, clock, "selfcheck.llm_last", f"{day} {result}", actor="selfcheck")
-    return Check("llm", result == "ok", "" if result == "ok" else "no LLM provider answered the daily ping")
+    old = json.loads(control.get_flag(conn, LLM_FLAG) or "{}")
+    state = {"day": day, "ok": old.get("ok", []) if old.get("day") == day else [], "fails": dict(old.get("fails", {}))}
+    names = [n for n, p in cfg.llm.providers.items() if p.enabled and cfg.secrets.get(p.key_env)]
+    state["fails"] = {n: c for n, c in state["fails"].items() if n in names}
+    router = router_factory()
+    for name in names:
+        if name in state["ok"]:
+            continue
+        try:
+            router.complete("ping", {"word": "selfcheck"}, chain=[name])
+            state["ok"].append(name)
+            state["fails"].pop(name, None)
+        except LLMUnavailable as e:
+            # skipped: our own quota, cooldown or breaker, which says nothing about the key or the service
+            if not all(": skipped (" in a for a in e.attempts):
+                state["fails"][name] = state["fails"].get(name, 0) + 1
+        except ValueError:          # the prompt or the config: told as a failed ping, the other checks still count
+            log.exception("the ping could not be asked")
+            state["fails"][name] = state["fails"].get(name, 0) + 1
+    state["fails"] = dict(sorted(state["fails"].items()))
+    if state != old:
+        control.set_flag(conn, clock, LLM_FLAG, json.dumps(state), actor="selfcheck")
+    fails = state["fails"]
+    if all(n in fails for n in names):
+        return [Check("llm", False, "no LLM provider answered the daily ping (see /status)")]
+    return [Check("llm", True)] + [
+        Check(f"llm.{n}", fails.get(n, 0) < 2, f"{n} did not answer {fails[n]} pings in a row (see /status)"
+              if fails.get(n, 0) >= 2 else "") for n in names]
 
 
 def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, notifier: Notifier, ping=None,
         router_factory=None) -> list[Check]:
     checks = gather(conn, clock, cfg)
     if router_factory is not None and cfg.llm.tasks.get("ping"):
-        c = llm_check(conn, clock, router_factory)
-        if c:
-            checks.append(c)
+        checks += llm_checks(conn, clock, cfg, router_factory)
     names = {c.name for c in checks}
     for (key,) in conn.execute("SELECT key FROM control WHERE key LIKE 'selfcheck.%' AND value = 'fail'").fetchall():
         if key.removeprefix("selfcheck.") not in names:      # the check is gone (source disabled, worker removed)

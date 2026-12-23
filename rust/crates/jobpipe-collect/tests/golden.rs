@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)] // a failed unwrap is a failed test
 
 use jobpipe_collect::posting::Posting;
-use jobpipe_collect::{community, deeplink, geo, hn_apply, html, prefilter::Prefilter, text};
+use jobpipe_collect::{community, deeplink, geo, hn_apply, html, prefilter::Prefilter, russian, text};
 use jobpipe_core::config::{Policy, example};
 use jobpipe_core::states::Entity;
 use serde_json::{Value, json};
@@ -193,7 +193,7 @@ fn channel_pages() {
     for r in rows(&g, "telegram") {
         let posts = community::read_preview(r[0].as_str().unwrap()).into_iter();
         let posts: Vec<_> = posts
-            .map(|p| json!({"post": p.id, "text": p.text, "datetime": p.datetime}))
+            .map(|p| json!({"post": p.id, "text": p.text, "datetime": p.datetime, "links": p.links}))
             .collect();
         d.eq("posts", &r[0], json!(posts), &r[1]);
     }
@@ -214,6 +214,25 @@ fn state_machines() {
             targets.sort_unstable();
             d.eq(state, want, json!(targets), &want["edges"][*state]);
         }
+    }
+    d.done();
+}
+
+#[test]
+fn hh_pages() {
+    let (g, mut d) = (golden(), Diff::default());
+    for r in rows(&g, "hh_pages") {
+        let got = russian::parse_hh_search(r[0].as_str().unwrap(), r[1].as_str().unwrap());
+        let got = got.map_or(Value::Null, |all| {
+            let posting = |p: Posting| {
+                json!({"source": p.source, "kind": p.kind, "source_job_id": p.source_job_id, "company": p.company,
+                       "title": p.title, "url": p.url, "description": p.description, "location": p.location,
+                       "country": p.country, "remote": p.remote, "posted_at": p.posted_at,
+                       "salary_text": p.salary_text, "extra": p.extra, "description_html": p.description_html})
+            };
+            all.into_iter().map(posting).collect()
+        });
+        d.eq("hh page", &r[0], got, &r[2]);
     }
     d.done();
 }

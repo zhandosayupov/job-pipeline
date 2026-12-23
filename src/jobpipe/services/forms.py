@@ -182,7 +182,7 @@ def _pick_many(options: list[str], wanted: str) -> str | None:
 
 
 def _pick_option(options: list[str], wanted: str) -> str | None:
-    """Map an answer onto a select/radio option: exact, yes/no, then containment."""
+    """Map an answer onto a select/radio option: exact, yes/no, then one inside the other."""
     if not options:
         return wanted
     low = wanted.strip().lower()
@@ -195,9 +195,15 @@ def _pick_option(options: list[str], wanted: str) -> str | None:
             if rx.match(o.strip()):
                 return o
     for o in options:
-        if low and (low in o.lower() or o.lower() in low):
+        # whole words: "No" is not in "Not sure", nor "Male" in "female engineer", nor "Java" in "JavaScript"
+        opt = o.strip().lower()
+        if low and opt and (_has_words(opt, low) or (len(opt) > 1 and _has_words(low, opt))):
             return o
     return None
+
+
+def _has_words(text: str, words: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(words)}(?!\w)", text) is not None
 
 
 _COUNTRIES = {

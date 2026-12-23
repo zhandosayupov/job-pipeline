@@ -1,10 +1,11 @@
 //! Python string and regular-expression semantics. Rust's own differ in details that would give a job another
 //! fingerprint or signal than Python gives it: what `\w`, `\s`, `\b` and `$` match, and what `str.split` splits on.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use fancy_regex::{Regex, RegexBuilder};
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
 /// `str.isspace()`: Unicode white space plus the four ASCII separators.
 pub fn is_space(c: char) -> bool {
@@ -20,6 +21,67 @@ pub fn is_word(c: char) -> bool {
         c.general_category_group(),
         GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number
     )
+}
+
+/// The value of a decimal digit in any script. Unicode keeps each script's ten digits together, zero first.
+fn decimal(c: char) -> Option<u32> {
+    let is_decimal = |c: char| c.general_category() == GeneralCategory::DecimalNumber;
+    if c.is_ascii() || !is_decimal(c) {
+        return c.to_digit(10);
+    }
+    let before = (0..u32::from(c)).rev().map_while(char::from_u32);
+    Some(before.take_while(|c| is_decimal(*c)).count() as u32 % 10)
+}
+
+/// The text with the digits of other scripts as 0-9, which is how `int()` and `float()` read them.
+pub fn ascii_digits(s: &str) -> Cow<'_, str> {
+    if s.is_ascii() {
+        return s.into();
+    }
+    let ascii = |c| decimal(c).and_then(|d| char::from_digit(d, 10)).unwrap_or(c);
+    s.chars().map(ascii).collect::<String>().into()
+}
+
+/// `int(s)`, or None where Python raises. A number beyond i64 stops at its ends.
+pub fn int(s: &str) -> Option<i64> {
+    let s = ascii_digits(strip(s));
+    let digits = s.strip_prefix(['-', '+']).unwrap_or(&s);
+    let group = |g: &str| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit());
+    if !digits.split('_').all(group) {
+        return None;
+    }
+    let n = digits.replace('_', "").parse().unwrap_or(i64::MAX);
+    Some(if s.starts_with('-') { -n } else { n })
+}
+
+/// Digits that are not decimal ones (superscripts, circled numbers): `isdigit()` counts them, `int()` refuses them.
+const OTHER_DIGITS: [(char, char); 20] = [
+    ('\u{b2}', '\u{b3}'),
+    ('\u{b9}', '\u{b9}'),
+    ('\u{1369}', '\u{1371}'),
+    ('\u{19da}', '\u{19da}'),
+    ('\u{2070}', '\u{2070}'),
+    ('\u{2074}', '\u{2079}'),
+    ('\u{2080}', '\u{2089}'),
+    ('\u{2460}', '\u{2468}'),
+    ('\u{2474}', '\u{247c}'),
+    ('\u{2488}', '\u{2490}'),
+    ('\u{24ea}', '\u{24ea}'),
+    ('\u{24f5}', '\u{24fd}'),
+    ('\u{24ff}', '\u{24ff}'),
+    ('\u{2776}', '\u{277e}'),
+    ('\u{2780}', '\u{2788}'),
+    ('\u{278a}', '\u{2792}'),
+    ('\u{10a40}', '\u{10a43}'),
+    ('\u{10e60}', '\u{10e68}'),
+    ('\u{11052}', '\u{1105a}'),
+    ('\u{1f100}', '\u{1f10a}'),
+];
+
+/// `str.isdigit()`.
+pub fn is_digits(s: &str) -> bool {
+    let digit = |c| decimal(c).is_some() || OTHER_DIGITS.iter().any(|(a, b)| (*a..=*b).contains(&c));
+    !s.is_empty() && s.chars().all(digit)
 }
 
 /// `str.split()`.
@@ -83,6 +145,38 @@ pub fn back(s: &str, at: usize, n: usize) -> usize {
 /// The byte index `n` characters after byte `at` (the end when there are fewer).
 pub fn forward(s: &str, at: usize, n: usize) -> usize {
     s[at..].char_indices().nth(n).map_or(s.len(), |(i, _)| at + i)
+}
+
+/// `repr(s)`, for texts that hold a formatted Python list.
+pub fn repr(s: &str) -> String {
+    use unicode_properties::GeneralCategoryGroup::{Other, Separator};
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(quote);
+    for c in s.chars() {
+        match (c, u32::from(c)) {
+            ('\n', _) => out.push_str("\\n"),
+            ('\r', _) => out.push_str("\\r"),
+            ('\t', _) => out.push_str("\\t"),
+            _ if c == quote || c == '\\' => out.extend(['\\', c]),
+            (' '..='~', _) => out.push(c),
+            _ if !c.is_ascii() && !matches!(c.general_category_group(), Other | Separator) => out.push(c),
+            (_, n @ ..0x100) => out.push_str(&format!("\\x{n:02x}")),
+            (_, n @ ..0x10000) => out.push_str(&format!("\\u{n:04x}")),
+            (_, n) => out.push_str(&format!("\\U{n:08x}")),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// `repr` of a list of strings.
+pub fn repr_list<S: AsRef<str>>(items: &[S]) -> String {
+    let items: Vec<String> = items.iter().map(|s| repr(s.as_ref())).collect();
+    format!("[{}]", items.join(", "))
 }
 
 const WORD: &str = r"[\p{L}\p{N}_]";
@@ -163,6 +257,12 @@ impl PyRegex {
         })
     }
 
+    /// The first match as text: the whole of it, then its groups.
+    pub fn groups<'a>(&self, text: &'a str) -> Option<Vec<Option<&'a str>>> {
+        let found = self.captures_iter(text).next()?;
+        Some(found.into_iter().map(|g| g.map(|(a, b)| &text[a..b])).collect())
+    }
+
     /// `re.split` for a pattern without groups.
     pub fn split<'a>(&self, text: &'a str) -> Vec<&'a str> {
         let (mut out, mut from) = (Vec::new(), 0);
@@ -204,7 +304,6 @@ fn needs_exact(text: &str) -> bool {
 }
 
 fn is_connector(c: char) -> bool {
-    use unicode_properties::GeneralCategory;
     c.general_category() == GeneralCategory::ConnectorPunctuation
 }
 
@@ -292,6 +391,37 @@ mod tests {
             (head("дом", 2), back("дом", 6, 2), forward("дом", 2, 1)),
             ("до", 2, 4)
         );
+    }
+
+    #[test]
+    fn reprs() {
+        let items = [
+            "50",
+            "O'Neil",
+            "'\"",
+            "a\\\n\u{1f}\u{a0}\u{200b}\u{e000}Ж🛡",
+            "\u{e0001}",
+        ];
+        assert_eq!(
+            repr_list(&items),
+            r#"['50', "O'Neil", '\'"', 'a\\\n\x1f\xa0\u200b\ue000Ж🛡', '\U000e0001']"#
+        );
+    }
+
+    #[test]
+    fn numbers_like_python() {
+        assert_eq!(
+            (int(" 1_0\n"), int("-٣٤"), int("+7")),
+            (Some(10), Some(-34), Some(7))
+        );
+        assert_eq!(
+            (int(""), int("1__0"), int("5.0"), int("²")),
+            (None, None, None, None)
+        );
+        assert_eq!(int(&"9".repeat(30)), Some(i64::MAX));
+        assert!(is_digits("12") && is_digits("٣²①") && !is_digits("") && !is_digits("½") && !is_digits("1a"));
+        // five sets of ten mathematical digits in a row
+        assert_eq!(ascii_digits("𝟗𝟘𝟙 a"), "901 a");
     }
 
     #[test]

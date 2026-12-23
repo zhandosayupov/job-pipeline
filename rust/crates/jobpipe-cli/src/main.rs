@@ -1,16 +1,24 @@
 //! `jobpipe-rs`: the commands ported to Rust so far (ADR 0049, 0051). Same names, output and exit codes as `jobpipe`.
 
+mod tasks;
+
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use jobpipe_apply::kb::{self, Kb};
+use jobpipe_apply::{apply, dashboard, pending, setbacks, tailor};
 use jobpipe_collect::collector::Collector;
+use jobpipe_collect::hh;
 use jobpipe_core::clock::SystemClock;
 use jobpipe_core::config::{self, Config};
 use jobpipe_core::http::{Http, Replay, Transport, UreqTransport};
 use jobpipe_core::notifier::{LogOnly, Notifier, Quiet, Telegram, is_muted};
+use jobpipe_core::queue::Queue;
 use jobpipe_core::{Error, Result, control, db, log};
+use jobpipe_mail::calendar::BusyCalendar;
+use jobpipe_mail::inbox::{Inbox, mailbox_factory};
 use jobpipe_services::label::Labeler;
 use jobpipe_services::llm::Router;
 use jobpipe_services::runner::Runner;
@@ -25,11 +33,17 @@ const USAGE: &str = "usage:
       --types a,b  --max-seconds N
   jobpipe-rs run label                label the prefiltered jobs
       --limit N
+  jobpipe-rs run tailor               a CV and a letter for the drafts
+      --limit N
+  jobpipe-rs run apply                answer form questions, hand applications to the worker
+      --limit N
+  jobpipe-rs run inbox                read the mail, draft replies
+  jobpipe-rs bot                      the Telegram bot and the worker API, until SIGTERM
   jobpipe-rs run digest [--dry-run]
   jobpipe-rs run retention [--dry-run]
   jobpipe-rs backup                   online copy, then the configured upload
   jobpipe-rs selfcheck
-every command but `check`:
+every command but `check` and `bot`:
       --replay http://127.0.0.1:PORT  recorded answers from this machine, not the network (tests)";
 
 fn main() -> ExitCode {
@@ -38,10 +52,10 @@ fn main() -> ExitCode {
     let (command, rest): (&str, &[&str]) = match args.as_slice() {
         [
             "run",
-            what @ ("collect" | "queue" | "label" | "digest" | "retention"),
+            what @ ("collect" | "queue" | "label" | "tailor" | "apply" | "inbox" | "digest" | "retention"),
             rest @ ..,
         ] => (what, rest),
-        [what @ ("check" | "backup" | "selfcheck"), rest @ ..] => (what, rest),
+        [what @ ("check" | "bot" | "backup" | "selfcheck"), rest @ ..] => (what, rest),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -92,7 +106,9 @@ impl<'a> Flags<'a> {
                 ("--replay", c) if c != "check" && is_loopback(value) => out.replay = Some(value),
                 ("--sources", "collect") => out.sources = value.split(',').collect(),
                 ("--types", "queue") => out.types = value.split(',').collect(),
-                ("--limit", "label") => out.limit = Some(value.parse().map_err(|_| bad())?),
+                ("--limit", "label" | "tailor" | "apply") => {
+                    out.limit = Some(value.parse().map_err(|_| bad())?)
+                }
                 ("--max-seconds", "queue") => {
                     let seconds = value.parse().map_err(|_| bad())?;
                     out.max_seconds = Some(Duration::try_from_secs_f64(seconds).map_err(|_| bad())?);
@@ -122,32 +138,46 @@ fn run(command: &str, flags: &Flags) -> Result<u8> {
         );
         return Ok(0);
     }
-    let web: Box<dyn Transport> = match flags.replay {
-        Some(base) => Box::new(Replay {
+    let web: Arc<dyn Transport + Send + Sync> = match flags.replay {
+        Some(base) => Arc::new(Replay {
             base: base.to_owned(),
             inner: UreqTransport::default(),
         }),
-        None => Box::new(UreqTransport::default()),
+        None => Arc::new(UreqTransport::default()),
     };
+    if command == "bot" {
+        jobpipe_bot::run::run(cfg, web, stop_flag()?.as_ref())?;
+        return Ok(0);
+    }
     let (web, notifier) = (web.as_ref(), notifier(&cfg, web.as_ref()));
     let conn = if command == "selfcheck" {
         db::open_any_schema(&cfg.db_path)?
     } else {
         db::open(&cfg.db_path)?
     };
-    let router = Router::new(&cfg, &conn, &SystemClock, web);
+    let mut router = Router::new(&cfg, &conn, &SystemClock, web);
+    // what the owner's name, phone and address look like is known before the first personal request
+    let kb =
+        matches!(command, "queue" | "tailor" | "apply" | "inbox").then(|| kb::load(&cfg.home.join("kb")));
+    if let Some(Ok(kb)) = &kb {
+        kb.hide_in(&mut router.pii);
+    }
     let it = App {
         cfg: &cfg,
         conn: &conn,
         web,
         notifier: notifier.as_ref(),
         router: &router,
+        kb: kb.as_ref(),
         flags,
     };
     let code = match command {
         "collect" => it.collect()?,
         "queue" => it.queue()?,
         "label" => it.label()?,
+        "tailor" => it.tailor()?,
+        "apply" => it.apply()?,
+        "inbox" => it.inbox()?,
         "digest" => it.digest()?,
         "retention" => it.retention()?,
         "backup" => it.backup()?,
@@ -156,7 +186,24 @@ fn run(command: &str, flags: &Flags) -> Result<u8> {
     if code == 0 {
         control::touch(&conn, &SystemClock, command)?;
     }
+    // it must never fail a run
+    if command != "backup"
+        && let Err(e) = dashboard::refresh(&conn, &cfg, &SystemClock, notifier.as_ref())
+    {
+        let data = json!({"error": e.to_string()});
+        log::error("cli", "dashboard refresh failed", data);
+    }
     Ok(code)
+}
+
+/// Set by SIGTERM (the kill switch, systemd): the work in hand is given back, nothing is cut in the middle of a write.
+fn stop_flag() -> Result<Arc<AtomicBool>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        signal_hook::flag::register(signal, Arc::clone(&stop))
+            .map_err(|e| Error::Invalid(format!("signal handler: {e}")))?;
+    }
+    Ok(stop)
 }
 
 fn notifier<'a>(cfg: &Config, web: &'a dyn Transport) -> Box<dyn Notifier + 'a> {
@@ -183,6 +230,8 @@ struct App<'a> {
     web: &'a dyn Transport,
     notifier: &'a dyn Notifier,
     router: &'a Router<'a>,
+    /// Only for the commands that need it.
+    kb: Option<&'a Result<Kb>>,
     flags: &'a Flags<'a>,
 }
 
@@ -208,17 +257,25 @@ impl App<'_> {
     }
 
     fn queue(&self) -> Result<u8> {
-        // the kill switch sends SIGTERM: the task in hand is given back, nothing is cut in the middle of a write
-        let stop = Arc::new(AtomicBool::new(false));
-        signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))
-            .map_err(|e| Error::Invalid(format!("SIGTERM handler: {e}")))?;
+        let calendar = BusyCalendar::new(self.web);
+        let more = tasks::Mail {
+            conn: self.conn,
+            clock: &SystemClock,
+            cfg: self.cfg,
+            router: self.router,
+            notifier: self.notifier,
+            queue: &self.tasks(),
+            calendar: &calendar,
+            kb: self.kb(),
+        };
         let runner = Runner {
             conn: self.conn,
             clock: &SystemClock,
             cfg: self.cfg,
             router: self.router,
             notifier: self.notifier,
-            stop,
+            more: Some(&more),
+            stop: stop_flag()?,
         };
         let s = runner.run(self.flags.max_seconds, &self.flags.types)?;
         let data = json!({"status": s.status, "done": s.done, "retried": s.retried, "dead": s.dead});
@@ -250,6 +307,142 @@ impl App<'_> {
             }
         );
         Ok(u8::from(r.failed_batches > 0 && r.labeled == 0))
+    }
+
+    fn tasks(&self) -> Queue<'_> {
+        Queue {
+            conn: self.conn,
+            clock: &SystemClock,
+            cfg: &self.cfg.settings.queue,
+        }
+    }
+
+    /// None, with a log line, when it is missing or invalid.
+    fn kb(&self) -> Option<&Kb> {
+        match self.kb? {
+            Ok(kb) => Some(kb),
+            Err(e) => {
+                let error = e.to_string();
+                let data = json!({"error": error.chars().take(200).collect::<String>()});
+                log::warning("cli", "knowledge base not loaded", data);
+                None
+            }
+        }
+    }
+
+    fn tailor(&self) -> Result<u8> {
+        let kb = match self.kb {
+            Some(Ok(kb)) => kb,
+            Some(Err(e)) => return Err(Error::Config(e.to_string())),
+            None => return Err(Error::Config("no knowledge base".into())),
+        };
+        let limit = self.flags.limit.filter(|n| *n > 0);
+        let limit = limit.unwrap_or(self.cfg.settings.tailor.per_run);
+        let done = tailor::run(
+            self.conn,
+            &SystemClock,
+            self.cfg,
+            kb,
+            self.router,
+            self.notifier,
+            limit,
+        )?;
+        for r in &done {
+            let state = if r.ok {
+                "ready".into()
+            } else {
+                format!("BLOCKED {}", r.blocked.join("; "))
+            };
+            let made = ["tex", "pdf", "letter", "plan"]
+                .iter()
+                .filter(|k| r.artifacts.contains_key(*k));
+            let made: Vec<String> = made.map(|k| format!("[{k}]")).collect();
+            println!("{}: {state} {} {}", r.app_id, made.join(" "), r.notes.join("; "));
+        }
+        if done.is_empty() {
+            println!("no drafts to tailor");
+        }
+        Ok(0)
+    }
+
+    fn apply(&self) -> Result<u8> {
+        let (conn, clock, cfg) = (self.conn, &SystemClock, self.cfg);
+        // a broken KB or LLM must not stop applications, and neither may the raise
+        if let Some(kb) = self.kb() {
+            match pending::answer_questions(conn, clock, cfg, self.notifier, Some(self.router), kb) {
+                Ok((qa, _)) => {
+                    let error = qa.error.filter(|e| !e.is_empty());
+                    println!(
+                        "form questions: {} answered from the KB, {} left for the owner{}",
+                        qa.answered,
+                        qa.for_owner,
+                        error.map_or(String::new(), |e| format!(" (LLM: {e})"))
+                    );
+                }
+                Err(e) => {
+                    let data = json!({"error": e.to_string()});
+                    log::warning("cli", "form question batch failed", data);
+                }
+            }
+        }
+        let back = setbacks::requeue_failed(conn, clock, cfg, false)?;
+        if back > 0 {
+            println!("daily requeue: {back} failed application(s) back to the worker");
+        }
+        match hh::queue_raise(conn, clock, cfg) {
+            Ok(true) => println!("hh: resume raise queued for the worker"),
+            Ok(false) => {}
+            Err(e) => {
+                let data = json!({"error": e.to_string()});
+                log::warning("cli", "hh resume raise not queued", data);
+            }
+        }
+        let limit = self.flags.limit.filter(|n| *n > 0).unwrap_or(20);
+        let ids = apply::schedule(conn, clock, cfg, &self.tasks(), self.notifier, limit)?;
+        let list = if ids.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", ids.join(", "))
+        };
+        println!("scheduled {} application(s) for the worker{list}", ids.len());
+        Ok(0)
+    }
+
+    fn inbox(&self) -> Result<u8> {
+        let (cfg, kb) = (self.cfg, self.kb());
+        let mailbox = mailbox_factory(cfg, kb);
+        if mailbox.is_none() {
+            eprintln!(
+                "Gmail is not configured (GMAIL_APP_PASSWORD, inbox.gmail_user): only stored messages are processed"
+            );
+        }
+        let http = Http::new(self.web, cfg.sources.http.http_cfg()?);
+        let today = jiff::ZonedDateTime::now().date();
+        let collector = Collector::new(self.conn, &SystemClock, cfg, &http, self.notifier, today)?;
+        let inbox = Inbox {
+            conn: self.conn,
+            clock: &SystemClock,
+            cfg,
+            kb,
+            router: Some(self.router),
+            notifier: self.notifier,
+            queue: &self.tasks(),
+            calendar: &BusyCalendar::new(self.web),
+            collector: Some(&collector),
+        };
+        let r = inbox.run(mailbox.as_deref())?;
+        let kinds: Vec<String> = r.categories.iter().map(|(k, v)| format!("{k} {v}")).collect();
+        let kinds = if kinds.is_empty() {
+            "nothing new".into()
+        } else {
+            kinds.join(", ")
+        };
+        println!(
+            "fetched {}, stored {} (skipped {} not job-related), processed {}: {kinds}; drafts {}, \
+             postings from alerts {}, ghosted {}, errors {}",
+            r.fetched, r.stored, r.skipped, r.processed, r.drafts, r.postings, r.ghosted, r.errors
+        );
+        Ok(u8::from(r.errors > 0))
     }
 
     fn digest(&self) -> Result<u8> {

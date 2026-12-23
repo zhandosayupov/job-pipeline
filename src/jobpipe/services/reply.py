@@ -46,6 +46,7 @@ class Draft:
     fixed: list[str] = field(default_factory=list)    # verbatim answers inserted as they are
     placeholders: list[str] = field(default_factory=list)
     topics: set[str] = field(default_factory=set)
+    keep: dict[str, str] = field(default_factory=dict)   # placeholder -> question; its answer may go to answers.yaml
     truth: TruthReport | None = None
     notes: list[str] = field(default_factory=list)
 
@@ -82,9 +83,10 @@ def _visa_sentence(policy: PolicyCfg, country: str | None, lang: str) -> str | N
 
 
 def answers_for(questions: list[str], kb: KnowledgeBase, policy: PolicyCfg, *, job_country: str | None,
-                lang: str) -> tuple[list[tuple[str, str]], list[str], set[str]]:
-    """([(question, verbatim answer)], placeholders, topics) for the questions of a message."""
-    fixed, holes, topics = [], [], set()
+                lang: str) -> tuple[list[tuple[str, str]], list[str], set[str], dict[str, str]]:
+    """([(question, verbatim answer)], placeholders, topics, {placeholder: question whose answer may be kept})
+    for the questions of a message."""
+    fixed, holes, topics, keep = [], [], set(), {}
     for q in questions:
         t = _question_topic(q)
         if t:
@@ -107,8 +109,11 @@ def answers_for(questions: list[str], kb: KnowledgeBase, policy: PolicyCfg, *, j
         if answer:
             fixed.append((q, answer))
         elif sensitive or t in ("interview_scheduling", "offer"):
-            holes.append(f"[[ВПИШИ: {TOPIC_RU.get(t, t)}]]")
-    return fixed, list(dict.fromkeys(holes)), topics
+            hole = f"[[ВПИШИ: {TOPIC_RU.get(t, t)}]]"
+            holes.append(hole)
+            if t not in ("interview_scheduling", "offer") and mode == "preapproved":
+                keep.setdefault(hole, q)          # the policy takes this topic from answers.yaml, which has no entry
+    return fixed, list(dict.fromkeys(holes)), topics, keep
 
 
 def _first_name(name: str) -> str:
@@ -141,7 +146,7 @@ def build(kb: KnowledgeBase, policy: PolicyCfg, router, *, message: str, subject
           category: str, questions: list[str], topics: set[str], company: str | None, job_title: str | None,
           job_country: str | None, slots: list[str] | None = None) -> Draft:
     lang = lang_of(f"{subject}\n{message}")
-    qa, holes, q_topics = answers_for(questions, kb, policy, job_country=job_country, lang=lang)
+    qa, holes, q_topics, keep = answers_for(questions, kb, policy, job_country=job_country, lang=lang)
     if category == "invite" and SLOT_HOLE not in holes:
         holes.append(SLOT_HOLE)
     fixed = [a for _, a in qa]
@@ -154,7 +159,7 @@ def build(kb: KnowledgeBase, policy: PolicyCfg, router, *, message: str, subject
         fixed.append("\n".join([intro, *[f"- {x}" for x in slots], tail]))
     all_topics = set(topics) | q_topics
     gate = TruthGate(kb, allowed_extra=[x for x in (company, job_title, to_name, subject, *fixed) if x])
-    draft = Draft(text="", lang=lang, generated=False, fixed=fixed, placeholders=holes, topics=all_topics)
+    draft = Draft(text="", lang=lang, generated=False, fixed=fixed, placeholders=holes, topics=all_topics, keep=keep)
 
     text = None
     if router is not None:

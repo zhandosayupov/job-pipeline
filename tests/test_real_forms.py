@@ -4,7 +4,8 @@ from pathlib import Path
 import pytest
 
 from jobpipe.services import apply as ap
-from jobpipe.services.forms import FormField, _pick_option
+from jobpipe.services.forms import FormField, _pick_option, _salary_top
+from jobpipe.services.kb import Role
 from jobpipe.worker.appliers import Applier, ApplierCfg, ApplyError
 from jobpipe.worker.scan import scan_form
 
@@ -103,3 +104,39 @@ def test_no_control_characters_in_the_source():
     root = Path(__file__).parents[1]
     files = [*root.joinpath("src").rglob("*.py"), *root.joinpath("config.example").rglob("*.yaml")]
     assert not [str(p) for p in files if any(ord(c) < 9 for c in p.read_text(encoding="utf-8"))]
+
+
+@pytest.mark.parametrize("options, wanted, picked", [
+    (["No", "Yes", "Not sure"], "Not sure yet", "Not sure"),
+    (["No", "Yes"], "Not sure", None),                               # it had picked "No"
+    (["Male", "Female"], "female engineer", "Female"),               # it had picked "Male"
+    (["a", "b", "JavaScript"], "Java", None),                        # it had picked "a"
+    (["", "Other"], "Python", None),                                 # an empty option is not an answer
+    (["C++ (expert)", "C"], "C++", "C++ (expert)"),
+    (["Bachelor's degree", "Master's degree"], "Master", "Master's degree"),
+    (["Kazakhstan (+7)", "Germany (+49)"], "Germany", "Germany (+49)"),
+    (["Almaty"], "Almaty, Kazakhstan", "Almaty"),
+])
+def test_an_option_is_matched_by_whole_words(options, wanted, picked):
+    assert _pick_option(options, wanted) == picked
+
+
+@pytest.mark.parametrize("text, top", [
+    ("$120,000 - $175,000", 175_000), ("$120k - $300k", 300_000), ("$120-180K", 180_000), ("$92.5k", 92_500),
+    ("120,000, 175,000 $", 175_000), ("180 000\n200 000", 200_000), ("до 1 500 000 ₸", 1_500_000),
+    ("$150,000 + 401k", 150_000), ("$150,000, 401(k) match", 150_000), ("$1.5M", 1), ("$180,000\nplus bonus", 180_000),
+    ("$180\u202f000", 180_000), ("competitive", None), (None, None),
+])
+def test_the_top_of_a_published_salary(text, top):
+    assert _salary_top(text) == top
+
+
+@pytest.mark.parametrize("date, kept", [("2020-05", "2020-05"), ("2020", "2020"), ("2020-5", "2020-05"),
+                                        ("2020-05-17", "2020-05"), ("2020-00", None), ("2020-13", None),
+                                        ("May 2020", None)])
+def test_a_role_date_is_a_month_or_a_clear_error(date, kept):
+    if kept:
+        assert Role(id="r", employer="Acme", start=date, end=date).end == kept
+    else:
+        with pytest.raises(ValueError, match="YYYY-MM"):
+            Role(id="r", employer="Acme", start=date)

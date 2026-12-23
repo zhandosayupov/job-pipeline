@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import imaplib
 import re
+import ssl
 import time
 from collections.abc import Callable
 from datetime import date
@@ -51,7 +52,9 @@ class GmailImap:
         self.user = user
         self._password = password
         self.host = host
-        self.factory = factory or (lambda host: imaplib.IMAP4_SSL(host, 993, timeout=timeout))
+        # The context is given on purpose: imaplib alone checks no certificate.
+        self.factory = factory or (lambda host: imaplib.IMAP4_SSL(
+            host, 993, timeout=timeout, ssl_context=ssl.create_default_context()))
         self.conn: imaplib.IMAP4 | None = None
         self._folders: dict[str, str] | None = None
 

@@ -1,6 +1,7 @@
 """S2 labeling: verification of LLM output, shortlist routing, budget guard, real prompt rendering."""
 import json
 from datetime import timedelta
+from typing import ClassVar
 
 import pytest
 
@@ -11,7 +12,7 @@ from jobpipe.config.settings import LLMConfig, LLMProvider, LLMTask, Secrets
 from jobpipe.ports.llm import LLMResponse
 from jobpipe.services import control, label
 from jobpipe.services.events import create_entity, transition
-from jobpipe.services.llm_router import LLMUnavailable, Router
+from jobpipe.services.llm_router import INVALID_OUTPUT, LLMUnavailable, Router
 from jobpipe.services.prompts import PromptStore
 
 from .conftest import REPO
@@ -297,10 +298,41 @@ def test_cut_answer_is_relabeled_in_halves(env, clock):
         def complete(self, task, variables, schema=None, personal=False):
             if len(json.loads(variables["jobs"])) > 2:
                 self.calls.append("cut")
-                raise LLMUnavailable("label", ["gemini: invalid_output (not valid JSON)"])
+                raise LLMUnavailable("label", [f"gemini/lite: {INVALID_OUTPUT}", "groq: skipped (rpd quota)"])
             return super().complete(task, variables, schema, personal)
 
     router = Cutting()
     res = label.run(conn, clock, cfg, router, notifier)
     assert router.calls[0] == "cut" and res.failed_batches == 0
     assert "prefiltered" not in states(conn).values()                 # all four labeled
+
+
+def test_the_router_reports_a_cut_answer_the_way_the_labeler_looks_for(env, clock, tmp_path):
+    """The two disagreed on the words for months and only a made-up error of the test above matched: the whole way,
+    with the real router over a transport that cuts every answer about more than two jobs."""
+    from jobpipe.config.settings import LLMConfig, LLMModel, LLMProvider, LLMTask, Secrets
+    from jobpipe.ports.llm import LLMResponse
+    from jobpipe.services.llm_router import PromptStore, Router
+
+    conn, cfg, notifier = env
+    seed(conn, clock, n=5)
+    (tmp_path / "label").mkdir()
+    (tmp_path / "label" / "v1.md").write_text("## system\nx\n## user\n{{jobs}}\n", encoding="utf-8")
+
+    class Cutting:
+        asked: ClassVar[list[int]] = []
+
+        def complete(self, provider, key, request):
+            jobs = json.loads(request.messages[1]["content"])
+            self.asked.append(len(jobs))
+            text = json.dumps({"labels": [mk_label(j["id"]).model_dump() for j in jobs]})
+            return LLMResponse(text=text[:-5] if len(jobs) > 2 else text, tokens_in=1, tokens_out=1)
+
+    llm = LLMConfig(providers={"a": LLMProvider(base_url="https://a.example", key_env="A", models=[LLMModel(id="m")])},
+                    tasks={"label": LLMTask(chain=["a"])})
+    router = Router(conn, clock, llm, Secrets({"A": "k"}), Cutting(), PromptStore(tmp_path), sleep=lambda s: None)
+    res = label.run(conn, clock, cfg, router, notifier)
+    assert Cutting.asked == [5, 5, 2, 3, 3]                 # the batch and its repair, then each half (3 is cut again)
+    assert res.labeled == 2 and res.failed_batches == 0
+    left = [json.loads(d) for (d,) in conn.execute("SELECT data_json FROM jobs WHERE state = 'prefiltered'")]
+    assert len(left) == 3 and not any(d.get("label_misses") for d in left)       # nobody answered: no miss of theirs
