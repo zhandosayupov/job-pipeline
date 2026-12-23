@@ -43,7 +43,7 @@ mod store;
 
 pub use drafts::{
     DRAFT, FILL_FLAG, REPLY, TG_DRAFT, card_buttons, clean_approvals, draft_bytes, fill_next, fill_pending,
-    message_decision, put_draft,
+    is_clean, message_decision, put_draft,
 };
 pub use postings::alert_postings;
 pub use steps::{advance_application, mark_ghosted};
@@ -150,7 +150,11 @@ fn error_text(e: &Error) -> String {
         Error::Sqlite(_) => "OperationalError",
         _ => "ValueError",
     };
-    format!("{kind}: {}", head(&e.to_string(), 200))
+    let text = match e {
+        Error::Invalid(text) => text.clone(),
+        e => e.to_string(),
+    };
+    format!("{kind}: {}", head(&text, 200))
 }
 
 /// Everything the processing of messages needs.
@@ -182,6 +186,7 @@ impl Inbox<'_> {
         let ic = &self.cfg.settings.inbox;
         res.ghosted = mark_ghosted(self.conn, self.clock, ic.ghosted_after_days)?;
         res.reminders = remind(self.conn, self.clock, &self.cfg.settings.timezone, self.notifier)?;
+
         Ok(res)
     }
 
@@ -385,7 +390,7 @@ impl Inbox<'_> {
         match conv.state.as_str() {
             "approved" => {
                 let draft = conv.data["draft"]["text"].as_str().unwrap_or("");
-                let clean = drafts::is_clean(draft, &m.text);
+                let clean = is_clean(draft, &m.text);
                 let data = json!({"clean": clean});
                 walk(conn, clock, conv_id, &["sent", "waiting"], Some(&data), "owner")?;
                 outcome(clean, "draft")

@@ -141,9 +141,6 @@ impl Inbox<'_> {
     /// The `inbox.reply` task: a new draft for the latest inbound message of a triaged conversation. False when there is
     /// nothing to answer any more.
     pub fn redraft(&self, conv_id: &str) -> Result<bool> {
-        let kb = self
-            .kb
-            .ok_or_else(|| Error::Invalid("knowledge base not available".into()))?;
         let conv = Conversation::find(self.conn, conv_id)?;
         if conv.is_none_or(|c| c.state != "triaged") {
             return Ok(false);
@@ -168,6 +165,9 @@ impl Inbox<'_> {
             topics: strings(&said["topics"]).into_iter().collect::<BTreeSet<_>>(),
             summary: said["summary"].as_str().unwrap_or("").to_owned(),
         };
+        let kb = self
+            .kb
+            .ok_or_else(|| Error::Invalid("knowledge base not available".into()))?;
         self.make_draft(kb, conv_id, &row.message, &t)?;
         Ok(true)
     }
@@ -536,7 +536,7 @@ pub fn put_draft(
 // --- how good the drafts are --------------------------------------------------------------------------------------
 
 /// The draft went out as it was written.
-pub(super) fn is_clean(draft: &str, sent: &str) -> bool {
+pub fn is_clean(draft: &str, sent: &str) -> bool {
     let plain = |s: &str| squeeze(s).to_lowercase();
     let draft_text = plain(draft);
     !draft_text.is_empty() && !has_placeholder(draft) && similar::ratio(&draft_text, &plain(sent)) >= 0.97
