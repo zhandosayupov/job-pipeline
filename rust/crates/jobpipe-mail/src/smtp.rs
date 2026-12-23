@@ -64,7 +64,7 @@ pub fn build_application(a: &Application, stamp: &Stamp) -> Result<Outgoing, Bad
     out += &header_line("Content-Type", "application/pdf")?;
     out += &header_line("Content-Transfer-Encoding", "base64")?;
     let name = match a.pdf_name {
-        "" => String::new(),
+        "" => "; filename".into(),
         n if n.is_ascii() => format!("; filename={}", header::quote_string(n)),
         n => format!("; filename*=utf-8''{}", header::percent_encode(n)),
     };

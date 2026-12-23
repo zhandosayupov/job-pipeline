@@ -70,3 +70,37 @@ pub(crate) fn without_secrets(text: &str, secrets: &[&str]) -> String {
     let known = secrets.iter().filter(|s| !s.is_empty());
     known.fold(text.to_owned(), |text, s| text.replace(s, "***"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_ends_with_a_line_feed_or_the_connection_broke() {
+        let mut from = BufReader::new(&b"* OK a\r\nb\nc"[..]);
+        assert_eq!(read_line(&mut from).unwrap(), b"* OK a");
+        assert_eq!(read_line(&mut from).unwrap(), b"b");
+        assert_eq!(
+            read_line(&mut from).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn a_server_without_tls_is_not_talked_to() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let peer = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            c.write_all(b"220 plain text here\r\n").unwrap();
+            let mut said = [0; 64];
+            let n = c.read(&mut said).unwrap();
+            said[..n].to_vec()
+        });
+        let mut stream = BufReader::new(connect("localhost", port).unwrap());
+        assert!(send(&mut stream, &[b"EHLO x\r\n"]).is_err() || read_line(&mut stream).is_err());
+        drop(stream);
+        let said = peer.join().unwrap();
+        assert!(said.first() == Some(&0x16), "a TLS handshake and nothing else");
+    }
+}
