@@ -99,7 +99,7 @@ REPLIES = [
     "I cut p99 latency of the ranking service by 35% with C++ and Linux.",
     "I cut p99 latency by 80%. I led 40 engineers and know Erlang and Haskell.",
     "Hi {{NAME}}, write to {{EMAIL}}. Thanks!\nAlex", "Спасибо.\n{{NAME}}", "  \n", "Thanks,\n\nI know Go and gRPC.",
-    "word " * 270, "x" * 4001, "I have 3 years of experience with C++.\n\nRegards,\nAlex",
+    "word " * 260, "word " * 261, "x" * 4001, "I have 3 years of experience with C++.\n\nRegards,\nAlex",
 ]
 EDITS = [("Thank", "thank"), ("Hello", "Hi"), (".", ""), ("\n\n", "\n"), ("I ", "We "), ("С уважением", "Спасибо"),
          ("e", "a"), ("Best regards", "Best")]
@@ -397,7 +397,8 @@ class _World:
                       prompts_dir=REPO / "prompts", secrets_file=home / "none")
         secrets = {"K": "k"} | ({"CALENDAR_ICS_URL": "https://cal.example/s.ics"} if cfg["calendar"] else {})
         self.cfg = AppConfig(paths=paths, settings=Settings(timezone=cfg["timezone"], inbox=InboxCfg(**cfg["inbox"])),
-                             llm=LLMConfig(**LLM, tasks={t: {"chain": ["p"]} for t in cfg["tasks"]}), policy=PolicyCfg(**cfg["policy"]), secrets=Secrets(secrets))
+                             llm=LLMConfig(**LLM, tasks={t: {"chain": ["p"]} for t in cfg["tasks"]}),
+                             policy=PolicyCfg(**cfg["policy"]), secrets=Secrets(secrets))
         self.clock, self.chat, self.gmail = FakeClock(NOW), _Chat(), _Gmail()
         self.conn = open_db(home / "t.db", self.clock)
         self.kb = KB if cfg["kb"] else None
