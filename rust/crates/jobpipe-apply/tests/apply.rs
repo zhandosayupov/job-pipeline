@@ -13,21 +13,26 @@ use jobpipe_apply::apply::{
 use jobpipe_apply::forms::FormField;
 use jobpipe_apply::kb::{self, Kb};
 use jobpipe_apply::limits::{host_paused, note_refusal, pending_rows, pending_screenshot};
-use jobpipe_apply::pending::{owner_decision, pending_action, pending_card, refill_answerable};
+use jobpipe_apply::pending::{
+    answer_questions, owner_decision, pending_action, pending_card, refill_answerable,
+};
 use jobpipe_apply::policy::Route;
+use jobpipe_apply::questions::record;
 use jobpipe_apply::setbacks::{
     heal_lost_fills, heal_lost_submits, requeue_failed, submit_lost, worker_broken,
 };
 use jobpipe_core::clock::{Clock, FakeClock, iso};
-use jobpipe_core::config::{Config, Interrupted, Policy, example};
+use jobpipe_core::config::{Config, Interrupted, Policy, Secrets, example};
 use jobpipe_core::control::{SideEffects, get_flag, set_flag};
 use jobpipe_core::db::testing::memory_db;
 use jobpipe_core::events::{create, transition};
+use jobpipe_core::http::FakeTransport;
 use jobpipe_core::notifier::Recording;
 use jobpipe_core::queue::{Queue, Want};
 use jobpipe_core::states::Entity;
 use jobpipe_core::{Error, Result};
 use jobpipe_services::failures::stuck_sites;
+use jobpipe_services::llm::Router;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -1112,6 +1117,29 @@ fn a_waiting_application_goes_back_once_the_kb_answers_it() {
     let reasons = json!(["1 question(s) without an answer in the KB"]);
     e.change(|d| d.set_decision(json!({"route": "ask", "reasons": reasons})));
     assert_eq!((refill(), e.state().as_str()), (1, "ready"));
+}
+
+#[test]
+fn the_owner_hears_only_what_the_batch_left() {
+    let mut e = env("batch");
+    e.cfg.home.clone_from(&e.dir); // the answer is saved in its kb/
+    std::fs::create_dir_all(e.dir.join("kb")).unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../config.example/kb");
+    for file in ["facts.yaml", "profile.yaml", "answers.yaml"] {
+        std::fs::copy(example.join(file), e.dir.join("kb").join(file)).unwrap();
+    }
+    e.cfg.secrets = Secrets::new([("GEMINI_API_KEY".to_owned(), "k".to_owned())].into());
+    e.cfg.llm.personal_on_training_providers = true;
+    let asked = ["How soon could you join us after an offer?", "Favourite colour?"]
+        .map(|label| json!({"label": label, "kind": "text", "required": true}));
+    let ids = record(&e.conn, &e.clock, APP, Some("Acme"), &asked).unwrap();
+    let says = json!({"items": [{"id": ids[0], "source": "saved", "saved": 0}, {"id": ids[1], "source": "unknown"}]});
+    let body = json!({"choices": [{"message": {"content": says.to_string()}}]}).to_string();
+    let web = FakeTransport::default().on("", 200, "application/json", body.as_bytes());
+    let router = Router::new(&e.cfg, &e.conn, &e.clock, &web);
+    let (out, refilled) = answer_questions(&e.conn, &e.clock, &e.cfg, &e.chat, Some(&router), &e.kb).unwrap();
+    assert_eq!((out.answered, out.for_owner, refilled, e.said()), (1, 1, 0, 1));
+    assert!(e.last().contains("Favourite colour") && e.last().contains("Ответил сам"));
 }
 
 // --- by e-mail -------------------------------------------------------------------------------------------------
