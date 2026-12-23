@@ -19,6 +19,7 @@ The owner reviewed what jobpipe had sent (2026-12-23):
   so does an invitation whose sender's domain is the name of a company we applied to or shortlisted. Checked after every
   inbox run and before every tailor run. Applications chosen by the threshold there and not sent yet are withdrawn;
   those the owner took into work still ask the owner. `/unprotect` wins until the process moves again.
+  When an entry's `until` passes, its jobs are no longer marked protected.
 * **Replies.** Once a day, from 17:00 local time, one message lists everybody whose draft still waits: people first,
   then no-reply senders, the last 14 days. An answer or a tap takes a conversation off the list.
 * `config.example/protected.yaml` gains more trading firms; `/protect` takes several names separated by «;».
