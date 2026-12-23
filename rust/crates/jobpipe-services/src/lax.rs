@@ -38,7 +38,8 @@ pub fn read<T: Answer>(object: &Map<String, Value>) -> Result<T, String> {
 }
 
 impl Fields<'_> {
-    fn note(&mut self, name: &str, kind: &str) {
+    /// Records a problem with a field, for rules that only one answer type has.
+    pub fn note(&mut self, name: &str, kind: &str) {
         self.problems.push(format!("{}{name}: {kind}", self.path));
     }
 
