@@ -54,7 +54,11 @@ fn senders(conn: &Connection, cfg: &Config, since: &str) -> Result<Vec<(String, 
         let (addr, ts) = row?;
         let addr = addr.unwrap_or_default().to_lowercase();
         let domain = addr.rsplit('@').next().unwrap_or_default();
-        let platform = |p: &String| domain.strip_suffix(p.as_str()).is_some_and(|d| d.is_empty() || d.ends_with('.'));
+        let platform = |p: &String| {
+            domain
+                .strip_suffix(p.as_str())
+                .is_some_and(|d| d.is_empty() || d.ends_with('.'))
+        };
         if platforms.iter().any(platform) {
             continue;
         }
@@ -66,7 +70,11 @@ fn senders(conn: &Connection, cfg: &Config, since: &str) -> Result<Vec<(String, 
 }
 
 /// (Normalised name, name, when it last moved) of companies with a process going on now.
-fn live_companies(conn: &Connection, clock: &dyn Clock, cfg: &Config) -> Result<Vec<(String, String, String)>> {
+fn live_companies(
+    conn: &Connection,
+    clock: &dyn Clock,
+    cfg: &Config,
+) -> Result<Vec<(String, String, String)>> {
     let since = days_ago(clock, PROTECT_DAYS);
     let mut out: Vec<(String, String, String)> = Vec::new();
     let mut q = conn.prepare(
@@ -99,7 +107,11 @@ fn live_companies(conn: &Connection, clock: &dyn Clock, cfg: &Config) -> Result<
             continue;
         }
         let joined = key.replace(' ', "");
-        let is_theirs = |name: &str| joined.strip_prefix(name).is_some_and(|end| ENDINGS.contains(&end));
+        let is_theirs = |name: &str| {
+            joined
+                .strip_prefix(name)
+                .is_some_and(|end| ENDINGS.contains(&end))
+        };
         if let Some((_, ts)) = senders.iter().find(|(name, _)| is_theirs(name)) {
             out.push((key, company, ts.clone()));
         }
@@ -131,7 +143,10 @@ pub fn protect_live(
         };
         let sql = "SELECT 1 FROM events WHERE entity = 'protected' AND entity_id = ? AND kind = 'removed' AND ts >= ?";
         if active.find(&job).is_some()
-            || conn.query_row(sql, [&key, &moved], |_| Ok(())).optional()?.is_some()
+            || conn
+                .query_row(sql, [&key, &moved], |_| Ok(()))
+                .optional()?
+                .is_some()
         {
             continue;
         }
@@ -197,7 +212,7 @@ fn withdraw_unsent(conn: &Connection, clock: &dyn Clock, companies: &[String]) -
     let mut n = 0;
     for (id, state, data, company) in rows {
         let theirs = companies.contains(&norm_company(company.as_deref().unwrap_or("")));
-        if theirs && AppData::parse(data.as_deref())?.auto_approved() {
+        if theirs && AppData::from_json(data.as_deref().unwrap_or(""))?.auto_approved() {
             let why = json!({"reason": "a process is going on at this company"});
             let (app, to) = (Entity::Application, "withdrawn");
             transition(conn, clock, app, &id, to, Some(&state), "policy", Some(&why))?;

@@ -836,7 +836,9 @@ pub(crate) fn start_submit(conn: &Connection, queue: &Queue, app_id: &str, from:
     let state: String = conn.query_row(sql, [app_id], |r| r.get(0))?;
     if state != from {
         // a late result: nothing is reserved for a submit that will not be
-        return Err(Error::Stale(format!("application {app_id} is {state}, expected {from}")));
+        return Err(Error::StaleState(format!(
+            "application {app_id} is {state}, expected {from}"
+        )));
     }
     if !side_effects(conn, clock).plan(&key, "submit", &json!({"app_id": app_id}))? {
         return Ok(false);

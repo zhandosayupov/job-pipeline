@@ -244,7 +244,8 @@ struct FactsFile {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct AnswersFile {
-    answers: Vec<Answer>,
+    /// `answers:` with nothing under it is left when the only answer is taken back.
+    answers: Option<Vec<Answer>>,
 }
 
 /// An absent or empty file holds nothing.
@@ -273,7 +274,9 @@ pub fn load(dir: &Path) -> Result<Kb> {
         profile: read(dir, "profile.yaml")?,
         roles: facts.roles,
         facts: facts.facts,
-        answers: read::<AnswersFile>(dir, "answers.yaml")?.answers,
+        answers: read::<AnswersFile>(dir, "answers.yaml")?
+            .answers
+            .unwrap_or_default(),
     };
     kb.check()
 }

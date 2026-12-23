@@ -560,6 +560,9 @@ pub fn answer(
             ));
         };
         value = picked.join("; ");
+        if value.is_empty() {
+            return Ok("Пустой ответ не сохраняю.".into()); // only separators: nothing was chosen
+        }
     }
     save_answer(cfg, &q.pattern, &q.label, &value)?;
     close(conn, clock, qid, &value)?;
