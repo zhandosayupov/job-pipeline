@@ -298,6 +298,8 @@ DERIVE_TESTS: list[tuple[str, str, list[str], str, str, int]] = [
     ("Pronouns", "text", [], "", "", 0),
 ]
 LABELS = [
+    "What is your current salary?", "Current total compensation", "Текущая зарплата", "Expected salary (EUR)",
+    "Expected annual salary, $", "Monthly salary in CAD", "Annual salary in the local currency", "Salary per hour",
     *dict.fromkeys(c[0] for c in DERIVE_TESTS), "First Name *", "Last Name", "First and Last Name", "Full name",
     "Preferred Full Name", "Legal name", "Name (first)", "Name", "Vor- und Nachname", "Telefonnummer", "Vorname",
     "Nachname", "Volledige naam", "Telefoonnummer", "Voornaam", "Achternaam", "Prénom", "Nom de famille", "Téléphone",
@@ -381,6 +383,13 @@ SALARIES = [
     "$1\u00a0000\u00a0000", "120\u202f000 $", "100 000\n200 000 USD", " $300,000 ", "$250 000, 2 000", "$95,000",
     "1" * 25 + "$", "$120k - $300k", "$120-280K", "$92.5k", "250,000, 275,000 $", "120 000 175 000 $",
     "$250,000 + 401k", "$250,000, 401(k) match", "$1.5M", "$250\u2009000\nplus 1,5 bonus", "$220 000 к", "$300 kg",
+    "€80,000 - €95,000", "€80K – €95K • Offers Equity", "CA$163K – CA$200K", "$140,000 - $225,000 USD",
+    "€54.000 - 75.500",
+    "18 000 - 24 000 PLN per month", "EUR 5,000 monthly", "£100,000 to £150,000.", "€10k", "2000–3000 EUR",
+    "$90 per hour",
+    "MX$422K", "S$120,000", "A$150k p.a.", "US$ 130k", "€90,000 or $100,000", "$3,800,000",
+    "4 000 000 HUF per year", " ",
+    "CHF 110'000", "€60.000 im Jahr", "120 000 zł w rok", "250 000 руб. в месяц", "¥9,000,000 annual", "Euros 70000",
 ]
 DATES = ["2020-05", "2020", "2020-5", "2020-05-17", " 2020-05", "2020-00", "2020-13", "May 2020", "", "20", "2020-",
          "2020-05-1x"]
@@ -400,6 +409,7 @@ AMOUNTS = [
     "200,000 USD per year", "85k EUR", "12", "3.5", "3.50 years", "100-120k", "$150K a year", "90 000", "90 000 kg",
     "5 k", "85 к", "85 км", "1,500,000.75 per annum", "from 2 to 3", "none", "0.25", "7.0", "٣٠",
     "1234567890123456789", "$ 100,001 annually", "1,00", "2 k", "2.5",
+    "95,000 EUR per year", "5,000 EUR per month", "$260,000 per year", "200,000 CAD per year", "900,000 KZT в месяц",
 ]
 
 
@@ -615,7 +625,7 @@ def _build(rng: random.Random, cases: int) -> dict:
                     for o, w in rng.sample(pairs, min(len(pairs), cases * 2))],
         "salary": [[p, c, s, _on(DAYS[0], forms.salary_answer, pols[p], c, s)]
                    for p in (0, 2, 3) for c in ("US", "kz", None) for s in SALARIES],
-        "numbers": [[v, x, t, c, forms._as_number(v, x, t, c)] for v in AMOUNTS
+        "numbers": [[v, x, t, c, p, forms._as_number(v, x, t, c, p)] for v in AMOUNTS for p in (False, True)
                     for x, t, c in rng.sample([(x, t, c) for x in LABELS if "alary" in x or "arn" in x
                                                for t in ("compensation", None) for c in ("US", "DE", None)], 6)],
         "dates": [[d, _role_date(d)] for d in DATES],

@@ -150,7 +150,13 @@ fn numbers_salaries_and_dates_are_worded() {
     });
     check("numbers", |r| {
         let (topic, country) = (r[2].as_str(), r[3].as_str());
-        json!(forms::as_number(text(&r[0]), text(&r[1]), topic, country))
+        json!(forms::as_number(
+            text(&r[0]),
+            text(&r[1]),
+            topic,
+            country,
+            r[4] == true
+        ))
     });
     check("dates", |r| {
         let role = json!({"id": "r", "employer": "Acme", "start": r[0]});
