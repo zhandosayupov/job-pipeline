@@ -764,7 +764,12 @@ impl Resolver<'_> {
                 by_policy(work_auth_answer(label, policy, country, self.kb)).or_else(|| self.saved(label))
             }
             AnswerMode::PostingRange => salary.and_then(full).map(|s| (s.to_owned(), Source::Posting)),
-            AnswerMode::SalaryRule => by_policy(salary_answer(policy, country, salary)),
+            // what the owner earns now is a fact: never the rule's number
+            AnswerMode::SalaryRule if PAID_NOW.is_match(label) => self.saved(label),
+            AnswerMode::SalaryRule => {
+                let source = salary.and_then(full).map_or(Source::Policy, |_| Source::Posting);
+                salary_answer(policy, country, salary).map(|v| (v, source))
+            }
             AnswerMode::Preapproved => self.saved(label),
         })
     }
@@ -811,7 +816,10 @@ impl Resolver<'_> {
             value = "0".to_owned(); // "Notice Period (months)" with "Immediately" saved
         }
         value = match f.kind {
-            Kind::Number => as_number(&value, label, topic, self.app.job_country)?,
+            Kind::Number => {
+                let published = source == Source::Posting;
+                as_number(&value, label, topic, self.app.job_country, published)?
+            }
             Kind::Date => start_date_from(&value, self.today)?,
             Kind::Checkboxes => pick_many(&f.options, &value)?,
             Kind::Select | Kind::Radio | Kind::Checkbox | Kind::Combobox | Kind::Buttons => {
@@ -854,11 +862,26 @@ static MONTHLY: Rx = LazyLock::new(|| {
 static SHORT_PERIOD: Rx = LazyLock::new(|| rx(r"hourly|per hour|daily|day rate|weekly|per week|почасов"));
 static AMOUNT: Rx = LazyLock::new(|| rx(r"\d+(?:[ ,]\d{3})*(?:\.\d+)?(?:\s*[kк](?![a-zа-я]))?"));
 static DOLLARS: Rx = LazyLock::new(|| rx(r"usd|\$"));
+static YEARLY: Rx = LazyLock::new(|| rx(r"year|annual|annum|\bp\.?a\b|yearly|\bгод|jahr"));
+static PAID_NOW: Rx = LazyLock::new(|| {
+    rx(concat!(
+        r"\b(?:current|present|previous|last|most recent)\b[^.?!]{0,30}\b(?:salary|compensation|pay)\b|",
+        r"(?:текущ|нынешн|предыдущ|последн)\w+[^.?!]{0,30}(?:зарплат|заработн|оклад|доход)",
+    ))
+});
 
 /// A number field takes digits only. None when the bare number would not say the same as the answer: a range, another
-/// currency than the answer's (or an unnamed one outside the US), an hourly or daily rate.
-pub fn as_number(value: &str, label: &str, topic: Option<&str>, country: Option<&str>) -> Option<String> {
-    static YEARLY: Rx = LazyLock::new(|| rx("year|annual|annum|год"));
+/// currency than the answer's (or an unnamed one outside the US), an hourly or daily rate. `published`: the amount is the
+/// posting's own, so a field that names no currency means the posting's.
+pub fn as_number(
+    value: &str,
+    label: &str,
+    topic: Option<&str>,
+    country: Option<&str>,
+    published: bool,
+) -> Option<String> {
+    static A_YEAR: Rx = LazyLock::new(|| rx("year|annual|annum|год"));
+    static LOCAL: Rx = LazyLock::new(|| rx("local currency"));
     let mut amounts = AMOUNT.find_iter(value);
     let (start, end) = amounts.next()?;
     if amounts.next().is_some() {
@@ -875,15 +898,25 @@ pub fn as_number(value: &str, label: &str, topic: Option<&str>, country: Option<
     let salary = topic == Some("compensation");
     // a bare number is the owner's own
     if salary && strip(value) != strip(found) {
-        if OTHER_CURRENCY.is_match(label) || SHORT_PERIOD.is_match(label) {
+        if SHORT_PERIOD.is_match(label) || (LOCAL.is_match(label) && !published) {
+            return None;
+        }
+        let (asked, given) = (currencies(label), currencies(value));
+        let dollars = asked == ["$"] && given == ["USD"];
+        if !given.is_empty() && !asked.is_empty() && asked != given && !dollars {
+            return None;
+        }
+        if given.is_empty() && OTHER_CURRENCY.is_match(label) {
             return None;
         }
         let abroad = country.unwrap_or("").to_uppercase() != "US";
-        if abroad && DOLLARS.is_match(value) && !DOLLARS.is_match(label) {
+        if !published && abroad && DOLLARS.is_match(value) && !DOLLARS.is_match(label) {
             return None;
         }
-        if MONTHLY.is_match(label) && YEARLY.is_match(value) {
+        if MONTHLY.is_match(label) && A_YEAR.is_match(value) {
             number /= 12.0;
+        } else if MONTHLY.is_match(value) && YEARLY.is_match(label) {
+            return None; // a 13th salary, bonuses: not for us to multiply
         }
     }
     if number.fract() == 0.0 || salary {
@@ -897,7 +930,7 @@ pub fn as_number(value: &str, label: &str, topic: Option<&str>, country: Option<
 fn salary_top(posting: &str) -> Option<i128> {
     static PENSION: Rx = LazyLock::new(|| rx(r"\b401\s?\(?k\)?"));
     static SALARY: Rx =
-        LazyLock::new(|| rx(r"(\d{1,3}(?:[, \u00a0\u2009\u202f]\d{3})+(?!\d)|\d+)(\.\d+)?(\s?[kк](?!\w))?"));
+        LazyLock::new(|| rx(r"(\d{1,3}(?:[,. \u00a0\u2009\u202f]\d{3})+(?!\d)|\d+)(\.\d+)?(\s?[kк](?!\w))?"));
     let mut text = String::new();
     let mut from = 0;
     for (a, b) in PENSION.find_iter(posting) {
@@ -932,19 +965,96 @@ fn grouped(n: i128) -> String {
     out
 }
 
-/// `salary_rule`: in a market country the posting's own range, else None (asked); elsewhere the posting's upper bound
-/// when it is at least the floor and believable, else the floor, in USD a year.
+/// The currencies a text names, sorted. A bare «$» stays «$»: in Canada or Singapore it is another dollar.
+fn currencies(text: &str) -> Vec<&'static str> {
+    static KNOWN: LazyLock<Vec<(&'static str, PyRegex)>> = LazyLock::new(|| {
+        let known = [
+            ("CAD", r"\bcad\b|\bca?\$"),
+            ("AUD", r"\baud\b|\bau?\$"),
+            ("SGD", r"\bsgd\b|\bs\$"),
+            ("HKD", r"\bhkd\b|\bhk\$"),
+            ("USD", r"\busd\b|\bus\$"),
+            ("EUR", r"\beur(?:os?)?\b|€"),
+            ("GBP", r"\bgbp\b|£"),
+            ("CHF", r"\bchf\b"),
+            ("PLN", r"\bpln\b|zł"),
+            ("SEK", r"\bsek\b"),
+            ("NOK", r"\bnok\b"),
+            ("DKK", r"\bdkk\b"),
+            ("CZK", r"\bczk\b"),
+            ("HUF", r"\bhuf\b"),
+            ("RON", r"\bron\b"),
+            ("INR", r"\binr\b|₹"),
+            ("AED", r"\baed\b"),
+            ("KZT", r"\bkzt\b|₸"),
+            ("RUB", r"\brub\b|₽|руб"),
+            ("JPY", r"\bjpy\b|¥"),
+        ];
+        known.map(|(code, pattern)| (code, rx(pattern))).into()
+    });
+    static BARE: Rx = LazyLock::new(|| rx(r"(?<![a-z])\$"));
+    let mut found: Vec<_> = KNOWN
+        .iter()
+        .filter(|(_, rx)| rx.is_match(text))
+        .map(|(c, _)| *c)
+        .collect();
+    if !found
+        .iter()
+        .any(|c| ["USD", "CAD", "AUD", "SGD", "HKD"].contains(c))
+        && BARE.is_match(text)
+    {
+        found.push("$");
+    }
+    found.sort_unstable();
+    found
+}
+
+/// The upper bound of the posting's own range, in its currency and for its period ("€80,000 - 95,000" -> "95,000 EUR per
+/// year"). None (the owner is asked) when the text does not say one clear yearly or monthly amount.
+fn posting_answer(posting: &str, country: Option<&str>) -> Option<String> {
+    let top = salary_top(posting).filter(|top| *top != 0)?;
+    let [code] = currencies(posting)[..] else {
+        return None;
+    };
+    if SHORT_PERIOD.is_match(posting) {
+        return None;
+    }
+    let american = country.is_some_and(|c| c.to_uppercase() == "US");
+    let code = if code == "$" && american { "USD" } else { code };
+    // one unit is about a dollar
+    let big_unit = ["EUR", "GBP", "USD", "CAD", "AUD", "SGD", "CHF", "$"].contains(&code);
+    let period = if MONTHLY.is_match(posting) {
+        "month"
+    } else if YEARLY.is_match(posting) || (big_unit && top >= 30_000) {
+        "year" // nobody pays 30,000 a month without saying so
+    } else {
+        return None; // "€10k", "2000 EUR": a bonus, a month, a year?
+    };
+    if big_unit && top >= 1_000_000 {
+        return None; // somebody's funding, or two numbers read as one
+    }
+    let top = grouped(top);
+    Some(match code {
+        "$" => format!("${top} per {period}"),
+        _ => format!("{top} {code} per {period}"),
+    })
+}
+
+/// `salary_rule` (ADR 0054): the posting's own range when it has one: its upper bound, or the range as written in a
+/// market country; None (asked) when it cannot be read. Without a range: asked in a market country, elsewhere the floor
+/// in USD a year.
 pub fn salary_answer(policy: &Policy, country: Option<&str>, posting: Option<&str>) -> Option<String> {
     let posting = posting.unwrap_or("");
-    let top = salary_top(posting).filter(|top| *top != 0);
     if listed(&policy.salary_market_countries, country.unwrap_or("")) {
-        return top.map(|_| strip(posting).to_owned());
+        return salary_top(posting)
+            .filter(|top| *top != 0)
+            .map(|_| strip(posting).to_owned());
+    }
+    if !strip(posting).is_empty() {
+        return posting_answer(posting, country);
     }
     let floor = i128::from(policy.salary_floor_usd_year);
-    let amount = top
-        .filter(|top| (floor..10_000_000).contains(top) && posting.contains('$')) // not two numbers read as one
-        .unwrap_or(floor);
-    Some(format!("{} USD per year", grouped(amount)))
+    Some(format!("{} USD per year", grouped(floor)))
 }
 
 /// A date picker asks when the owner can start: the date their own saved notice answer gives ("Two weeks after signing

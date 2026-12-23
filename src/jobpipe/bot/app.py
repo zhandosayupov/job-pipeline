@@ -242,10 +242,13 @@ class BotService:
         from ..services import protected as prot
 
         if not name.strip():
-            return "Использование: /protect <компания>"
+            return "Использование: /protect <компания>, или несколько через «;»"
+        lines = []
         with self._conn() as conn:
-            added = prot.protect(self.cfg.paths.config_dir / "protected.yaml", conn, self.clock, name)
-        return f"🛡 {name}: добавлена в protected." if added else f"🛡 {name}: уже в protected."
+            for n in filter(None, (x.strip() for x in re.split(r"[;\n]", name))):
+                added = prot.protect(self.cfg.paths.config_dir / "protected.yaml", conn, self.clock, n)
+                lines.append(f"🛡 {n}: добавлена в protected." if added else f"🛡 {n}: уже в protected.")
+        return "\n".join(lines) or "Использование: /protect <компания>"
 
     def unprotect(self, name: str) -> str:
         from ..services import protected as prot

@@ -225,9 +225,9 @@ def save_answer(cfg: AppConfig, pattern: str, label: str, answer: str) -> None:
         text = "answers:\n"
     if not re.search(r"^answers:", text, re.M):
         text += "\nanswers:\n"
-    item = yaml.safe_dump([{"topic": "form", "question_patterns": [pattern], "answer": answer,
-                            "note": None}], allow_unicode=True, width=1000, sort_keys=False)
-    item = item.replace("  note: null\n", f"  # asked as: {label[:150]}\n")
+    item = yaml.safe_dump([{"topic": "form", "question_patterns": [pattern], "answer": answer}],
+                          allow_unicode=True, width=1000, sort_keys=False)
+    item += f"  # asked as: {label[:150]}\n"
     block = "".join("  " + ln + "\n" for ln in item.splitlines())
     path.write_text(text.rstrip("\n") + "\n" + block, encoding="utf-8")
     try:
@@ -267,6 +267,8 @@ def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, val
         if any(x is None for x in picked):
             return "Такого варианта в форме нет. Выбери из: " + "; ".join(options)[:900]
         value = "; ".join(picked)
+        if not value:                 # only separators: nothing was chosen
+            return "Пустой ответ не сохраняю."
     save_answer(cfg, q["pattern"], q["label"], value)
     conn.execute("UPDATE questions SET state = 'answered', answer = ?, answered_at = ? WHERE id = ?",
                  (value, iso(clock.now()), qid))

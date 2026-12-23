@@ -60,6 +60,8 @@ sensitive_topics:
 #   ask                 always a card to you
 #   preapproved         your exact answer from kb/answers.yaml, else a card
 #   posting_range       from the salary range the employer published, else a card
+#   salary_rule         the upper bound of the published range; without a range salary_floor_usd_year a year, or a
+#                       card in salary_market_countries
 #   work_authorization  from the job's country: no sponsorship needed in work_authorized_countries,
 #                       sponsorship requested everywhere else; unknown country = card
 sensitive_answers:
