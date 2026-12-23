@@ -420,10 +420,16 @@ pub enum Interrupted {
 
 /// At most `max` applications in `days`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct CompanyCap {
     pub max: i64,
     pub days: i64,
+}
+
+impl Default for CompanyCap {
+    fn default() -> Self {
+        Self { max: 0, days: 180 }
+    }
 }
 
 /// Autonomy per action (ADR 0016). The reasons for the numbers stand in `config/settings.py: PolicyCfg`.

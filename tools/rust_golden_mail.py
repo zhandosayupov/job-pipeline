@@ -462,6 +462,10 @@ def an_ics(r: random.Random) -> dict:
             lines += a_rule(r)
         r.shuffle(lines)
         out += ["BEGIN:VEVENT", *lines, r.choice(["END:VEVENT"] * 9 + [""])]
+    if r.random() < 0.15:                    # one occurrence of a series is called off
+        off = r.choice(["20261215T100000Z", "20261216T100000Z", "20270101T100000Z"])
+        out += ["BEGIN:VEVENT", "UID:s", "DTSTART:20261201T100000Z", "RRULE:FREQ=DAILY;COUNT=30", "END:VEVENT",
+                "BEGIN:VEVENT", "UID:s", f"RECURRENCE-ID:{off}", f"DTSTART:{off}", "STATUS:CANCELLED", "END:VEVENT"]
     text = r.choice(["\r\n", "\n"]).join([*out, "END:VCALENDAR", ""])
     tz = r.choice(["Asia/Almaty", "Europe/Berlin"])
     try:

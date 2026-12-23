@@ -19,13 +19,15 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
 use crate::app_data::AppData;
-use crate::protect::{FILE, is_named, mark_jobs, save};
+use crate::protect::{FILE, is_named, mark_jobs, save, unmark_jobs};
 
 const PROTECT_DAYS: i64 = 60;
 const REMIND_HOUR: i8 = 17;
 const REMIND_FLAG: &str = "inbox.replies_reminded_on";
 const REMIND_DAYS: i64 = 14;
 const REMIND_LINES: usize = 8;
+/// "acme.co.uk": the company stands before these.
+const SECOND_LEVEL: [&str; 8] = ["ac", "co", "com", "edu", "gov", "net", "or", "org"];
 /// What a company adds to its name in the domain's place.
 const ENDINGS: [&str; 8] = ["", "ai", "inc", "hq", "labs", "io", "tech", "group"];
 
@@ -62,7 +64,13 @@ fn senders(conn: &Connection, cfg: &Config, since: &str) -> Result<Vec<(String, 
         if platforms.iter().any(platform) {
             continue;
         }
-        if let Some(name) = domain.rsplit('.').nth(1).filter(|n| n.chars().count() >= 4) {
+        let mut labels = domain.rsplit('.');
+        let country = labels.next().is_some_and(|l| l.chars().count() == 2);
+        let mut name = labels.next();
+        if country && name.is_some_and(|n| SECOND_LEVEL.contains(&n)) {
+            name = labels.next().or(name);
+        }
+        if let Some(name) = name.filter(|n| n.chars().count() >= 4) {
             out.push((name.to_owned(), ts));
         }
     }
@@ -120,7 +128,8 @@ fn live_companies(
 }
 
 /// Puts companies with a live process into protected.yaml for [`PROTECT_DAYS`], and withdraws the applications the
-/// threshold chose there and nobody has sent yet. `/unprotect` wins until the process moves again. Returns the names.
+/// threshold chose there and nobody has sent yet. `/unprotect` wins until the process moves again. Jobs of an entry whose
+/// `until` has passed are no longer marked. Returns the names.
 pub fn protect_live(
     conn: &Connection,
     clock: &dyn Clock,
@@ -168,10 +177,15 @@ pub fn protect_live(
         }
         added.push(company);
     }
+    let pool = Pool::new(&file, today)?;
+    let day = today.to_string();
+    let ended = |e: &ProtectedEntry| e.until.as_ref().is_some_and(|u| !u.is_empty() && *u < day);
+    if file.companies.iter().any(ended) {
+        unmark_jobs(conn, &pool)?;
+    }
     if added.is_empty() {
         return Ok(added);
     }
-    let pool = Pool::new(&file, today)?;
     save(&dir, &file)?;
     mark_jobs(conn, &pool)?;
     let keys: Vec<String> = added.iter().map(|c| norm_company(c)).collect();

@@ -60,7 +60,7 @@ def _start(rng: random.Random) -> dict:
         company = pick(COMPANIES)
         jobs.append({"id": f"greenhouse:t{n}:{n}", "source": "greenhouse", "state": pick(JOB_STATES),
                      "company": company, "title": "Engineer", "url": f"https://jobs.example.com/{n}",
-                     "protected": int(rng.random() < 0.1), "data_json": {}, "created_at": iso(NOW),
+                     "protected": int(rng.random() < 0.3), "data_json": {}, "created_at": iso(NOW),
                      "updated_at": iso(NOW)})
         if rng.random() < 0.75:
             data = {"auto_approved": pick([True, True, False])} if rng.random() < 0.9 else {}

@@ -13,7 +13,7 @@
 //! key in `side_effects` first, so it happens at most once (ADR 0014). What goes wrong is in [`crate::setbacks`], the
 //! owner's side in [`crate::pending`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use jobpipe_collect::source::{py_str, truthy};
 use jobpipe_collect::text::norm_company;
@@ -357,7 +357,41 @@ fn approve_buttons(rowid: i64) -> Buttons {
 
 // --- 1. schedule -----------------------------------------------------------------------------------------------
 
-type Stuck = HashMap<String, (usize, &'static str)>;
+/// The sites where everything failed the same way.
+struct Sites {
+    /// They wait: how many failed, and why.
+    stuck: HashMap<String, (usize, &'static str)>,
+    /// These and the ones whose wait is over: one application is the test, the rest go after its result.
+    unproven: HashSet<String>,
+    /// Where an application is on its way now.
+    testing: HashSet<String>,
+}
+
+impl Sites {
+    fn read(conn: &Connection, clock: &dyn Clock, after: Option<i64>) -> Result<Self> {
+        let unproven: HashSet<String> = stuck_sites(conn, clock, after, true)?.into_keys().collect();
+        let mut testing = HashSet::new();
+        if !unproven.is_empty() {
+            let mut q = conn.prepare(
+                "SELECT a.data_json, j.url FROM applications a JOIN jobs j ON j.id = a.job_id \
+                 WHERE a.state IN ('filling', 'submitting')",
+            )?;
+            let mut rows = q.query([])?;
+            while let Some(r) = rows.next()? {
+                let (data, url): (String, Option<String>) = (r.get(0)?, r.get(1)?);
+                testing.insert(place(
+                    AppData::from_json(&data)?.platform(),
+                    url.as_deref().unwrap_or(""),
+                ));
+            }
+        }
+        Ok(Self {
+            stuck: stuck_sites(conn, clock, after, false)?,
+            unproven,
+            testing,
+        })
+    }
+}
 
 /// Sends ready (and approved) applications to the worker, `limit` at most, and returns their ids. Every ready one is
 /// looked at: the first ones may all be capped or deferred.
@@ -374,7 +408,7 @@ pub fn schedule(
     }
     heal_lost_fills(conn, clock)?;
     heal_lost_submits(conn, clock, cfg, notifier)?;
-    let stuck = stuck_sites(conn, clock, cfg.policy.pause_site_after_failures)?;
+    let mut sites = Sites::read(conn, clock, cfg.policy.pause_site_after_failures)?;
     let ready = conn
         .prepare("SELECT id, data_json FROM applications WHERE state = 'ready' ORDER BY updated_at")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -386,7 +420,7 @@ pub fn schedule(
         }
         let data = AppData::from_json(&raw)?;
         if may_start(conn, clock, cfg, &app_id, &data)?
-            && start(conn, cfg, queue, notifier, &stuck, &app_id, data)?
+            && start(conn, cfg, queue, notifier, &mut sites, &app_id, data)?
         {
             sent.push(app_id);
         }
@@ -431,7 +465,7 @@ fn start(
     cfg: &Config,
     queue: &Queue,
     notifier: &dyn Notifier,
-    stuck: &Stuck,
+    sites: &mut Sites,
     app_id: &str,
     mut data: AppData,
 ) -> Result<bool> {
@@ -447,8 +481,11 @@ fn start(
         return Ok(false);
     }
     let site = place(platform, &job.url);
-    if let Some((n, cause)) = stuck.get(&site) {
+    if let Some((n, cause)) = sites.stuck.get(&site) {
         stuck_note(conn, clock, notifier, &site, *n, cause)?;
+        return Ok(false);
+    }
+    if sites.unproven.contains(&site) && sites.testing.contains(&site) {
         return Ok(false);
     }
     if target.is_none() && telegram_only(&job.url, &job.data) {
@@ -495,6 +532,7 @@ fn start(
     )?;
     let payload = json!({"app_id": app_id, "platform": platform, "url": job.form_url()});
     enqueue(queue, FILL, &payload, &key, 2)?;
+    sites.testing.insert(site);
     Ok(true)
 }
 

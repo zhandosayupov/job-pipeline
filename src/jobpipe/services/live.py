@@ -25,6 +25,8 @@ PROTECT_DAYS = 60
 REMIND_HOUR, REMIND_FLAG = 17, "inbox.replies_reminded_on"
 REMIND_DAYS, REMIND_LINES = 14, 8
 _WORDS = {"invite": "приглашение", "screening_question": "вопросы", "info_request": "просят данные"}
+# "acme.co.uk": the company stands before these
+_SECOND_LEVEL = {"ac", "co", "com", "edu", "gov", "net", "or", "org"}
 _ENDINGS = ("", "ai", "inc", "hq", "labs", "io", "tech", "group")
 
 
@@ -41,7 +43,10 @@ def _senders(conn: sqlite3.Connection, cfg: AppConfig, since: str) -> list[tuple
         domain = (addr or "").rpartition("@")[2].lower()
         if any(domain == p or domain.endswith("." + p) for p in platforms) or domain.count(".") < 1:
             continue
-        name = domain.split(".")[-2]
+        labels = domain.split(".")
+        if len(labels) > 2 and len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL:
+            labels.pop()
+        name = labels[-2]
         if len(name) >= 4:
             out.append((name, ts))
     return out
@@ -70,7 +75,8 @@ def live_companies(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig) -> di
 
 
 def protect_live(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, notifier: Notifier) -> list[str]:
-    """Put companies with a live process into protected.yaml. `/unprotect` wins until the process moves again."""
+    """Put companies with a live process into protected.yaml. `/unprotect` wins until the process moves again. Jobs of
+    an entry whose `until` has passed are no longer marked."""
     path = cfg.paths.config_dir / "protected.yaml"
     today = clock.now().astimezone(ZoneInfo(cfg.settings.timezone)).date()
     pool = prot.load_file(path)
@@ -88,6 +94,8 @@ def protect_live(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, notifie
         else:
             pool.companies.append(ProtectedEntry(name=company.strip(), reason="active_process", until=until))
         added.append(company.strip())
+    if any(e.until and e.until < today.isoformat() for e in pool.companies):
+        prot.unmark_jobs(conn, prot.ProtectedPool(pool, today))
     if not added:
         return []
     prot.save_file(path, pool)

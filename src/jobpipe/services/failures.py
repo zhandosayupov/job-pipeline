@@ -108,10 +108,12 @@ def collect(conn: sqlite3.Connection, since: str, until: str | None = None) -> l
     return list(latest.values())
 
 
-def stuck_sites(conn: sqlite3.Connection, clock: Clock, after: int | None) -> dict[str, tuple[int, str]]:
+def stuck_sites(conn: sqlite3.Connection, clock: Clock, after: int | None,
+                waited: bool = False) -> dict[str, tuple[int, str]]:
     """{site: (applications, cause)} where the last `after` applications or more failed for the same reason of the
     site's own and nothing went out in between. A site is left alone for STUCK_H hours after its latest failure;
-    then one more failure starts the next wait, and one success ends it."""
+    then one more failure starts the next wait, and one success ends it. With `waited`, also the sites whose wait is
+    over and which have not shown yet that they work: they get one application at a time."""
     if not after:
         return {}
     rows = conn.execute(
@@ -130,7 +132,8 @@ def stuck_sites(conn: sqlite3.Connection, clock: Clock, after: int | None) -> di
         if site in ended or (r["to_state"] == "apply_failed" and r["error"] is None):
             continue
         key = "" if r["to_state"] == "applied" else classify(r["error"])[0]
-        if key not in SITE_CAUSES or causes.setdefault(site, key) != key or (site not in apps and r["ts"] < fresh):
+        if key not in SITE_CAUSES or causes.setdefault(site, key) != key or (
+                not waited and site not in apps and r["ts"] < fresh):
             ended.add(site)
             continue
         apps.setdefault(site, set()).add(r["entity_id"])

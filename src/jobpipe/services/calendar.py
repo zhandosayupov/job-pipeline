@@ -52,6 +52,7 @@ class _Raw:
     rule: str = ""
     skipped: frozenset[datetime] = field(default_factory=frozenset)      # EXDATE, UTC
     moved: datetime | None = None                          # RECURRENCE-ID: this one replaces that occurrence
+    cancelled: bool = False                                # kept only for the occurrence it takes away
 
 
 def _unfold(text: str) -> list[str]:
@@ -111,7 +112,7 @@ def _text(v: str) -> str:
 
 
 def parse_ics(text: str, default_tz: str = "Asia/Almaty") -> list[Event]:
-    return [r.event for r in _read(text, default_tz)]
+    return [r.event for r in _read(text, default_tz) if not r.cancelled]
 
 
 def _read(text: str, default_tz: str) -> list[_Raw]:
@@ -120,7 +121,8 @@ def _read(text: str, default_tz: str) -> list[_Raw]:
         if line == "BEGIN:VEVENT":
             cur = {"EXDATE": []}
         elif line == "END:VEVENT" and cur is not None:
-            if "DTSTART" in cur and cur.get("STATUS", ("", ""))[0].upper() != "CANCELLED":
+            cancelled = cur.get("STATUS", ("", ""))[0].upper() == "CANCELLED"
+            if "DTSTART" in cur and (not cancelled or "RECURRENCE-ID" in cur):
                 start = _dt(*cur["DTSTART"], default_tz)
                 end = _dt(*cur["DTEND"], default_tz) if "DTEND" in cur else start + timedelta(hours=1)
                 desc = cur.get("DESCRIPTION", ("", ""))[0]
@@ -130,7 +132,8 @@ def _read(text: str, default_tz: str) -> list[_Raw]:
                               link.group(0) if link else "", cur.get("UID", ("", ""))[0])
                 events.append(_Raw(event, _own(*cur["DTSTART"], default_tz), cur.get("RRULE", ("", ""))[0],
                                    frozenset(_dt(v, p, default_tz) for v, p in cur["EXDATE"]),
-                                   _dt(*cur["RECURRENCE-ID"], default_tz) if "RECURRENCE-ID" in cur else None))
+                                   _dt(*cur["RECURRENCE-ID"], default_tz) if "RECURRENCE-ID" in cur else None,
+                                   cancelled))
             cur = None
         elif cur is not None and ":" in line:
             head, value = line.split(":", 1)
@@ -220,6 +223,8 @@ def busy_times(text: str, tz: str, since: datetime, until: datetime) -> list[Eve
     moved = {(r.event.uid, r.moved) for r in raws if r.moved}
     out = []
     for r in raws:
+        if r.cancelled:
+            continue
         if not r.rule or r.moved:
             out.append(r.event)
             continue

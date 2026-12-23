@@ -1609,6 +1609,10 @@ def test_salary_rule_takes_the_postings_own_range_and_the_floor_only_without_one
             (None, "$185,000 - $260,000", "$260,000 per year"),
             ("PL", "18 000 - 24 000 PLN per month", "24,000 PLN per month"),
             ("NL", "EUR 5,000 monthly", "5,000 EUR per month"), ("DE", "€54.000 - 75.500", "75,500 EUR per year"),
+            ("DE", "€51,5k–€60,5k per year", "60,500 EUR per year"), ("NL", "€4.5k monthly", "4,500 EUR per month"),
+            ("JP", "¥8,000,000 - ¥12,000,000 per year", "12,000,000 JPY per year"),
+            ("CN", "¥200,000–¥300,000 per year", "300,000 CNY per year"),
+            (None, "JPY ¥9,000,000 per year", "9,000,000 JPY per year"),
             # not one clear amount: the owner is asked, nothing is made up
             ("NL", "€10k", None),
             ("DE", "2000–3000 EUR", None),
@@ -1617,6 +1621,9 @@ def test_salary_rule_takes_the_postings_own_range_and_the_floor_only_without_one
             ("US", "$120,000120,000", None),
             ("NL", "€90,000 or $100,000", None),
             ("DE", "€4.000 – €7.000", None), (None, "$3,800,000", None), ("US", "$33.00 - $39.50", None),
+            ("SG", "¥200,000–¥300,000 per year", None), ("US", "USD 2M per year", None),
+            ("RU", "до 1,5 млн руб в год", None), ("US", "$1.2 million a year", None),
+            ("DE", "€60 - €95 per year", None),
             ("DE", "competitive", None)):
         assert salary_answer(pol, country, posting) == want, (country, posting)
     assert salary_answer(pol, "KZ", "до 1 500 000 ₸") == "до 1 500 000 ₸"          # the posting's own top
@@ -2033,9 +2040,8 @@ def test_a_host_that_refused_three_times_is_left_alone_for_a_day(env, app_cfg, c
     assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
 
 
-def test_nothing_new_goes_to_a_site_where_everything_fails_the_same_way(env, app_cfg, clock):
-    conn, q, _api, notifier, _ = env
-    for i in range(app_cfg.policy.pause_site_after_failures):
+def fail_in_a_row(conn, clock, n):
+    for i in range(n):
         create_entity(conn, clock, "job", f"s:{i}", columns={"source": "x", "kind": "ats", "company": f"C{i}",
                                                              "title": "Dev", "url": f"https://x.example/{i}"})
         create_entity(conn, clock, "application", f"app:s:{i}", data={"platform": "greenhouse"},
@@ -2043,9 +2049,36 @@ def test_nothing_new_goes_to_a_site_where_everything_fails_the_same_way(env, app
         for to in ("tailoring", "ready", "filling", "apply_failed"):
             transition(conn, clock, "application", f"app:s:{i}", to, actor="worker",
                        data={"error": "captcha or bot check"} if to == "apply_failed" else None)
+
+
+def test_nothing_new_goes_to_a_site_where_everything_fails_the_same_way(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    fail_in_a_row(conn, clock, app_cfg.policy.pause_site_after_failures)
     assert ap.schedule(conn, clock, app_cfg, q, notifier) == [] == ap.schedule(conn, clock, app_cfg, q, notifier)
     ours = conn.execute("SELECT state FROM applications WHERE id = 'app:gh:acme:1'").fetchone()[0]
     assert ours == "ready" and len(notifier.messages) == 1 and "⏸ greenhouse: 5 заявок" in notifier.messages[0]
+    # the wait is over: one application is the test, the others go after its result
+    create_entity(conn, clock, "job", "s:new", columns={"source": "x", "kind": "ats", "company": "New", "title": "Dev",
+                                                        "url": "https://boards.greenhouse.io/new/jobs/9"})
+    create_entity(conn, clock, "application", "app:s:new",
+                  data={"platform": "greenhouse", "approved_cv": True, "artifacts": {"pdf": "x"}},
+                  columns={"job_id": "s:new", "idempotency_key": "snew"})
+    for to in ("tailoring", "ready"):
+        transition(conn, clock, "application", "app:s:new", to)
+    clock.advance(25 * 3600)
+    app_cfg.policy.company_caps = {}
+    [first] = ap.schedule(conn, clock, app_cfg, q, notifier)
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == []
+    transition(conn, clock, "application", first, "submitting")
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == []
+    transition(conn, clock, "application", first, "applied", actor="worker")
+    [second] = ap.schedule(conn, clock, app_cfg, q, notifier)
+    assert {first, second} == {"app:gh:acme:1", "app:s:new"}
+
+
+def test_the_site_pause_can_be_switched_off(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    fail_in_a_row(conn, clock, 9)
     app_cfg.policy.pause_site_after_failures = None
     assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
 
@@ -2398,9 +2431,12 @@ def test_a_number_field_takes_the_postings_amount_in_the_postings_currency():
 
 def test_what_the_owner_earns_now_is_never_the_rules_number():
     policy = PolicyCfg(sensitive_answers={"compensation": "salary_rule"})
-    for label in ("What is your current salary?", "Current total compensation", "Ваша текущая зарплата"):
+    for label in ("What is your current salary?", "Current total compensation", "Ваша текущая зарплата",
+                  "What is your salary currently?", "Your compensation at the moment"):
         res = resolve([FormField(key="#s", label=label, kind="text", required=True)], KB, policy, job_country="US")
         assert res.answers == [] and res.unanswered, label
+    wanted = FormField(key="#s", label="What salary are you currently looking for?", kind="text", required=True)
+    assert resolve([wanted], KB, policy, job_country="US").answers
 
 
 def test_german_uploads_take_the_cv_and_the_letter():

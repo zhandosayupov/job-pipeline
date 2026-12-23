@@ -35,8 +35,8 @@ decision of the owner's. They are done together, in both versions where the code
 * **A site is left alone** after `policy.yaml: pause_site_after_failures` applications in a row (5; null = off) failed
   for the same reason of the site's own: its captcha, sign-in, submit button, a page that leads away or times out, hh's
   refusal of the resume. A form question without an answer, a closed job or a lost connection never counts. The wait is
-  24 hours from the latest failure, then the next application is the test: one more failure starts the next wait, one
-  success ends it. The owner gets one silent message a day.
+  24 hours from the latest failure, then one application is the test, and the rest wait for its result: one more failure
+  starts the next wait, one success ends it. The owner gets one silent message a day.
 * **A Telegram post that links to nothing outside Telegram** goes to `/pending` at once instead of after three tries.
   The channel source now keeps a post's links (the preview turns every address into one). Posts stored earlier have no
   such list and go to the worker as before.

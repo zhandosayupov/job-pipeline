@@ -151,11 +151,13 @@ fn collect(conn: &Connection, since: &str, until: &str) -> Result<Vec<Failed>> {
 
 /// Sites where the last `after` applications or more failed for the same reason of the site's own and nothing went out
 /// in between: how many, and the cause in words. Such a site is left alone for [`STUCK_H`] hours after its latest
-/// failure; then one more failure starts the next wait, and one success ends it.
+/// failure; then one more failure starts the next wait, and one success ends it. With `waited`, also the sites whose
+/// wait is over and which have not shown yet that they work: they get one application at a time.
 pub fn stuck_sites(
     conn: &Connection,
     clock: &dyn Clock,
     after: Option<i64>,
+    waited: bool,
 ) -> Result<HashMap<String, (usize, &'static str)>> {
     let Some(after) = after.filter(|n| *n != 0) else {
         return Ok(HashMap::new());
@@ -188,7 +190,7 @@ pub fn stuck_sites(
             (Some((same, apps)), Some(cause)) if *same == cause => {
                 apps.insert(app);
             }
-            (None, Some(cause)) if ts >= fresh => {
+            (None, Some(cause)) if waited || ts >= fresh => {
                 failing.insert(site, (cause, HashSet::from([app])));
             }
             _ => {
