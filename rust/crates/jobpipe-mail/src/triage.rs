@@ -30,9 +30,9 @@ const CATEGORIES: [&str; 8] = [
 /// The categories somebody waits for an answer to.
 pub const NEEDS_REPLY: [&str; 3] = ["invite", "screening_question", "info_request"];
 
-type Topic = (&'static str, PyRegex);
+pub(crate) type Topic = (&'static str, PyRegex);
 
-fn rx(pattern: &str) -> PyRegex {
+pub(crate) fn rx(pattern: &str) -> PyRegex {
     PyRegex::new(pattern, true).expect("a fixed pattern")
 }
 
@@ -174,7 +174,7 @@ static TOPICS: LazyLock<Vec<Topic>> = LazyLock::new(|| {
     ]
 });
 /// Only in messages, not in application forms.
-static EXTRA_TOPICS: LazyLock<Vec<Topic>> = LazyLock::new(|| {
+pub(crate) static EXTRA_TOPICS: LazyLock<Vec<Topic>> = LazyLock::new(|| {
     vec![
         (
             "interview_scheduling",

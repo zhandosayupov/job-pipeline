@@ -87,7 +87,7 @@ pub fn needs_sponsorship(policy: &Policy, country: Option<&str>) -> Option<bool>
 }
 
 /// How the policy answers a topic, before asking whether the topic is a sensitive one.
-pub(crate) fn mode_of(policy: &Policy, topic: &str) -> AnswerMode {
+pub fn mode_of(policy: &Policy, topic: &str) -> AnswerMode {
     let modes = &policy.sensitive_answers;
     *modes
         .get(topic)

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 jobpipe-core.workspace = true
+jobpipe-apply.workspace = true
 jobpipe-collect.workspace = true
 jobpipe-services.workspace = true
 jiff.workspace = true
