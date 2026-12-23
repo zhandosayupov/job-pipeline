@@ -18,6 +18,11 @@ decision of the owner's. They are done together, in both versions where the code
   the policy's floor. Millions ("$1.5M") are still not read.
 * **Role dates** in `kb/facts.yaml` are checked when it is read: YYYY-MM or YYYY (a day is cut off). Month 00 had
   become December, and month 13 hung the truth gate.
+* **Mail**: the certificate of Gmail's IMAP and SMTP servers is checked (Python's own default does not, and the app
+  password goes over that connection). An odd answer to the goodbye no longer makes a sent message look unsent. A mail
+  without a Message-ID gets the same id in every process, so it is not stored twice.
+* **Time zones of invitations**: Outlook's names ("W. Europe Standard Time") and long TZIDs are understood; they had
+  meant the owner's own zone, hours off.
 * **Smaller**: `/mute 1 месяц` is refused instead of meaning a minute; one automatic application per company also when
   its name is in Cyrillic; a card is shown when its letter file is gone; the kill switch goes on past a process it may
   not stop.
