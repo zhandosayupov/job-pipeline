@@ -49,6 +49,7 @@ class Answer(NamedTuple):
     type: str = "application/json"
     body: bytes = b"{}"
     location: str | None = None
+    retry_after: str | None = None
 
 
 Site = Callable[[str, str, str], Answer]        # method, URL, body
@@ -288,6 +289,8 @@ class Web(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(a.body)))
         if a.location:
             self.send_header("Location", a.location)
+        if a.retry_after:
+            self.send_header("Retry-After", a.retry_after)
         self.end_headers()
         self.wfile.write(a.body)
 
@@ -304,7 +307,7 @@ class Server(http.server.ThreadingHTTPServer):
 
 # --- the two programs --------------------------------------------------------------------------
 
-def python_child(base: str, home: str, ranged: bool) -> int:
+def python_child(base: str, home: str, ranged: bool, command: list[str]) -> int:
     import httpx
 
     from jobpipe import cli
@@ -317,7 +320,7 @@ def python_child(base: str, home: str, ranged: bool) -> int:
                                                         content=request.read()))
 
     real = httpx.Client
-    httpx.Client = lambda **kw: real(transport=Replay(), **kw)
+    httpx.Client = httpx._api.Client = lambda **kw: real(**{**kw, "transport": Replay()})
     if ranged:      # what Python costs with a key range instead of substr() in _close_missing (PR 175)
         class Conn(sqlite3.Connection):
             def execute(self, sql, args=()):
@@ -327,7 +330,7 @@ def python_child(base: str, home: str, ranged: bool) -> int:
 
         plain = sqlite3.connect
         sqlite3.connect = lambda *a, **kw: plain(*a, factory=Conn, **kw)
-    return cli.main(["--home", home, "run", "collect"])
+    return cli.main(["--home", home, *command])
 
 
 def command(which: str, rust: str, base: str, home: Path) -> list[str]:
@@ -337,10 +340,10 @@ def command(which: str, rust: str, base: str, home: Path) -> list[str]:
     return [sys.executable, str(Path(__file__).resolve()), "--child", base, "--home", str(home), *flag]
 
 
-def run(cmd: list[str], home: Path) -> dict:
+def run(cmd: list[str], home: Path, codes: tuple[int, ...] = (0,)) -> dict:
     """Wall and CPU seconds, peak resident memory in MB (VmHWM: the kernel's own high-water mark)."""
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "JOBPIPE_HOME": str(home), "PYTHONUTF8": "1",
-           "TZ": "UTC", "JOBPIPE_SECRETS": str(home / "none.env")}
+           "TZ": "UTC", "JOBPIPE_SECRETS": str(home / "test.env"), "JOBPIPE_PROMPTS": str(REPO / "prompts")}
     Web.asked.clear()
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         t0 = time.monotonic()
@@ -359,12 +362,13 @@ def run(cmd: list[str], home: Path) -> dict:
         proc.returncode = os.waitstatus_to_exitcode(code)
         out.seek(0)
         err.seek(0)
-        if proc.returncode:
+        if proc.returncode not in codes:
             raise SystemExit(f"{cmd[0]} failed ({proc.returncode}):\n{err.read().decode()[-3000:]}")
-        lines = [json.loads(x) for x in err.read().decode().splitlines() if x.startswith("{")]
+        said = err.read().decode()
+        lines = [json.loads(x) for x in said.splitlines() if x.startswith("{")]
         told = [wording(x["data"]["text"]) for x in lines if x.get("msg", "").startswith("notification")]
-        return {"mb": peak / 1024, "cpu": usage.ru_utime + usage.ru_stime, "wall": wall,
-                "out": wording(out.read().decode()), "told": told, "requests": list(Web.asked)}
+        return {"code": proc.returncode, "mb": peak / 1024, "cpu": usage.ru_utime + usage.ru_stime, "wall": wall,
+                "out": wording(out.read().decode()), "told": told, "requests": list(Web.asked), "err": said}
 
 
 # --- comparing -----------------------------------------------------------------------------------
@@ -550,7 +554,7 @@ def main() -> int:
     ap.add_argument("--ranged", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.child:
-        return python_child(args.child, args.home, args.ranged)
+        return python_child(args.child, args.home, args.ranged, ["run", "collect"])
 
     args.rust = str(Path(args.rust).resolve())
     site = recording(args.recording) if args.recording else fixtures

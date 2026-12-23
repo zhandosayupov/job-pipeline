@@ -19,13 +19,19 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Opens an existing database with the settings Python uses, then checks its schema.
 pub fn open(path: &Path) -> Result<Connection> {
     // No CREATE flag: a wrong JOBPIPE_HOME must be an error, not a new empty database.
+    let conn = open_any_schema(path)?;
+    check_schema(&conn)?;
+    Ok(conn)
+}
+
+/// For the self-check, which reports a wrong schema instead of failing on it.
+pub fn open_any_schema(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| Error::Schema(format!("{}: {e}", path.display())))?;
     configure(&conn)?;
-    check_schema(&conn)?;
     Ok(conn)
 }
 
