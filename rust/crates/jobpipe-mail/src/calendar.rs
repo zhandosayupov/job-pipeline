@@ -232,6 +232,8 @@ struct Raw {
     skipped: Vec<Timestamp>,
     /// RECURRENCE-ID: this one replaces that occurrence.
     moved: Option<Timestamp>,
+    /// Kept only for the occurrence it takes away.
+    cancelled: bool,
 }
 
 /// The lines of the VEVENT that is open: a value and its parameters.
@@ -244,7 +246,8 @@ struct Fields<'a> {
 /// The events of a calendar, without the cancelled ones, a recurring one once. A date that makes no sense is an error
 /// for all of them.
 pub fn parse_ics(ics: &str, default_tz: &str) -> Result<Vec<Event>> {
-    Ok(read(ics, default_tz)?.into_iter().map(|r| r.event).collect())
+    let raws = read(ics, default_tz)?.into_iter();
+    Ok(raws.filter(|r| !r.cancelled).map(|r| r.event).collect())
 }
 
 fn read(ics: &str, default_tz: &str) -> Result<Vec<Raw>> {
@@ -286,7 +289,8 @@ fn event(fields: &Fields, default: &TimeZone) -> Result<Option<Raw>> {
     let Some((start, params)) = fields.one.get("DTSTART") else {
         return Ok(None);
     };
-    if get("STATUS").to_uppercase() == "CANCELLED" {
+    let cancelled = get("STATUS").to_uppercase() == "CANCELLED";
+    if cancelled && !fields.one.contains_key("RECURRENCE-ID") {
         return Ok(None);
     }
     let begins = own(start, params, default)?;
@@ -316,6 +320,7 @@ fn event(fields: &Fields, default: &TimeZone) -> Result<Option<Raw>> {
         rule: get("RRULE").to_owned(),
         skipped: fields.skipped.iter().map(day).collect::<Result<_>>()?,
         moved: fields.one.get("RECURRENCE-ID").map(day).transpose()?,
+        cancelled,
     }))
 }
 
@@ -511,7 +516,7 @@ pub fn busy_times(ics: &str, tz: &str, since: Timestamp, until: Timestamp) -> Re
         .filter_map(|r| Some((r.event.uid.as_str(), r.moved?)))
         .collect();
     let mut out = Vec::new();
-    for r in &raws {
+    for r in raws.iter().filter(|r| !r.cancelled) {
         if r.rule.is_empty() || r.moved.is_some() {
             out.push(r.event.clone());
             continue;

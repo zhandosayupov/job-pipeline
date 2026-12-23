@@ -299,6 +299,7 @@ DERIVE_TESTS: list[tuple[str, str, list[str], str, str, int]] = [
 ]
 LABELS = [
     "What is your current salary?", "Current total compensation", "Текущая зарплата", "Expected salary (EUR)",
+    "What is your salary currently?", "What salary are you currently looking for?", "Your pay at the moment",
     "Expected annual salary, $", "Monthly salary in CAD", "Annual salary in the local currency", "Salary per hour",
     *dict.fromkeys(c[0] for c in DERIVE_TESTS), "First Name *", "Last Name", "First and Last Name", "Full name",
     "Preferred Full Name", "Legal name", "Name (first)", "Name", "Vor- und Nachname", "Telefonnummer", "Vorname",
@@ -376,7 +377,7 @@ KEYS = [
     "#end-month--0", "#start-month-2", "#title-99999999999999999999", "ключ",
 ]
 COUNTRIES = [
-    None, "", "NL", "KZ", "kz", "am", "kg", "US", "us", "GB", "DE", "XX",
+    None, "", "NL", "KZ", "kz", "am", "kg", "US", "us", "GB", "DE", "XX", "JP", "cn",
 ]
 SALARIES = [
     None, None, "", "$120,000 - $250,000", "$90,000", "до 1 500 000 ₸", "€90k - €120k", "0", "competitive",
@@ -390,6 +391,8 @@ SALARIES = [
     "MX$422K", "S$120,000", "A$150k p.a.", "US$ 130k", "€90,000 or $100,000", "$3,800,000",
     "4 000 000 HUF per year", " ",
     "CHF 110'000", "€60.000 im Jahr", "120 000 zł w rok", "250 000 руб. в месяц", "¥9,000,000 annual", "Euros 70000",
+    "€51,5k–€60,5k per year", "€4.5k monthly", "USD 2M per year", "$1.2 million a year", "до 1,5 млн руб в год",
+    "JPY ¥9,000,000 per year", "CN¥300,000 yearly", "€60 - €95 per year", "120 m² office, €90,000", "￥300,000 a year",
 ]
 DATES = ["2020-05", "2020", "2020-5", "2020-05-17", " 2020-05", "2020-00", "2020-13", "May 2020", "", "20", "2020-",
          "2020-05-1x"]
