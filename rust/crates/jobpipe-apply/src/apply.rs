@@ -832,6 +832,12 @@ fn captcha_notice(
 pub(crate) fn start_submit(conn: &Connection, queue: &Queue, app_id: &str, from: &str) -> Result<bool> {
     let clock = queue.clock;
     let key = side_effect_key(conn, app_id)?;
+    let sql = "SELECT state FROM applications WHERE id = ?";
+    let state: String = conn.query_row(sql, [app_id], |r| r.get(0))?;
+    if state != from {
+        // a late result: nothing is reserved for a submit that will not be
+        return Err(Error::Stale(format!("application {app_id} is {state}, expected {from}")));
+    }
     if !side_effects(conn, clock).plan(&key, "submit", &json!({"app_id": app_id}))? {
         return Ok(false);
     }

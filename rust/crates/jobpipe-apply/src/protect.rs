@@ -16,7 +16,8 @@ use jobpipe_core::{Error, Result};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-const FILE: &str = "protected.yaml";
+/// protected.yaml, in the config directory.
+pub(crate) const FILE: &str = "protected.yaml";
 
 /// Strings are written in double quotes, so that no YAML reader takes one for a date, a number or a yes.
 fn quoted(value: &impl serde::Serialize) -> String {
@@ -56,7 +57,7 @@ fn yaml(cfg: &Protected) -> String {
     out
 }
 
-fn save(dir: &Path, cfg: &Protected) -> Result<()> {
+pub(crate) fn save(dir: &Path, cfg: &Protected) -> Result<()> {
     let tmp = dir.join(format!("{FILE}.tmp"));
     std::fs::create_dir_all(dir)
         .and_then(|()| std::fs::write(&tmp, yaml(cfg)))
@@ -64,7 +65,7 @@ fn save(dir: &Path, cfg: &Protected) -> Result<()> {
         .map_err(|e| Error::Config(format!("{FILE}: {e}")))
 }
 
-fn is_named(e: &ProtectedEntry, key: &str) -> bool {
+pub(crate) fn is_named(e: &ProtectedEntry, key: &str) -> bool {
     std::iter::once(&e.name)
         .chain(&e.aliases)
         .any(|n| norm_company(n) == key)

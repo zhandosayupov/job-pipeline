@@ -29,6 +29,7 @@ use crate::app_data::{self, AppData};
 use crate::cards::{auto_approve, send_application_card};
 use crate::kb::{Contribution, Fact, FactKind, Kb, Role, RoleKind};
 use crate::limits::{cap_allows, company_cap};
+use crate::live::protect_live;
 use crate::questions::today;
 use crate::render::{CvContent, render_one_page};
 use crate::truth::{Context, TruthGate, TruthReport};
@@ -607,6 +608,7 @@ pub fn run(
     if is_paused(conn)? {
         return Ok(results);
     }
+    protect_live(conn, clock, cfg, notifier)?; // before new work: none where a process is going on
     auto_approve(conn, clock, cfg, true)?;
     let mut q = conn.prepare(
         "SELECT rowid, id, job_id, data_json FROM applications WHERE state = 'draft' \

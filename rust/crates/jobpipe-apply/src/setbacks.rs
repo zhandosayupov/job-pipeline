@@ -250,7 +250,12 @@ pub fn submit_lost(
         let to = ["submitting", "submit_unknown"];
         step(conn, clock, app_id, to, "apply", &json!({"error": WHY}))?;
     }
-    if retry_unknown(conn, clock, cfg, app_id, WHY)? {
+    let state: String = conn.query_row(sql, [app_id], |r| r.get(0))?;
+    if state != "submit_unknown" {
+        return Ok(()); // its result had arrived after all
+    }
+    // A retry frees the key, so only an unknown outcome is retried: a known one means it was (or was not) sent.
+    if se.status(&key)?.as_deref() == Some("unknown") && retry_unknown(conn, clock, cfg, app_id, WHY)? {
         return Ok(());
     }
     let job = Job::of(conn, app_id)?;
