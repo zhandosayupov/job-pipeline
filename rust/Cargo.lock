@@ -352,6 +352,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobpipe-bot"
+version = "0.1.0"
+dependencies = [
+ "jobpipe-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "jobpipe-cli"
 version = "0.1.0"
 dependencies = [

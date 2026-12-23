@@ -56,11 +56,16 @@ pub struct Request<'a> {
 pub trait Transport {
     /// Err holds a short reason without the URL.
     fn send(&self, request: &Request) -> Result<Response, String>;
+
+    /// A POST of bytes that are not JSON (a multipart form with a file); `request.body` is not looked at.
+    fn send_raw(&self, _request: &Request, _content_type: &str, _body: &[u8]) -> Result<Response, String> {
+        Err("this transport sends JSON only".into())
+    }
 }
 
 #[derive(Default)]
 pub struct UreqTransport {
-    agent: std::cell::OnceCell<ureq::Agent>,
+    agent: std::sync::OnceLock<ureq::Agent>, // one TLS setup and one pool for all threads of the bot
 }
 
 impl UreqTransport {
@@ -124,6 +129,14 @@ impl Transport for UreqTransport {
                 .header("content-type", "application/json")
                 .send(body.to_string()),
         })
+    }
+
+    fn send_raw(&self, r: &Request, content_type: &str, body: &[u8]) -> Result<Response, String> {
+        Self::read(
+            configured!(self.agent().post(r.url), r)
+                .header("content-type", content_type)
+                .send(body),
+        )
     }
 }
 
@@ -520,6 +533,12 @@ impl Transport for FakeTransport {
         self.seen
             .borrow_mut()
             .push(r.body.map_or_else(|| r.url.to_owned(), Value::to_string));
+        self.answer(r.url)
+    }
+
+    fn send_raw(&self, r: &Request, content_type: &str, body: &[u8]) -> Result<Response, String> {
+        let seen = format!("{content_type}\n{}", String::from_utf8_lossy(body));
+        self.seen.borrow_mut().push(seen);
         self.answer(r.url)
     }
 }
