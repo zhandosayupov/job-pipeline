@@ -13,9 +13,10 @@ use jobpipe_core::db::SCHEMA_VERSION;
 use jobpipe_core::http::{Request, Transport};
 use jobpipe_core::notifier::Notifier;
 use jobpipe_core::pyjson::dumps;
-use jobpipe_core::{Error, Result};
+use jobpipe_core::{Error, Result, log};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::backup;
 use crate::llm::{LlmError, Router};
@@ -245,6 +246,12 @@ fn llm(conn: &Connection, clock: &dyn Clock, cfg: &Config, router: &Router) -> R
                 if !attempts.iter().all(|a| a.contains(": skipped (")) {
                     *now.fails.entry(name.clone()).or_default() += 1;
                 }
+            }
+            // the prompt or the config: told as a failed ping, the other checks still count
+            Err(LlmError::Other(e @ (Error::Config(_) | Error::Invalid(_)))) => {
+                let data = json!({"error": e.to_string()});
+                log::error("services.selfcheck", "the ping could not be asked", data);
+                *now.fails.entry(name.clone()).or_default() += 1;
             }
             Err(LlmError::Other(e)) => return Err(e),
         }
