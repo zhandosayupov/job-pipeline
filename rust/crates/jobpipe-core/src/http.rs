@@ -56,6 +56,11 @@ pub struct Request<'a> {
 pub trait Transport {
     /// Err holds a short reason without the URL.
     fn send(&self, request: &Request) -> Result<Response, String>;
+
+    /// A POST of bytes that are not JSON (a multipart form with a file); `request.body` is not looked at.
+    fn send_raw(&self, _request: &Request, _content_type: &str, _body: &[u8]) -> Result<Response, String> {
+        Err("this transport sends JSON only".into())
+    }
 }
 
 #[derive(Default)]
@@ -124,6 +129,14 @@ impl Transport for UreqTransport {
                 .header("content-type", "application/json")
                 .send(body.to_string()),
         })
+    }
+
+    fn send_raw(&self, r: &Request, content_type: &str, body: &[u8]) -> Result<Response, String> {
+        Self::read(
+            configured!(self.agent().post(r.url), r)
+                .header("content-type", content_type)
+                .send(body),
+        )
     }
 }
 
@@ -255,6 +268,32 @@ pub fn split_url(url: &str) -> (&str, &str, &str) {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     (scheme, &rest[..end], &rest[end..])
+}
+
+/// `urlsplit(url).hostname` in lower case. None without a host, and for a URL Python refuses to split.
+pub fn hostname(url: &str) -> Option<String> {
+    let url: String = url
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
+    let scheme_ok = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    };
+    let rest = match url.split_once(':') {
+        Some((scheme, rest)) if scheme_ok(scheme) => rest,
+        _ => &url,
+    };
+    let authority = rest.strip_prefix("//")?.split(['/', '?', '#']).next()?;
+    let at = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = match (at.split_once('['), at.contains(']')) {
+        (Some((_, bracketed)), true) => bracketed.split(']').next()?,
+        (None, false) => at.split(':').next()?,
+        _ => return None,
+    };
+    Some(host.to_lowercase()).filter(|h| !h.is_empty())
 }
 
 impl<'a> Http<'a> {
@@ -520,6 +559,12 @@ impl Transport for FakeTransport {
         self.seen
             .borrow_mut()
             .push(r.body.map_or_else(|| r.url.to_owned(), Value::to_string));
+        self.answer(r.url)
+    }
+
+    fn send_raw(&self, r: &Request, content_type: &str, body: &[u8]) -> Result<Response, String> {
+        let seen = format!("{content_type}\n{}", String::from_utf8_lossy(body));
+        self.seen.borrow_mut().push(seen);
         self.answer(r.url)
     }
 }

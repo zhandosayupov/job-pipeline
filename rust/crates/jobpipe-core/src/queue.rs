@@ -1,6 +1,7 @@
 //! Task queue in SQLite (`services/queue.py`, ADR 0003): leases, exponential backoff with jitter, dead-letter,
 //! idempotency keys.
 
+use std::collections::BTreeMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value as Sql};
@@ -364,6 +365,33 @@ impl Queue<'_> {
                 attempts,
             })
         })
+    }
+
+    /// Tasks per status.
+    pub fn counts(&self) -> Result<BTreeMap<String, i64>> {
+        let mut q = self
+            .conn
+            .prepare("SELECT status, COUNT(*) FROM tasks GROUP BY status")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn due_count(&self) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE status = 'pending' AND next_run_at <= ?",
+            [iso(self.clock.now())],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The newest dead-letter tasks, without those a newer one replaced on purpose.
+    pub fn dead(&self, limit: i64) -> Result<Vec<Task>> {
+        let mut q = self.conn.prepare(
+            "SELECT * FROM tasks WHERE status = 'dead' AND COALESCE(last_error, '') NOT LIKE ? \
+             ORDER BY updated_at DESC LIMIT ?",
+        )?;
+        let rows = q.query_map(params![SUPERSEDED, limit], Task::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Task>> {
