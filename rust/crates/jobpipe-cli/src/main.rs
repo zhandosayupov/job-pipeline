@@ -103,9 +103,7 @@ impl<'a> Flags<'a> {
                 .ok_or_else(|| format!("{flag}: unknown, or needs a value"))?;
             let bad = || format!("{flag} {value}: not understood");
             match (*flag, command) {
-                ("--replay", c) if !matches!(c, "check" | "bot") && is_loopback(value) => {
-                    out.replay = Some(value)
-                }
+                ("--replay", c) if c != "check" && is_loopback(value) => out.replay = Some(value),
                 ("--sources", "collect") => out.sources = value.split(',').collect(),
                 ("--types", "queue") => out.types = value.split(',').collect(),
                 ("--limit", "label" | "tailor" | "apply") => {
@@ -140,17 +138,17 @@ fn run(command: &str, flags: &Flags) -> Result<u8> {
         );
         return Ok(0);
     }
-    if command == "bot" {
-        jobpipe_bot::run::run(cfg, stop_flag()?.as_ref())?;
-        return Ok(0);
-    }
-    let web: Box<dyn Transport> = match flags.replay {
-        Some(base) => Box::new(Replay {
+    let web: Arc<dyn Transport + Send + Sync> = match flags.replay {
+        Some(base) => Arc::new(Replay {
             base: base.to_owned(),
             inner: UreqTransport::default(),
         }),
-        None => Box::new(UreqTransport::default()),
+        None => Arc::new(UreqTransport::default()),
     };
+    if command == "bot" {
+        jobpipe_bot::run::run(cfg, web, stop_flag()?.as_ref())?;
+        return Ok(0);
+    }
     let (web, notifier) = (web.as_ref(), notifier(&cfg, web.as_ref()));
     let conn = if command == "selfcheck" {
         db::open_any_schema(&cfg.db_path)?

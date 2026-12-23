@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use jobpipe_core::clock::{Clock, SystemClock};
 use jobpipe_core::config::Config;
-use jobpipe_core::http::{Transport, UreqTransport};
+use jobpipe_core::http::Transport;
 use jobpipe_core::notifier::{Buttons, Edited, Notifier, Quiet, Telegram};
 use jobpipe_core::{Error, Result, db, log};
 use serde_json::json;
@@ -18,7 +18,7 @@ use crate::poll::{Api, PollCfg, Polling};
 use crate::service::Service;
 use crate::worker::WorkerApi;
 
-type SharedTransport = Arc<dyn Transport + Send + Sync>;
+pub type SharedTransport = Arc<dyn Transport + Send + Sync>;
 
 /// How long the updates and requests in work may take after SIGTERM; systemd kills after 90 s.
 const GRACE: Duration = Duration::from_secs(10);
@@ -92,7 +92,7 @@ pub fn web_app(service: Arc<Service>, worker: Option<Arc<WorkerApi>>) -> Router 
     }
 }
 
-pub fn run(cfg: Config, stop: &AtomicBool) -> Result<()> {
+pub fn run(cfg: Config, transport: SharedTransport, stop: &AtomicBool) -> Result<()> {
     let telegram = &cfg.settings.telegram;
     let token = cfg.secrets.get(&telegram.token_env).filter(|t| !t.is_empty());
     let (Some(token), Some(owner)) = (token, telegram.owner_id.filter(|id| *id != 0)) else {
@@ -105,7 +105,6 @@ pub fn run(cfg: Config, stop: &AtomicBool) -> Result<()> {
     drop(db::open(&cfg.db_path)?); // a wrong schema stops the start, not the first tap
     let cfg = Arc::new(cfg);
     let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemClock);
-    let transport: SharedTransport = Arc::new(UreqTransport::default());
     let service = Arc::new(Service::new(cfg.clone(), clock.clone(), transport.clone()));
     let quiet = Arc::new(Owner {
         transport: transport.clone(),

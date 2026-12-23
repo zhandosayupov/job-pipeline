@@ -1235,7 +1235,15 @@ def test_emailed_code_is_taken_from_the_mailbox_and_entered_without_a_tap(env, a
     clock.advance(16)
     mailbox.append(mail("Security code for your application to Beta", "Your security code is 33334444.",
                         clock.now()))
-    assert api.take_code() == "33334444"
+    mailbox.append(b"Subject: Security code\nDate: Fri, 31 Dec 9999 23:59:59 -1200\n\nYour security code is 99998888.")
+    assert api.take_code() == "33334444"                    # a mail nobody can read hides nothing
+
+
+def test_a_message_without_an_id_does_not_hold_up_the_others(env):
+    conn, _q, api, _notifier, _ = env
+    good = {"chat_id": 1, "msg_id": 2, "text": "Hello", "username": "jane"}
+    assert api.inbound([good, {"text": "no id"}, 5, {**good, "msg_id": 3}]) == {"stored": 2}
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE type = 'inbox.process'").fetchone()[0] == 1
 
 
 def test_security_code_mail_is_parsed_and_stale_codes_are_left_alone(env, app_cfg, clock):

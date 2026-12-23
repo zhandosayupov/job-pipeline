@@ -176,7 +176,7 @@ pub fn gather(
         last_runs,
         llm_today,
         providers: provider_status(conn, clock)?,
-        unknown_effects: effects.unknown(false)?,
+        unknown_effects: effects.all_unknown()?,
         needs_human: needs_human_counts(conn)?,
         sources: latest_source_status(conn)?,
         workers: workers_status(conn, clock)?,

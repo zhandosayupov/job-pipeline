@@ -341,11 +341,24 @@ impl SideEffects<'_> {
 
     /// Keys with an unknown outcome. An hh resume raise is left out: it costs nothing to repeat (ADR 0040).
     pub fn unknown(&self, only_unnotified: bool) -> Result<Vec<String>> {
-        let mut q = self.conn.prepare(
+        self.keys(
             "SELECT key FROM side_effects WHERE status = 'unknown' AND (? = 0 OR notified_at IS NULL) \
              AND kind != 'hh_raise' ORDER BY updated_at",
-        )?;
-        Ok(q.query_map([only_unnotified], |r| r.get(0))?
+            [only_unnotified],
+        )
+    }
+
+    /// The same with the raises, for `/status`.
+    pub fn all_unknown(&self) -> Result<Vec<String>> {
+        self.keys(
+            "SELECT key FROM side_effects WHERE status = 'unknown' ORDER BY updated_at",
+            [],
+        )
+    }
+
+    fn keys(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<String>> {
+        let mut q = self.conn.prepare(sql)?;
+        Ok(q.query_map(params, |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 

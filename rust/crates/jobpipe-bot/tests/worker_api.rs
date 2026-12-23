@@ -649,6 +649,17 @@ fn the_clocks_may_differ_by_half_a_minute() {
 }
 
 #[test]
+fn a_mail_nobody_can_read_does_not_hide_the_code() {
+    let env = env("odd-mail");
+    env.wants_code("https://x/job");
+    env.mailed(0.0, "Security code", "Your security code is 11112222.");
+    let odd =
+        "Subject: Security code\nDate: Fri, 31 Dec 9999 23:59:59 -1200\n\nYour security code is 99998888.";
+    env.letters.raw.lock().unwrap().insert(0, odd.into());
+    assert_eq!(env.code().as_deref(), Some("11112222"));
+}
+
+#[test]
 fn a_code_that_was_offered_is_not_offered_again() {
     let env = env("offered");
     env.wants_code("https://x/job");
@@ -887,7 +898,11 @@ fn messages_of_telegram_are_stored_once_and_triaged() {
     let first = json!({"chat_id": 4242, "msg_id": 1, "out": false, "from_id": 4242, "from_name": "Olga",
                        "username": "olga_hr", "text": "Hi! We have a C++ role.", "ts": "2026-11-26T09:00:00Z"});
     let same = json!({"chat_id": 4242, "msg_id": 1, "out": false, "text": "duplicate"});
-    assert_eq!(env.api.inbound(&[first, same]).unwrap(), json!({"stored": 1}));
+    let odd = json!({"text": "no id"}); // it must not hold up the others
+    assert_eq!(
+        env.api.inbound(&[first, odd, same]).unwrap(),
+        json!({"stored": 1})
+    );
     let sql =
         "SELECT channel || '|' || ext_id || '|' || thread_key || '|' || from_addr || '|' || ts FROM messages";
     assert_eq!(

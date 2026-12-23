@@ -194,7 +194,12 @@ impl WorkerApi {
             }
         };
         for raw in mails {
-            let found = security_code(&raw, self.clock.now()).map_err(|e| Error::Invalid(e.to_string()))?;
+            let found = security_code(&raw, self.clock.now()).unwrap_or_else(|e| {
+                // a mail nobody can read: the next one may have the code
+                let data = json!({"error": e.to_string()});
+                log::warning("api.worker", "a mail could not be read for a code", data);
+                None
+            });
             if let Some((code, subject, ts)) = found
                 && moment(&ts).is_some_and(|mailed| mailed >= since)
             {

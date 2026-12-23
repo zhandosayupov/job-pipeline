@@ -429,6 +429,7 @@ def check(name: str, case: Case, args, url: str, db: Path, work: Path) -> int:
     bad = 0
     for i in (1, 2):
         got = {}
+        base.same_hour(30)
         for w, home in homes.items():
             Web.site = staticmethod(site(case.how))
             got[w] = base.run(command(w, args.rust, url, home, case.args), home, (0, 1))

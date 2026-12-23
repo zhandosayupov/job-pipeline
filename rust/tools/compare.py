@@ -340,6 +340,13 @@ def command(which: str, rust: str, base: str, home: Path) -> list[str]:
     return [sys.executable, str(Path(__file__).resolve()), "--child", base, "--home", str(home), *flag]
 
 
+def same_hour(seconds: float) -> None:
+    """Task keys hold the hour: when it ends within `seconds`, wait, so both versions run in the same one."""
+    left = 3600 - time.time() % 3600
+    if left < seconds:
+        time.sleep(left + 0.1)
+
+
 def run(cmd: list[str], home: Path, codes: tuple[int, ...] = (0,)) -> dict:
     """Wall and CPU seconds, peak resident memory in MB (VmHWM: the kernel's own high-water mark)."""
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "JOBPIPE_HOME": str(home), "PYTHONUTF8": "1",
@@ -496,6 +503,7 @@ def parity(args, base: str, site: Site, work: Path) -> int:
             if i and not args.recording:          # from now on the laptop worker reads hh
                 for h in homes.values():
                     edit(h / "config" / "sources.yaml", lambda d: d["sources"]["hh"]["params"].update(via="worker"))
+            same_hour(30)
             got = {w: run(command(w, args.rust, base, h), h) for w, h in homes.items()}
             p, r = got["python"], got["rust"]
             for what in ("out", "told", "requests"):

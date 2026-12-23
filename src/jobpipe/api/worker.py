@@ -32,6 +32,7 @@ from ..adapters.storage.db import connect
 from ..clock import Clock, SystemClock, iso
 from ..config.settings import AppConfig
 from ..domain.errors import StaleState
+from ..domain.message import InMessage
 from ..services import apply as ap
 from ..services import control, mute
 from ..services.app_data import ApplicationData
@@ -199,7 +200,11 @@ class WorkerAPI:
         except Exception:
             return None
         for raw in raws:                    # newest first
-            found = security_code(raw)
+            try:
+                found = security_code(raw)
+            except Exception:                   # a mail nobody can read: the next one may have the code
+                log.exception("a mail could not be read for a code")
+                continue
             mailed = _moment(found[2]) if found else None
             if found and mailed is not None and mailed >= since:
                 return found
@@ -260,7 +265,6 @@ class WorkerAPI:
 
     def inbound(self, messages: list[dict]) -> dict:
         """Telegram messages from the userbot (secondary, job-only account): stored and queued for triage."""
-        from ..domain.message import InMessage
         from ..services import inbox
 
         kb = self.kb_loader() if self.kb_loader else None
@@ -268,28 +272,29 @@ class WorkerAPI:
         with self._conn() as conn:
             owner = inbox.owner_addresses(self.cfg, kb)
             for raw in messages[:200]:
-                chat = str(raw["chat_id"])
-                if raw.get("channel") == "hh":            # an hh.kz employer chat, read by the laptop worker
-                    m = InMessage(channel="hh", ext_id=f"{chat}:{raw['msg_id']}",
-                                  ts=str(raw.get("ts") or iso(self.clock.now())),
-                                  from_addr=f"hh:{str(raw.get('company') or '')[:80]}",
-                                  from_name=str(raw.get("from_name") or raw.get("company") or "")[:120],
-                                  text=str(raw.get("text") or "")[:6000], thread_key=f"hh:{chat}",
-                                  direction="out" if raw.get("out") else "in")
-                else:
-                    m = InMessage(channel="telegram", ext_id=f"{chat}:{raw['msg_id']}", ts=str(raw.get("ts") or
-                                                                                            iso(self.clock.now())),
-                                  from_addr=(f"@{raw['username']}" if raw.get("username")
-                                             else f"tg:{raw.get('from_id')}"),
-                                  from_name=str(raw.get("from_name") or "")[:120],
-                                  text=str(raw.get("text") or "")[:6000],
-                                  thread_key=chat, direction="out" if raw.get("out") else "in")
+                try:
+                    m = self._message(raw)
+                except (KeyError, TypeError, AttributeError) as e:      # one odd message must not hold up the others
+                    log.warning("a message without an id was left out", extra={"data": {"error": repr(e)}})
+                    continue
                 if inbox.store(conn, self.clock, self.cfg, m, owner=owner, force=True):
                     stored.append(m.id)
             if stored:
                 Queue(conn, self.clock, self.cfg.settings.queue).enqueue(
                     "inbox.process", {}, idempotency_key=f"inbox.process:{stored[0]}")
         return {"stored": len(stored)}
+
+    def _message(self, raw: dict) -> InMessage:
+        chat, now = str(raw["chat_id"]), iso(self.clock.now())
+        common = {"ext_id": f"{chat}:{raw['msg_id']}", "ts": str(raw.get("ts") or now),
+                  "text": str(raw.get("text") or "")[:6000], "direction": "out" if raw.get("out") else "in"}
+        if raw.get("channel") == "hh":                    # an hh.kz employer chat, read by the laptop worker
+            return InMessage(channel="hh", from_addr=f"hh:{str(raw.get('company') or '')[:80]}",
+                             from_name=str(raw.get("from_name") or raw.get("company") or "")[:120],
+                             thread_key=f"hh:{chat}", **common)
+        return InMessage(channel="telegram", from_name=str(raw.get("from_name") or "")[:120], thread_key=chat,
+                         from_addr=f"@{raw['username']}" if raw.get("username") else f"tg:{raw.get('from_id')}",
+                         **common)
 
     def resolve(self, app_id: str, fields: list[dict]) -> dict:
         kb = self.kb_loader() if self.kb_loader else None

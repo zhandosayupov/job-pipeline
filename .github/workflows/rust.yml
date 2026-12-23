@@ -56,8 +56,9 @@ jobs:
         run: |
           uv sync --locked
           uv run python rust/tools/compare.py
-          printf '%s\n' queue label digest,retention backup,selfcheck |
+          printf '%s\n' queue label apply tailor,inbox digest,retention backup,selfcheck |
             xargs -P 4 -I{} uv run python rust/tools/compare_commands.py --only {}
+          uv run python rust/tools/compare_bot.py
       - uses: actions/upload-artifact@v4
         with:
           name: jobpipe-rs-linux-x86_64

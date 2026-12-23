@@ -307,7 +307,15 @@ impl WorkerApi {
         let owner = owner_addresses(&self.cfg, self.kb().as_ref());
         let mut stored = Vec::new();
         for raw in &messages[..messages.len().min(200)] {
-            let mut m = self.message(raw)?;
+            let mut m = match self.message(raw) {
+                Ok(m) => m,
+                // one odd message must not hold up the others
+                Err(e) => {
+                    let data = json!({"error": e.to_string()});
+                    log::warning("api.worker", "a message without an id was left out", data);
+                    continue;
+                }
+            };
             stored.extend(inbox::store(conn, &*self.clock, &self.cfg, &mut m, &owner, true)?);
         }
         if let Some(first) = stored.first() {

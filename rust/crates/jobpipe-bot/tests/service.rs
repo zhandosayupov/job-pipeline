@@ -182,7 +182,8 @@ fn the_bot_does_not_start_without_telegram_or_a_database() {
     stop.store(true, SeqCst);
     let mut cfg = config(&home);
     cfg.settings.telegram.owner_id = None;
-    let why = run(cfg, &stop).unwrap_err().to_string();
+    let web = Arc::new(Telegram::default());
+    let why = run(cfg, web.clone(), &stop).unwrap_err().to_string();
     assert!(why.contains("Telegram is not configured"), "{why}");
-    assert!(run(config(&home), &stop).is_err(), "no database");
+    assert!(run(config(&home), web, &stop).is_err(), "no database");
 }
