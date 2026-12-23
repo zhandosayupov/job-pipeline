@@ -54,7 +54,7 @@ accounting in the journal (24 h) and `vmstat`:
 * Replacing aiogram with plain Bot API calls over httpx (~-140 MB: importing the bot module alone is 163 MB), the
   Greenhouse listing without `content=true` (~-300 MB in `collect`), a watchdog that restarts a hung ssh tunnel
   (`docs/TODO.md`).
-* A rewrite in Rust: it would cut CPU 5-8 times and memory by hundreds of MB, but costs months and risks the
+* (Superseded by [ADR 0049](0049-rewrite-in-rust.md): the owner decided to rewrite.) A rewrite in Rust: it would cut CPU 5-8 times and memory by hundreds of MB, but costs months and risks the
   auto-apply, and the same memory is available from the items above.
 * `MemoryHigh` or `MemoryLow` on the units: whether the kernel honours them here needs a run to see; measure first.
 

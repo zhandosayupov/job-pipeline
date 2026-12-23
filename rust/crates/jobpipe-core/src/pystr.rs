@@ -1,0 +1,286 @@
+//! Python string and regular-expression semantics. Rust's own differ in details that would give a job another
+//! fingerprint or signal than Python gives it: what `\w`, `\s`, `\b` and `$` match, and what `str.split` splits on.
+
+use std::sync::OnceLock;
+
+use fancy_regex::{Regex, RegexBuilder};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+/// `str.isspace()`: Unicode white space plus the four ASCII separators.
+pub fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// `\w` of Python's `re`: a letter, a number or `_`. Not a combining mark, which Rust's `\w` includes.
+pub fn is_word(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || c == '_';
+    }
+    matches!(
+        c.general_category_group(),
+        GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number
+    )
+}
+
+/// `str.split()`.
+pub fn split(s: &str) -> impl Iterator<Item = &str> {
+    s.split(is_space).filter(|w| !w.is_empty())
+}
+
+/// `" ".join(s.split())`.
+pub fn squeeze(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for w in split(s) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    out
+}
+
+/// `str.strip()`.
+pub fn strip(s: &str) -> &str {
+    s.trim_matches(is_space)
+}
+
+/// `str.splitlines()`.
+pub fn splitlines(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut chars) = (0, s.char_indices().peekable());
+    while let Some((i, c)) = chars.next() {
+        if !matches!(
+            c,
+            '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        ) {
+            continue;
+        }
+        out.push(&s[start..i]);
+        start = i + c.len_utf8();
+        if c == '\r' && chars.next_if(|(_, n)| *n == '\n').is_some() {
+            start += 1;
+        }
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
+    }
+    out
+}
+
+/// `s[:n]` in characters.
+pub fn head(s: &str, n: usize) -> &str {
+    s.char_indices().nth(n).map_or(s, |(i, _)| &s[..i])
+}
+
+/// The byte index `n` characters before byte `at` (0 when there are fewer).
+pub fn back(s: &str, at: usize, n: usize) -> usize {
+    if n == 0 {
+        return at;
+    }
+    s[..at].char_indices().rev().nth(n - 1).map_or(0, |(i, _)| i)
+}
+
+/// The byte index `n` characters after byte `at` (the end when there are fewer).
+pub fn forward(s: &str, at: usize, n: usize) -> usize {
+    s[at..].char_indices().nth(n).map_or(s.len(), |(i, _)| at + i)
+}
+
+const WORD: &str = r"[\p{L}\p{N}_]";
+
+/// A Python pattern on Rust's engine. The usual text takes the fast form, where `\b` is the engine's own. Text with
+/// a character the two languages class differently (combining marks, connector punctuation, the Turkish i's) takes
+/// the exact form, where `\b` is spelled with lookarounds over Python's `\w`.
+pub struct PyRegex {
+    pattern: String,
+    ignore_case: bool,
+    fast: Regex,
+    exact: OnceLock<Regex>,
+}
+
+impl PyRegex {
+    pub fn new(pattern: &str, ignore_case: bool) -> Result<Self, String> {
+        let fast = compile(pattern, ignore_case, false)?;
+        Ok(Self {
+            pattern: pattern.to_owned(),
+            ignore_case,
+            fast,
+            exact: OnceLock::new(),
+        })
+    }
+
+    fn pick(&self, text: &str) -> &Regex {
+        if !needs_exact(text) {
+            return &self.fast;
+        }
+        self.exact.get_or_init(|| {
+            compile(&self.pattern, self.ignore_case, true).expect("the fast form of this pattern compiled")
+        })
+    }
+
+    pub fn is_match(&self, text: &str) -> bool {
+        self.pick(text)
+            .is_match(text)
+            .unwrap_or_else(|e| self.gave_up(&e))
+    }
+
+    /// Byte ranges of the matches, left to right.
+    pub fn find_iter<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+        self.pick(text).find_iter(text).map_while(|m| match m {
+            Ok(m) => Some((m.start(), m.end())),
+            Err(e) => {
+                self.gave_up(&e);
+                None
+            }
+        })
+    }
+
+    pub fn find(&self, text: &str) -> Option<(usize, usize)> {
+        self.find_iter(text).next()
+    }
+
+    /// Group 1 of every match.
+    pub fn first_groups<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.pick(text).captures_iter(text).map_while(|c| match c {
+            Ok(c) => Some(c.get(1).map_or("", |g| g.as_str())),
+            Err(e) => {
+                self.gave_up(&e);
+                None
+            }
+        })
+    }
+
+    /// Python has no step limit, this engine does. Running into it is logged, never silent.
+    fn gave_up(&self, e: &fancy_regex::Error) -> bool {
+        crate::log::error(
+            "pystr",
+            "regex gave up",
+            serde_json::json!({"pattern": self.pattern, "error": e.to_string()}),
+        );
+        false
+    }
+}
+
+fn needs_exact(text: &str) -> bool {
+    !text.is_ascii()
+        && text.chars().any(|c| {
+            !c.is_ascii()
+                && (matches!(c, 'İ' | 'ı' | '\u{200c}' | '\u{200d}')
+                    || matches!(c.general_category_group(), GeneralCategoryGroup::Mark)
+                    || (!is_word(c)
+                        && (c.is_alphabetic()
+                            || c.general_category_group() == GeneralCategoryGroup::Punctuation
+                                && is_connector(c))))
+        })
+}
+
+fn is_connector(c: char) -> bool {
+    use unicode_properties::GeneralCategory;
+    c.general_category() == GeneralCategory::ConnectorPunctuation
+}
+
+fn compile(pattern: &str, ignore_case: bool, exact: bool) -> Result<Regex, String> {
+    let translated = translate(pattern, ignore_case, exact);
+    RegexBuilder::new(&translated)
+        .case_insensitive(ignore_case)
+        .backtrack_limit(20_000_000)
+        .build()
+        .map_err(|e| format!("{pattern}: {e}"))
+}
+
+/// Rewrites the escapes that mean something else in Rust. Not covered, and not used by jobpipe: `[a-z]` ranges
+/// matching the Turkish i's one by one, inline `(?i)` flags changing the exact form.
+fn translate(p: &str, ignore_case: bool, exact: bool) -> String {
+    let mut out = String::with_capacity(p.len() * 2);
+    let mut chars = p.chars().peekable();
+    let mut class_start: Option<usize> = None; // where the current [...] began in `out`
+    while let Some(c) = chars.next() {
+        let in_class = class_start.is_some();
+        match c {
+            '\\' => match chars.next() {
+                Some('w') if in_class => out.push_str(r"\p{L}\p{N}_"),
+                Some('w') => out.push_str(WORD),
+                Some('W') => out.push_str(r"[^\p{L}\p{N}_]"),
+                Some('s') if in_class => out.push_str(r"\s\x1c-\x1f"),
+                Some('s') => out.push_str(r"[\s\x1c-\x1f]"),
+                Some('S') => out.push_str(r"[^\s\x1c-\x1f]"),
+                Some('b') if exact && !in_class => {
+                    out.push_str(&format!("(?:(?<={WORD})(?!{WORD})|(?<!{WORD})(?={WORD}))"));
+                }
+                Some('Z') => out.push_str(r"\z"),
+                Some(e) => {
+                    out.push('\\');
+                    out.push(e);
+                }
+                None => out.push('\\'),
+            },
+            '[' if !in_class => {
+                out.push('[');
+                class_start = Some(out.len());
+                if chars.next_if_eq(&'^').is_some() {
+                    out.push('^');
+                }
+                if chars.next_if_eq(&']').is_some() {
+                    out.push_str(r"\]");
+                }
+            }
+            ']' if in_class => {
+                let body = &out[class_start.unwrap_or(0)..];
+                if exact && ignore_case && (body.contains("a-z") || body.contains("A-Z")) {
+                    out.push_str("İı");
+                }
+                out.push(']');
+                class_start = None;
+            }
+            // set operations and nested classes of Rust's syntax
+            '[' | '&' | '~' if in_class => {
+                out.push('\\');
+                out.push(c);
+            }
+            '$' if !in_class => out.push_str(r"(?=\n?\z)"),
+            'i' | 'I' if exact && ignore_case && !in_class && !out.ends_with("(?") => out.push_str("[iİı]"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `re.escape` for the patterns built from config words.
+pub fn escape(s: &str) -> String {
+    fancy_regex::escape(s).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_like_python() {
+        assert_eq!(splitlines("a\r\nb\n\nc\u{2028}d"), ["a", "b", "", "c", "d"]);
+        assert_eq!(splitlines("a\n"), ["a"]);
+        assert_eq!(squeeze(" a\u{1f}b\u{a0} c "), "a b c");
+        assert_eq!(
+            (head("дом", 2), back("дом", 6, 2), forward("дом", 2, 1)),
+            ("до", 2, 4)
+        );
+    }
+
+    #[test]
+    fn word_boundary_after_a_combining_mark() {
+        // "й" as и + U+0306: Python sees a boundary before the mark, Rust's own \b does not
+        let rx = PyRegex::new(r"\bи\b", true).unwrap();
+        assert!(rx.is_match("и\u{306}"));
+        assert!(!rx.is_match("ид"));
+    }
+
+    #[test]
+    fn dollar_allows_one_trailing_newline() {
+        let rx = PyRegex::new("^RU$", true).unwrap();
+        assert!(rx.is_match("ru\n") && rx.is_match("RU"));
+        assert!(!rx.is_match("ru\n\n") && !rx.is_match("RU\nx"));
+    }
+
+    #[test]
+    fn turkish_i_matches_when_case_is_ignored() {
+        assert!(PyRegex::new(r"\bintern\b", true).unwrap().is_match("İNTERN"));
+    }
+}

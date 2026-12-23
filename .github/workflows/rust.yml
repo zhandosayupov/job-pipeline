@@ -1,0 +1,75 @@
+name: rust
+
+# The Rust version (rust/, ADR 0049): its own checks, then the same boards through Python and Rust.
+# Also runs when the Python code it must agree with changes.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "rust/**"
+      - "config.example/**"
+      - "tests/fixtures/rust_golden.json"
+      - "tests/fixtures/sources/greenhouse_imc.json"
+      - "tools/rust_golden.py"
+      - "src/jobpipe/adapters/http.py"
+      - "src/jobpipe/adapters/notifier/**"
+      - "src/jobpipe/adapters/sources/**"
+      - "src/jobpipe/adapters/storage/**"
+      - "src/jobpipe/cli.py"
+      - "src/jobpipe/config/**"
+      - "src/jobpipe/domain/**"
+      - "src/jobpipe/services/collect.py"
+      - "src/jobpipe/services/control.py"
+      - "src/jobpipe/services/events.py"
+      - "src/jobpipe/services/geo.py"
+      - "src/jobpipe/services/mute.py"
+      - "src/jobpipe/services/prefilter.py"
+      - "src/jobpipe/services/protected.py"
+      - "src/jobpipe/services/text.py"
+      - "uv.lock"
+      - ".github/workflows/rust.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04          # glibc 2.39; the VM (Debian 13) has 2.41
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.8"
+          python-version: "3.12"
+      - name: Toolchain
+        run: rustup toolchain install     # the version and components in rust-toolchain.toml
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Release build
+        run: cargo build --locked --release
+      - name: Same results as Python
+        working-directory: .
+        run: |
+          uv sync --locked
+          uv run python rust/tools/compare.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jobpipe-rs-linux-x86_64
+          path: rust/target/release/jobpipe-rs
+          retention-days: 14

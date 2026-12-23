@@ -1,0 +1,38 @@
+# Rewriting jobpipe in Rust: the plan
+
+Why, and the rules both versions follow: [ADR 0049](adr/0049-rewrite-in-rust.md). Each stage is one pull request (or
+a few), ends with equal results and measured numbers, and waits for the owner's go-ahead. Switching a stage on the VM
+is a separate step with its own yes.
+
+Order: memory saved for the amount of code. Memory is what the VM lacks: a resident process counts all day, a peak
+counts because `collect` hits its limit every run. Lines are of the Python code; peaks are from the VM, 2026-12-22.
+
+| stage | what | Python lines | memory now | state |
+|---|---|---|---|---|
+| 1 | Foundation (config, SQLite, events, pause and runs, HTTP, notifier, log) and `collect` for Greenhouse | ~1,700 | the known peak of `collect`, 450 MB | done, not switched |
+| 2 | The other sources, deep links, hh scan queueing; then `run collect` is all Rust | ~1,300 | the rest of `collect`, not measured apart | next |
+| 3 | Queue, LLM router, `label`; the small commands: `selfcheck`, `retention`, `digest`, `backup` | ~2,000 | 40-60 MB for seconds, 400 times a day; `backup` 410, `retention` 264 once a day | |
+| 4 | The bot with the worker API, cards, questions, dashboard | ~4,000 | **207 MB all day** | |
+| 5 | `tailor`, `inbox`, `apply` with policy, truth gate, forms, mail | ~4,500 | 40 MB for seconds; the 263 MB peak is tectonic, which stays | |
+| 6 | The laptop worker (browser, scans, tunnel) | ~3,100 | nothing on the VM | last, or never |
+
+## Notes for each stage
+* **2.** The same fetch, prefilter and dedupe with other parsers, so little new risk. Measure the peak of `collect` without
+  Greenhouse on the VM first: it says how much this stage can save. `ingest_postings` (job-alert mail) and `ingest_web_scan`
+  (pages the worker read) use this code from Python processes; they stay in Python until stages 4 and 5.
+* **3.** Before the bot because the bot needs the queue. `backup` and `retention` peaks are probably page cache; check
+  before promising a saving. ADR 0040's `queue_due.py` check goes away: an empty Rust run costs what the check does.
+* **4.** The largest steady saving, and the largest risk so far: it holds the pause switch and the approvals. It runs
+  beside the Python one on a test bot token first. Only one process may poll a token, so the switch is a stop and a start.
+  If the owner wants this memory sooner, replacing aiogram with plain Bot API calls in Python was estimated at about
+  -140 MB in ADR 0040, but that work is thrown away later.
+* **5.** The strictest rules live here: the truth gate, `decide_apply()`, at most one submit or send. Little memory to win.
+  Port the gates with every Python test case as a shared table before anything that acts.
+* **6.** Playwright has no official Rust version, and the laptop has the memory. The captcha solver is not ported.
+  Decide then whether it is worth it.
+
+## What "done" means for a stage
+1. Shared answers for the pure functions, and `compare.py` (or its like) equal on fixtures in CI and on real recorded data
+   on the laptop.
+2. Peak memory and CPU time of both versions, measured the same way, reported as they are.
+3. Only after a switch and a quiet week: the Python code of that part is deleted.
