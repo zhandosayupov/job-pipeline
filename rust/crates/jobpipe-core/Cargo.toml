@@ -22,5 +22,9 @@ thiserror.workspace = true
 unicode-properties.workspace = true
 ureq.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# signals for the kill switch, without `unsafe`
+rustix.workspace = true
+
 [lints]
 workspace = true

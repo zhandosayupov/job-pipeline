@@ -1,0 +1,20 @@
+[package]
+name = "jobpipe-bot"
+description = "Plumbing of the resident process: HTTP server for the laptop worker, Telegram long polling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jobpipe-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+jobpipe-core = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

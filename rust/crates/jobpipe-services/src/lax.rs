@@ -127,6 +127,26 @@ impl Fields<'_> {
         allowed.iter().find(|w| **w == said).copied().unwrap_or(default)
     }
 
+    /// `Literal[...] = default`: one of the listed words exactly.
+    pub fn literal_or(
+        &mut self,
+        name: &str,
+        allowed: &[&'static str],
+        default: &'static str,
+    ) -> &'static str {
+        let said = |v: &Value| allowed.iter().find(|w| v == **w).copied().ok_or("literal_error");
+        let v = self.raw(name).map(said);
+        self.take(name, v, default)
+    }
+
+    /// `extra="forbid"`: call it last, as pydantic reports the unknown fields after the known ones.
+    pub fn no_other_fields(&mut self, known: &[&str]) {
+        for name in self.object.keys().filter(|k| !known.contains(&k.as_str())) {
+            self.problems
+                .push(format!("{}{name}: extra_forbidden", self.path));
+        }
+    }
+
     pub fn object<T: Answer>(&mut self, name: &str) -> Option<T> {
         let object = self.object;
         self.required(name)?;

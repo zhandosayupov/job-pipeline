@@ -955,7 +955,8 @@ fn parse<T: DeserializeOwned + Default>(name: &str, text: &str) -> Result<T> {
     serde_yaml_ng::from_value(value).map_err(|e| Error::Config(format!("{name}: {e}")))
 }
 
-fn read<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> Result<T> {
+/// One YAML file; the defaults when it is not there.
+pub fn read<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> Result<T> {
     let path = dir.join(name);
     if !path.exists() {
         return Ok(T::default());
