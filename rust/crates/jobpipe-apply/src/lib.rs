@@ -2,3 +2,5 @@
 
 pub mod app_data;
 pub mod kb;
+pub mod kb_extract;
+pub mod render;

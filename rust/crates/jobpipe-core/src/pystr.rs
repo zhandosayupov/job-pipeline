@@ -85,6 +85,38 @@ pub fn forward(s: &str, at: usize, n: usize) -> usize {
     s[at..].char_indices().nth(n).map_or(s.len(), |(i, _)| at + i)
 }
 
+/// `repr(s)`, for texts that hold a formatted Python list.
+pub fn repr(s: &str) -> String {
+    use unicode_properties::GeneralCategoryGroup::{Other, Separator};
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(quote);
+    for c in s.chars() {
+        match (c, u32::from(c)) {
+            ('\n', _) => out.push_str("\\n"),
+            ('\r', _) => out.push_str("\\r"),
+            ('\t', _) => out.push_str("\\t"),
+            _ if c == quote || c == '\\' => out.extend(['\\', c]),
+            (' '..='~', _) => out.push(c),
+            _ if !c.is_ascii() && !matches!(c.general_category_group(), Other | Separator) => out.push(c),
+            (_, n @ ..0x100) => out.push_str(&format!("\\x{n:02x}")),
+            (_, n @ ..0x10000) => out.push_str(&format!("\\u{n:04x}")),
+            (_, n) => out.push_str(&format!("\\U{n:08x}")),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// `repr` of a list of strings.
+pub fn repr_list<S: AsRef<str>>(items: &[S]) -> String {
+    let items: Vec<String> = items.iter().map(|s| repr(s.as_ref())).collect();
+    format!("[{}]", items.join(", "))
+}
+
 const WORD: &str = r"[\p{L}\p{N}_]";
 
 /// A Python pattern on Rust's engine. The usual text takes the fast form, where `\b` is the engine's own. Text with
@@ -291,6 +323,21 @@ mod tests {
         assert_eq!(
             (head("дом", 2), back("дом", 6, 2), forward("дом", 2, 1)),
             ("до", 2, 4)
+        );
+    }
+
+    #[test]
+    fn reprs() {
+        let items = [
+            "50",
+            "O'Neil",
+            "'\"",
+            "a\\\n\u{1f}\u{a0}\u{200b}\u{e000}Ж🛡",
+            "\u{e0001}",
+        ];
+        assert_eq!(
+            repr_list(&items),
+            r#"['50', "O'Neil", '\'"', 'a\\\n\x1f\xa0\u200b\ue000Ж🛡', '\U000e0001']"#
         );
     }
 
