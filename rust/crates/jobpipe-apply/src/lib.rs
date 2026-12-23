@@ -11,6 +11,7 @@ pub mod kb_extract;
 pub mod limits;
 pub mod policy;
 pub mod protect;
+pub mod questions;
 pub mod render;
 pub mod status;
 pub mod truth;
