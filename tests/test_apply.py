@@ -2040,9 +2040,8 @@ def test_a_host_that_refused_three_times_is_left_alone_for_a_day(env, app_cfg, c
     assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
 
 
-def test_nothing_new_goes_to_a_site_where_everything_fails_the_same_way(env, app_cfg, clock):
-    conn, q, _api, notifier, _ = env
-    for i in range(app_cfg.policy.pause_site_after_failures):
+def fail_in_a_row(conn, clock, n):
+    for i in range(n):
         create_entity(conn, clock, "job", f"s:{i}", columns={"source": "x", "kind": "ats", "company": f"C{i}",
                                                              "title": "Dev", "url": f"https://x.example/{i}"})
         create_entity(conn, clock, "application", f"app:s:{i}", data={"platform": "greenhouse"},
@@ -2050,9 +2049,36 @@ def test_nothing_new_goes_to_a_site_where_everything_fails_the_same_way(env, app
         for to in ("tailoring", "ready", "filling", "apply_failed"):
             transition(conn, clock, "application", f"app:s:{i}", to, actor="worker",
                        data={"error": "captcha or bot check"} if to == "apply_failed" else None)
+
+
+def test_nothing_new_goes_to_a_site_where_everything_fails_the_same_way(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    fail_in_a_row(conn, clock, app_cfg.policy.pause_site_after_failures)
     assert ap.schedule(conn, clock, app_cfg, q, notifier) == [] == ap.schedule(conn, clock, app_cfg, q, notifier)
     ours = conn.execute("SELECT state FROM applications WHERE id = 'app:gh:acme:1'").fetchone()[0]
     assert ours == "ready" and len(notifier.messages) == 1 and "⏸ greenhouse: 5 заявок" in notifier.messages[0]
+    # the wait is over: one application is the test, the others go after its result
+    create_entity(conn, clock, "job", "s:new", columns={"source": "x", "kind": "ats", "company": "New", "title": "Dev",
+                                                        "url": "https://boards.greenhouse.io/new/jobs/9"})
+    create_entity(conn, clock, "application", "app:s:new",
+                  data={"platform": "greenhouse", "approved_cv": True, "artifacts": {"pdf": "x"}},
+                  columns={"job_id": "s:new", "idempotency_key": "snew"})
+    for to in ("tailoring", "ready"):
+        transition(conn, clock, "application", "app:s:new", to)
+    clock.advance(25 * 3600)
+    app_cfg.policy.company_caps = {}
+    [first] = ap.schedule(conn, clock, app_cfg, q, notifier)
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == []
+    transition(conn, clock, "application", first, "submitting")
+    assert ap.schedule(conn, clock, app_cfg, q, notifier) == []
+    transition(conn, clock, "application", first, "applied", actor="worker")
+    [second] = ap.schedule(conn, clock, app_cfg, q, notifier)
+    assert {first, second} == {"app:gh:acme:1", "app:s:new"}
+
+
+def test_the_site_pause_can_be_switched_off(env, app_cfg, clock):
+    conn, q, _api, notifier, _ = env
+    fail_in_a_row(conn, clock, 9)
     app_cfg.policy.pause_site_after_failures = None
     assert ap.schedule(conn, clock, app_cfg, q, notifier) == ["app:gh:acme:1"]
 

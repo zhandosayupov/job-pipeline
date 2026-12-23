@@ -8,6 +8,7 @@ check): a VM that is down cannot send its own alert, the outside service does.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -20,6 +21,8 @@ from ..ports.notifier import Notifier
 from . import control
 
 LAST_RUN = "last_run."
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -158,6 +161,9 @@ def llm_checks(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, router_fa
             # skipped: our own quota, cooldown or breaker, which says nothing about the key or the service
             if not all(": skipped (" in a for a in e.attempts):
                 state["fails"][name] = state["fails"].get(name, 0) + 1
+        except ValueError:          # the prompt or the config: told as a failed ping, the other checks still count
+            log.exception("the ping could not be asked")
+            state["fails"][name] = state["fails"].get(name, 0) + 1
     state["fails"] = dict(sorted(state["fails"].items()))
     if state != old:
         control.set_flag(conn, clock, LLM_FLAG, json.dumps(state), actor="selfcheck")

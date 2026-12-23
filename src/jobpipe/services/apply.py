@@ -229,6 +229,10 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
     heal_lost_submits(conn, clock, cfg, notifier)
     now = iso(clock.now())
     stuck = failures.stuck_sites(conn, clock, cfg.policy.pause_site_after_failures)
+    unproven = failures.stuck_sites(conn, clock, cfg.policy.pause_site_after_failures, waited=True)
+    testing = {failures.where(ApplicationData.from_json(d).platform, url) for d, url in conn.execute(
+        "SELECT a.data_json, j.url FROM applications a JOIN jobs j ON j.id = a.job_id "
+        "WHERE a.state IN ('filling', 'submitting')").fetchall()} if unproven else set()
     out = []
     # Every ready one is looked at, `limit` are sent: with the LIMIT in SQL the first 20 were capped or
     # deferred (OpenAI's limit) and nothing at all went to the worker for hours (2026-12-06).
@@ -261,6 +265,8 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
         if site in stuck:
             _stuck_note(conn, clock, notifier, site, *stuck[site])
             continue
+        if site in unproven and site in testing:
+            continue        # the wait is over: one application is the test, the rest go after its result
         if not target and telegram_only(job):
             # A post without a link to a form: the worker would only find that out three days in a row.
             data.platform, data.owner_manual = platform, True
@@ -295,6 +301,7 @@ def schedule(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, queue: Queu
                          (iso(clock.now()), old["id"]))
         queue.enqueue(FILL, {"app_id": app["id"], "platform": platform, "url": form_url(job)},
                       idempotency_key=f"fill:{app['id']}:{data.attempt}", max_attempts=2)
+        testing.add(site)
         out.append(app["id"])
     return out
 

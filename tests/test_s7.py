@@ -22,6 +22,7 @@ from jobpipe.services import kb_extract as kx
 from jobpipe.services import reply as rp
 from jobpipe.services import selfcheck
 from jobpipe.services.llm_router import LLMUnavailable
+from jobpipe.services.prompts import PromptError
 from jobpipe.services.queue import Queue
 from jobpipe.workers.handlers import HANDLERS
 from jobpipe.workers.runner import Runner
@@ -189,7 +190,7 @@ def test_kb_extract_keeps_only_quoted_facts(tmp_path):
     assert path.name == "facts.draft.yaml" and "Cut p99 ranking latency by 35%" in text and "# DRAFT" in text
 
 
-def test_every_provider_is_pinged_once_a_day_and_a_dead_one_is_told_about(app_cfg, clock):
+def test_every_provider_is_pinged_once_a_day_and_a_dead_one_is_told_about(app_cfg, clock, monkeypatch):
     from jobpipe.adapters.notifier.telegram import RecordingNotifier
     from jobpipe.config.settings import LLMConfig, LLMModel, LLMProvider, LLMTask
 
@@ -226,6 +227,10 @@ def test_every_provider_is_pinged_once_a_day_and_a_dead_one_is_told_about(app_cf
     before = len(n.messages)
     assert llm() == {"llm": False}
     assert len([m for m in n.messages[before:] if "llm" in m]) == 1                           # one alert, not three
+    clock.advance(86400)
+    monkeypatch.setattr(Router, "complete", lambda *a, **kw: (_ for _ in ()).throw(PromptError("no prompt ping.v1")))
+    checks = {c.name: c.ok for c in selfcheck.run(conn, clock, app_cfg, n, router_factory=Router)}
+    assert not checks["llm"] and "database" in checks            # the other checks are still reported
 
 
 def _calendar(*events: str) -> str:
@@ -263,6 +268,16 @@ def test_recurring_event_keeps_its_hour_over_a_clock_change_and_its_exceptions()
     assert sorted(f"{e.start:%m-%d %H:%M}" for e in events if e.uid == "s") == [
         "10-19 08:00", "10-26 09:00", "11-10 14:00", "11-16 09:00"]
     assert len([e for e in events if e.uid == "odd"]) == 1       # an unknown rule: the first occurrence, as before
+
+
+def test_a_cancelled_occurrence_is_free_and_a_cancelled_event_is_no_event():
+    ics = _calendar("UID:s\nDTSTART:20261019T100000Z\nDTEND:20261019T103000Z\nRRULE:FREQ=DAILY;COUNT=3",
+                    "UID:s\nRECURRENCE-ID:20261020T100000Z\nDTSTART:20261020T100000Z\nSTATUS:CANCELLED",
+                    "UID:gone\nDTSTART:20261021T100000Z\nSTATUS:CANCELLED")
+    since = datetime(2026, 10, 18, tzinfo=UTC)
+    assert [f"{e.start:%d %H}" for e in cal.busy_times(ics, "Asia/Almaty", since, since + timedelta(days=9))] == [
+        "19 10", "21 10"]
+    assert [e.uid for e in cal.parse_ics(ics)] == ["s"]
 
 
 def test_a_filled_answer_can_be_kept_for_next_time(env, app_cfg, clock):
