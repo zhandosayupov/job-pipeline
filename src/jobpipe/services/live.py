@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from ..clock import Clock, iso, parse_iso
+from ..clock import Clock, iso
 from ..config.settings import AppConfig, ProtectedEntry
 from ..ports.notifier import Notifier
 from . import control
@@ -117,6 +117,16 @@ def _withdraw_unsent(conn: sqlite3.Connection, clock: Clock, companies: set[str]
     return n
 
 
+def _day(ts: str, tz: str) -> str:
+    """`, 26.11`. A message keeps the time as its sender wrote it, with or without fractions of a second. Nothing when
+    it is not a time: one odd message must not stop the mailbox."""
+    try:
+        moment = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    return f", {(moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone(ZoneInfo(tz)):%d.%m}"
+
+
 def remind_replies(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, notifier: Notifier) -> int:
     """One message a day about conversations whose draft still waits for the owner. A tap on its card («Ответил сам»,
     «Не отвечать») or an answer from the mailbox takes a conversation off the list."""
@@ -150,8 +160,8 @@ def remind_replies(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, notif
     total = sum(g["n"] for g in order)
     lines = [f"⏰ Ждут твоего ответа: {total}. Ответь сегодня, живые процессы остывают."]
     for g in order[:REMIND_LINES]:
-        local = parse_iso(g["ts"]).astimezone(ZoneInfo(cfg.settings.timezone))
-        lines.append(f"• {g['name']}, {g['word']}, {local:%d.%m}" + (f" (писем: {g['n']})" if g["n"] > 1 else "")
+        lines.append(f"• {g['name']}, {g['word']}{_day(g['ts'], cfg.settings.timezone)}"
+                     + (f" (писем: {g['n']})" if g["n"] > 1 else "")
                      + (f": {g['subject'][:80]}" if g["subject"] else ""))
     rest = total - sum(g["n"] for g in order[:REMIND_LINES])
     if rest:
