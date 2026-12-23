@@ -348,6 +348,7 @@ mod tests {
         let t = FakeTransport::default().on("", 200, "application/json", reply.as_bytes());
         let (mut cfg, conn) = (config(), memory_db());
         cfg.secrets = Secrets::new([("GEMINI_API_KEY".to_owned(), "k".to_owned())].into());
+        cfg.llm.personal_on_training_providers = true; // the example says no: the owner decides
         let clock = FakeClock::new("2026-11-26T06:00:00Z");
         let router = Router::new(&cfg, &conn, &clock, &t);
 
