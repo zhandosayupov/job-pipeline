@@ -88,11 +88,12 @@ impl Mail<'_> {
         fx: &SideEffects,
         guard: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<(), TaskError> {
-        let kb = self.need_kb()?;
+        // no knowledge base or no address is found out by `send`, which then releases the application
         let given = |a: &Option<String>| a.clone().filter(|a| !a.is_empty());
-        let user = given(&self.cfg.settings.inbox.gmail_user).or_else(|| given(&kb.profile.email));
+        let user = given(&self.cfg.settings.inbox.gmail_user)
+            .or_else(|| self.kb.and_then(|kb| given(&kb.profile.email)))
+            .unwrap_or_default();
         guard()?;
-        let user = user.ok_or_else(|| TaskError::Failed(NO_GMAIL.into()))?;
         let password = self
             .cfg
             .secrets
@@ -100,7 +101,7 @@ impl Mail<'_> {
             .unwrap_or("")
             .replace(' ', "");
         let connect = || {
-            if password.is_empty() {
+            if password.is_empty() || user.is_empty() {
                 return Err(SendError::NotSent(NO_GMAIL.into()));
             }
             Ok(Box::new(gmail_smtp(&user, &password)?) as Box<dyn Outbox>)
@@ -109,7 +110,7 @@ impl Mail<'_> {
         email_apply::send(
             self.conn,
             self.clock,
-            kb,
+            self.kb,
             self.notifier,
             &connect,
             fx,

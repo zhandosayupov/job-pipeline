@@ -1012,7 +1012,15 @@ fn send(e: &Env, smtp: &Smtp, app: &str) -> Sent {
     let guard = || control::guard(&e.conn);
     let (fx, from) = (e.fx(), "me@example.com");
     email_apply::send(
-        &e.conn, &e.clock, &e.kb, &e.chat, &connect, &fx, app, from, &guard,
+        &e.conn,
+        &e.clock,
+        Some(&e.kb),
+        &e.chat,
+        &connect,
+        &fx,
+        app,
+        from,
+        &guard,
     )
     .unwrap()
 }
@@ -1058,6 +1066,23 @@ fn an_address_is_written_to_once_and_a_lost_mail_is_not_sent_again() {
 }
 
 #[test]
+fn without_a_knowledge_base_the_application_is_released() {
+    let e = Env::new();
+    let app = by_mail(&e, "nokb");
+    let smtp = Smtp::default();
+    let connect = || Ok(Box::new(&smtp) as Box<dyn Outbox>);
+    let guard = || control::guard(&e.conn);
+    let fx = e.fx();
+    let from = "";
+    let sent = email_apply::send(
+        &e.conn, &e.clock, None, &e.chat, &connect, &fx, &app, from, &guard,
+    );
+    assert_eq!(sent.unwrap(), Sent::Failed);
+    assert_eq!(e.state(&app), "apply_failed");
+    assert!(smtp.sent.borrow().is_empty());
+}
+
+#[test]
 fn nothing_is_sent_while_paused() {
     let e = Env::new();
     let app = by_mail(&e, "paused");
@@ -1068,7 +1093,15 @@ fn nothing_is_sent_while_paused() {
     let fx = e.fx();
     let from = "me@example.com";
     let sent = email_apply::send(
-        &e.conn, &e.clock, &e.kb, &e.chat, &connect, &fx, &app, from, &guard,
+        &e.conn,
+        &e.clock,
+        Some(&e.kb),
+        &e.chat,
+        &connect,
+        &fx,
+        &app,
+        from,
+        &guard,
     );
     assert!(sent.is_err() && smtp.sent.borrow().is_empty());
     assert_eq!(e.state(&app), "submitting");

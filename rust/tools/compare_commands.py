@@ -401,7 +401,8 @@ def asked(got: dict) -> list:
     """Method, address and body; the user agent only where it is ours."""
     out = []
     for method, scheme, host, path, query, body, agent, _ in got["requests"]:
-        body = json.loads(plain(body)) if body else ""
+        # the letters are unescaped first: a time of day in the pinned message hides behind \u.... otherwise
+        body = json.loads(plain(json.dumps(json.loads(body), ensure_ascii=False))) if body else ""
         out.append((method, f"{scheme}://{host}{path}", query, body,
                     "" if "telegram" in host or "ping" in host else agent))
     return out

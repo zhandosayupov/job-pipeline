@@ -117,7 +117,7 @@ pub fn compose(
 pub fn send(
     conn: &Connection,
     clock: &dyn Clock,
-    kb: &Kb,
+    kb: Option<&Kb>,
     notifier: &dyn Notifier,
     connect: &Connect,
     fx: &SideEffects,
@@ -156,7 +156,9 @@ pub fn send(
         Ok(Sent::Failed)
     };
 
-    let ready = compose(conn, kb, app_id, from_addr, &Stamp::new(clock.now()))
+    let ready = kb
+        .ok_or_else(|| "the knowledge base did not load: kb/ in JOBPIPE_HOME".to_owned())
+        .and_then(|kb| compose(conn, kb, app_id, from_addr, &Stamp::new(clock.now())))
         .and_then(|mail| Ok((mail, connect().map_err(|e| e.to_string())?)));
     let ((mail, address), mut smtp) = match ready {
         Ok(ready) => ready,

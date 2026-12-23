@@ -383,7 +383,7 @@ impl World<'_> {
                 };
                 let guard = || control::guard(conn);
                 let (kb, app, from) = (example_kb(), text(&step[1]), "alex@example.com");
-                let sent = email_apply::send(conn, clock, &kb, chat, &connect, &fx, app, from, &guard)?;
+                let sent = email_apply::send(conn, clock, Some(&kb), chat, &connect, &fx, app, from, &guard)?;
                 json!(format!("{sent:?}").to_lowercase())
             }
             "advance" => {
