@@ -102,6 +102,9 @@ rust/crates/
   jobpipe-core/     clock, config, SQLite, events + transition(), pause and runs, HTTP, notifier, log
   jobpipe-collect/  all sources, deep links, text signals, prefilter, dedupe, protected pool
   jobpipe-services/ LLM router, label, queue runner, digest, retention, backup, self-check
+  jobpipe-apply/    knowledge base, truth gate, policy, form answers, limits, cards, dashboard, CV rendering
+  jobpipe-mail/     e-mail, IMAP, SMTP, calendar, triage
+  jobpipe-bot/      HTTP server and Telegram polling for the bot
   jobpipe-cli/      the `jobpipe-rs` binary
 ```
 
@@ -393,3 +396,4 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0050](adr/0050-engine-per-source.md) | `engine: python | rust` in sources.yaml says which version collects a source |
 | [0051](adr/0051-commands-in-rust.md) | the unit's command says which version runs a timer job; `run queue` stays in Python until stage 5 |
 | [0052](adr/0052-known-bugs-and-parked-items.md) | a site where applications fail the same way waits a day; every LLM provider is pinged daily; a filled answer can be kept |
+| [0053](adr/0053-gates-before-anything-that-acts.md) | the gates, the mail and the bot's plumbing are ported before anything that acts |
