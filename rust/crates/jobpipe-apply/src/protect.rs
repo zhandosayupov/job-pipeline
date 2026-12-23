@@ -122,14 +122,20 @@ pub fn unprotect(dir: &Path, conn: &Connection, clock: &dyn Clock, today: Date, 
     }
     let pool = Pool::new(&cfg, today)?;
     save(dir, &cfg)?;
+    unmark_jobs(conn, &pool)?;
+    log(conn, clock, &key, "removed", &json!({"name": name}))?;
+    Ok(true)
+}
+
+/// Clears `jobs.protected` where no entry of the pool holds any more.
+pub fn unmark_jobs(conn: &Connection, pool: &Pool) -> Result<()> {
     let sql = "SELECT id, company, url, source FROM jobs WHERE protected = 1";
     for (id, job) in postings(conn, sql)? {
         if pool.find(&job).is_none() {
             conn.execute("UPDATE jobs SET protected = 0 WHERE id = ?", [id])?;
         }
     }
-    log(conn, clock, &key, "removed", &json!({"name": name}))?;
-    Ok(true)
+    Ok(())
 }
 
 /// Sets `jobs.protected` for every live job that matches the pool. Returns how many changed.

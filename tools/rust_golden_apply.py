@@ -188,7 +188,7 @@ def _next(rng: random.Random, conn: sqlite3.Connection) -> list[list]:
     pick = rng.choice
     if rng.random() < 0.25:
         return [pick([["schedule", pick([1, 20])], ["heal"], ["card", pick(["", "было"])], ["refill"], ["answers"],
-                      ["requeue", rng.random() < 0.6], ["stuck", pick([None, 0, 1, 2])],
+                      ["requeue", rng.random() < 0.6], ["stuck", pick([None, 0, 1, 2]), rng.random() < 0.5],
                       ["flag", pick(["paused", *(f"dry_run.{p}" for p in PLATFORMS)]), pick(["0", "0", "1"])],
                       ["advance", pick([1, 60, 1900, 4000, 22000, 45000, 90000])], ["flag", "paused", "0"]])]
     apps = [tuple(r) for r in conn.execute("SELECT rowid, id, state FROM applications ORDER BY rowid")]
@@ -247,7 +247,7 @@ def _answer(call: list, conn, clock: FakeClock, cfg, chat: _Chat, kb, home: Path
     if kind == "requeue":
         return apply.requeue_failed(conn, clock, cfg, force=args[0])
     if kind == "stuck":
-        return failures.stuck_sites(conn, clock, args[0])
+        return failures.stuck_sites(conn, clock, *args)
     if kind == "flag":
         return control.set_flag(conn, clock, *args)
     if kind == "advance":

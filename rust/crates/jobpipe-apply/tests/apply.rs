@@ -478,6 +478,30 @@ fn nothing_new_goes_to_a_site_where_everything_fails_the_same_way() {
 }
 
 #[test]
+fn a_site_whose_wait_is_over_gets_one_application_at_a_time() {
+    let mut e = env("probe");
+    e.cfg.policy.company_caps.clear();
+    for i in 0..7 {
+        let (job, app) = (format!("s:{i}"), format!("app:s:{i}"));
+        let data = json!({"platform": "greenhouse", "approved_cv": true, "artifacts": {"pdf": "x"}});
+        let url = format!("https://boards.greenhouse.io/c{i}/jobs/1");
+        e.job(&job, "x", &format!("C{i}"), &url, json!({}));
+        e.app(&app, &job, &format!("s{i}"), data);
+        if i < 5 {
+            e.go(&app, &["filling"]);
+            e.fail(&app, "captcha or bot check");
+        }
+    }
+    assert!(e.schedule().is_empty());
+    e.clock.advance(25 * 3600);
+    let first = e.schedule();
+    assert_eq!(first.len(), 1);
+    assert!(e.schedule().is_empty(), "its result is not known yet");
+    e.go(&first[0], &["submitting", "applied"]);
+    assert_eq!(e.schedule().len(), 2, "it works: the rest go");
+}
+
+#[test]
 fn a_telegram_post_without_a_link_goes_straight_to_the_owner() {
     let post = |name, data: Value| {
         let e = env(name);
@@ -1220,7 +1244,7 @@ fn a_site_is_stuck_after_the_same_failure_in_a_row() {
             "TimeoutError: Page.goto: Timeout 30000ms exceeded.",
         );
     }
-    let stuck = |after| stuck_sites(&e.conn, &e.clock, after).unwrap();
+    let stuck = |after| stuck_sites(&e.conn, &e.clock, after, false).unwrap();
     assert!(stuck(Some(4)).is_empty() && stuck(None).is_empty() && stuck(Some(0)).is_empty());
     assert_eq!(stuck(Some(3))["jobs.stuck.example"], (3, "таймаут на странице"));
     failing(&e, 3, "generic", "captcha or bot check"); // another reason
@@ -1230,7 +1254,7 @@ fn a_site_is_stuck_after_the_same_failure_in_a_row() {
 #[test]
 fn a_success_or_a_day_ends_the_wait_and_a_form_question_never_starts_it() {
     let e = env("ends");
-    let stuck = || stuck_sites(&e.conn, &e.clock, Some(3)).unwrap();
+    let stuck = || stuck_sites(&e.conn, &e.clock, Some(3), false).unwrap();
     for n in 0..3 {
         failing(&e, n, "lever", "captcha or bot check");
         failing(&e, 10 + n, "ashby", "required fields still empty: Phone");

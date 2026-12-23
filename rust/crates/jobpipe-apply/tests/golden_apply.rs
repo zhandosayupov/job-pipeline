@@ -112,7 +112,7 @@ impl Walk<'_> {
                 json!([out.answered, out.for_owner, refilled])
             }
             "requeue" => json!(requeue_failed(conn, clock, cfg, call[1].as_bool().unwrap())?),
-            "stuck" => json!(stuck_sites(conn, clock, call[1].as_i64())?),
+            "stuck" => json!(stuck_sites(conn, clock, call[1].as_i64(), call[2] == true)?),
             "flag" => json!(set_flag(conn, clock, text(1), text(2), "owner")?),
             "advance" => {
                 clock.advance(int(1));
