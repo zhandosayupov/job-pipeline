@@ -9,6 +9,11 @@ publish.workspace = true
 
 [dependencies]
 jobpipe-core.workspace = true
+jobpipe-apply.workspace = true
+jobpipe-collect.workspace = true
+jobpipe-mail.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

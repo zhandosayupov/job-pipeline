@@ -361,7 +361,6 @@ dependencies = [
  "jobpipe-collect",
  "jobpipe-core",
  "jobpipe-mail",
- "jobpipe-services",
  "rusqlite",
  "serde",
  "serde_json",
