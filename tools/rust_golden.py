@@ -129,21 +129,25 @@ def _mix(rng: random.Random, bits: list[str], joins: list[str], most: int) -> st
 
 # what a model may put into a field: right values, and everything pydantic forgives or refuses
 VALUES = [0, 7, 24, 25, 99, -3, 12.0, 12.5, 1e40, "8", " 9 ", "+7", "-2", "1_0", "1__0", "5.0", "5.00", "5.", ".5",
-          "5e1", "", " ", "x", "٣", "7\u00a0", True, False, None, [], {}, ["a"], {"a": 1}, "true", "Yes", "off", "2", 1.0,
+          "5e1", "", " ", "x", "٣", "7\u00a0", True, False, None, [], {}, ["a"], {"a": 1}, "true", "Yes", "off", "2",
+          1.0,
           0.0, 2, "null"]
-WORDS = ["hft", " HFT ", "relocation only", "Relocation-Only", "explicit", "no", "n/a", "N/A", "worldwide", "kz", "emea",
+WORDS = ["hft", " HFT ", "relocation only", "Relocation-Only", "explicit", "no", "n/a", "N/A", "worldwide", "kz",
+         "emea",
          "senior", "Staff", "apply now", "apply-now", "skip", "ru", "unknown", "listed", "cpp"]
-LABEL_FIELDS = ["track", "level", "visa", "visa_evidence", "remote_scope", "remote_evidence", "resume_variant", "action",
-                "reason"]
+LABEL_FIELDS = ["track", "level", "visa", "visa_evidence", "remote_scope", "remote_evidence", "resume_variant",
+                "action", "reason"]
 NOW = datetime(2026, 12, 23, 6, tzinfo=UTC)
-PERSON = {"NAME": ["Jane Q. Roe", "Jane", ""], "email": ["jane.roe@example.com"], "PHONE": ["+7 700 000-00-00", "\u00a0"],
+PERSON = {"NAME": ["Jane Q. Roe", "Jane", ""], "email": ["jane.roe@example.com"],
+          "PHONE": ["+7 700 000-00-00", "\u00a0"],
           "CITY": ["Ёлкин Й"], "LINK_X": ["https://x.example/(jane)?a=1"], "NONE": []}
 PERSON_BITS = ["Jane Q. Roe", "JANE", "jane q. roe", "Janet", "jane.roe@example.com", "janeXroe@example.com", "ёлкин й",
                "+7 700 000-00-00", "https://x.example/(jane)?a=1", "{{NAME}}", "{{EMAIL}}", "{{name}}", "Roe", "\u00a0"]
 FAILURES = ["Location: no option 'Almaty' in the list", "required fields still empty: Phone", "hh window", "ohh",
             "Page.goto: Timeout 60000ms exceeded", "SIGN IN to continue", "no apply link", "Captcha shown", "x limit",
             "company application limit reached", "refused the response", "Target page has been closed", "ConnectError",
-            "submit selector not found", "timed out", "", "something else", "not on the application form any more: timeout"]
+            "submit selector not found", "timed out", "", "something else",
+            "not on the application form any more: timeout"]
 
 
 def _label_case(rng: random.Random) -> list:
@@ -152,12 +156,14 @@ def _label_case(rng: random.Random) -> list:
     quotes = [text[at:at + 40], text[:200].upper(), text, "  ", "we sponsor", " ".join(text.split()[:26])]
     labels = []
     for i in range(rng.randint(1, 3)):
-        points = {k: rng.choice(VALUES[:11] if rng.random() < 0.9 else VALUES) for k in ("level", "stack", "legal", "comp")
+        points = {k: rng.choice(VALUES[:11] if rng.random() < 0.9 else VALUES)
+                  for k in ("level", "stack", "legal", "comp")
                   if rng.random() < 0.95}
         lab = {"id": f"j{i}", "breakdown": points}
         for k in LABEL_FIELDS:
             if rng.random() < 0.85:
-                lab[k] = rng.choice(quotes + [None] if "evidence" in k else ["why " * rng.randint(0, 200)] if k == "reason"
+                lab[k] = rng.choice([*quotes, None] if "evidence" in k else ["why " * rng.randint(0, 200)]
+                                    if k == "reason"
                                     else WORDS)
             if rng.random() < 0.02:
                 lab[k] = rng.choice(VALUES)
@@ -166,9 +172,12 @@ def _label_case(rng: random.Random) -> list:
         if rng.random() < 0.03:
             del lab[rng.choice(["id", "breakdown"])]
         labels.append(lab if rng.random() < 0.98 else rng.choice(VALUES))
-    answer = {"labels": labels} if rng.random() < 0.97 else rng.choice([{}, {"labels": None}, {"labels": {}}, {"labels": []}])
+    answer = {"labels": labels}
+    if rng.random() >= 0.97:
+        answer = rng.choice([{}, {"labels": None}, {"labels": {}}, {"labels": []}])
     reply = json.dumps(answer, ensure_ascii=rng.random() < 0.5)
-    reply = rng.choice([reply, reply, f"```json\n{reply}\n```", f"Here: {reply} Done.", reply[:-3], "no", "}{", f"``{reply}"])
+    reply = rng.choice([reply, reply, f"```json\n{reply}\n```", f"Here: {reply} Done.", reply[:-3], "no", "}{",
+                        f"``{reply}"])
     posted = rng.choice([None, "", "soon", *((NOW - timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
                                             for d in (0, 3, 3.1, 7, 14, 20, 30, 31))])
     try:

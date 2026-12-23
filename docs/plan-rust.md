@@ -11,7 +11,7 @@ counts because `collect` hits its limit every run. Lines are of the Python code;
 |---|---|---|---|---|
 | 1 | Foundation (config, SQLite, events, pause and runs, HTTP, notifier, log) and `collect` for Greenhouse | ~1,700 | the known peak of `collect`, 450 MB | done, not switched |
 | 2 | The other sources, deep links, hh scan queueing; then `run collect` is all Rust | ~1,300 | the rest of `collect`: 150 MB on the laptop, not measured on the VM | ported, not switched ([ADR 0050](adr/0050-engine-per-source.md)) |
-| 3 | Queue, LLM router, `label`; the small commands: `selfcheck`, `retention`, `digest`, `backup` | ~2,000 | 40-60 MB for seconds, 400 times a day; `backup` 410, `retention` 264 once a day | |
+| 3 | Queue, LLM router, `label`; the small commands: `selfcheck`, `retention`, `digest`, `backup` | ~2,000 | 40-60 MB for seconds, 400 times a day; `backup` 410, `retention` 264 once a day | ported, not switched ([ADR 0051](adr/0051-commands-in-rust.md)) |
 | 4 | The bot with the worker API, cards, questions, dashboard | ~4,000 | **207 MB all day** | |
 | 5 | `tailor`, `inbox`, `apply` with policy, truth gate, forms, mail | ~4,500 | 40 MB for seconds; the 263 MB peak is tectonic, which stays | |
 | - | The laptop worker (browser, scans, tunnel) | ~3,100 | nothing on the VM | stays in Python (the owner, 2026-12-23) |
@@ -20,8 +20,8 @@ counts because `collect` hits its limit every run. Lines are of the Python code;
 * **2.** The same fetch, prefilter and dedupe with other parsers, so little new risk. Measure the peak of `collect` without
   Greenhouse on the VM before a switch: it says how much this stage can save. `ingest_postings` (job-alert mail) and `ingest_web_scan`
   (pages the worker read) use this code from Python processes; they stay in Python until stages 4 and 5.
-* **3.** Before the bot because the bot needs the queue. `backup` and `retention` peaks are probably page cache; check
-  before promising a saving. ADR 0040's `queue_due.py` check goes away: an empty Rust run costs what the check does.
+* **3.** Before the bot because the bot needs the queue. The `backup` and `retention` peaks are page cache: on the laptop
+  the Python processes hold about 50 MB. ADR 0040's `queue_due.py` check goes away: an empty Rust run costs what the check does.
 * **4.** The largest steady saving, and the largest risk so far: it holds the pause switch and the approvals. It runs
   beside the Python one on a test bot token first. Only one process may poll a token, so the switch is a stop and a start.
   If the owner wants this memory sooner, replacing aiogram with plain Bot API calls in Python was estimated at about

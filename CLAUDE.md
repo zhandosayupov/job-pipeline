@@ -8,8 +8,8 @@ Self-hosted job search pipeline for one owner. Read `docs/architecture.md` and t
 - CI (`ci.yml`) runs on code paths only; `leak-guard.yml` runs on every change
 - Rust version (`rust/`, ADR 0049; not deployed yet), in `rust/`: `cargo fmt --check` ·
   `cargo clippy --all-targets -- -D warnings` · `cargo test`. On Linux, from the repo root after
-  `cargo build --release`: `uv run python rust/tools/compare.py` (Python and Rust must give equal results).
-  A change of a filter or a signal in Python: `uv run python tools/rust_golden.py`, then fix the Rust tests
+  `cargo build --release`: `uv run python rust/tools/compare.py` and `compare_commands.py` (Python and Rust must give equal results).
+  A change of a filter, a signal, a label or a failure text in Python: `uv run python tools/rust_golden.py`, then fix the Rust tests
 
 ## How to review a PR here
 - Review the PR's **current head**. Run `uv sync`, `uv run pytest -q`, `uv run ruff check .` and

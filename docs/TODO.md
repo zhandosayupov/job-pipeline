@@ -91,6 +91,9 @@ key); a key range took a Greenhouse run from 7.1 to 3.1 s of CPU on a laptop (20
 - **arbeitnow and visas** (Python bug, copied in Rust so that the two stay comparable; fix both together): jobs of the
   API's first page are stored before the visa listing is read, so they never get the visa note, and because they stay
   "wanted" the run reads API pages to the last one (up to 25 pages, one in 3 s).
+- **A cut label answer loses the whole batch** (Python bug, copied in Rust): `services/label.py` looks for `invalid_output`
+  in the router's error to label each half on its own, but the router writes "invalid output after repair", so the halves
+  are never tried. Only the test raises the expected text. Fix both versions together.
 - **Greenhouse memory**: a run over 109 boards peaks at ~336 MB RSS (systemd reports 450M with
   page cache). Most of it is one big board's JSON with `content=true`. Option: list jobs without
   content and fetch descriptions only for postings that pass the title rules and are new.
