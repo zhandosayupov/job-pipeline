@@ -5,7 +5,6 @@
 
 use std::collections::VecDeque;
 use std::error::Error;
-use std::hash::{BuildHasher, Hasher, RandomState};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -14,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use jobpipe_core::http::{Request, Response, Transport};
 use jobpipe_core::log;
-use jobpipe_core::notifier::{Buttons, keyboard};
+use jobpipe_core::notifier::{Buttons, keyboard, multipart};
 use jobpipe_core::pystr::is_space;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -238,7 +237,6 @@ impl Api {
             method,
             why: format!("the file could not be read: {}", e.kind()),
         })?;
-        let boundary = format!("jobpipe{:016x}", RandomState::new().build_hasher().finish());
         let fields = [
             ("chat_id", to.chat.id.to_string()),
             ("caption", caption.to_owned()),
@@ -247,16 +245,7 @@ impl Api {
                 json!({"message_id": to.message_id}).to_string(),
             ),
         ];
-        let mut form = Vec::with_capacity(file.len() + 1024);
-        for (name, value) in fields {
-            let head = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n");
-            form.extend_from_slice(format!("{head}{value}\r\n").as_bytes());
-        }
-        let head = "Content-Disposition: form-data; name=\"photo\"; filename=\"photo.png\"\r\nContent-Type: image/png";
-        form.extend_from_slice(format!("--{boundary}\r\n{head}\r\n\r\n").as_bytes());
-        form.extend_from_slice(&file);
-        form.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let kind = format!("multipart/form-data; boundary={boundary}");
+        let (kind, form) = multipart(&fields, "photo", "photo.png", &file);
         self.request(method, TIMEOUT, |r| self.transport.send_raw(r, &kind, &form))
             .map(drop)
     }

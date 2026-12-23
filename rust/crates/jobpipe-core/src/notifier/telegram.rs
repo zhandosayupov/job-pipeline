@@ -79,7 +79,7 @@ impl Telegram<'_> {
             ("chat_id", self.chat_id.to_string()),
             ("caption", head(caption, 1000).to_owned()),
         ];
-        let (content_type, body) = multipart(&fields, name, &file);
+        let (content_type, body) = multipart(&fields, "document", name, &file);
         let request = Request {
             url: &self.url("sendDocument"),
             body: None,
@@ -91,8 +91,8 @@ impl Telegram<'_> {
     }
 }
 
-/// A form with one file under `document`: its content type and its bytes.
-fn multipart(fields: &[(&str, String)], name: &str, file: &[u8]) -> (String, Vec<u8>) {
+/// A form with one file under `field`, for [`Transport::send_raw`]: its content type and its bytes.
+pub fn multipart(fields: &[(&str, String)], field: &str, name: &str, file: &[u8]) -> (String, Vec<u8>) {
     let boundary = format!("jobpipe{:016x}", RandomState::new().build_hasher().finish());
     let mut out = Vec::with_capacity(file.len() + 1024);
     for (key, value) in fields {
@@ -108,7 +108,7 @@ fn multipart(fields: &[(&str, String)], name: &str, file: &[u8]) -> (String, Vec
         _ => "application/octet-stream",
     };
     let part = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{name}\"\r\n\
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\n\
          Content-Type: {kind}\r\n\r\n"
     );
     out.extend(part.as_bytes());

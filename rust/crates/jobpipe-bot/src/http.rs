@@ -4,6 +4,9 @@
 //! of threads each accept a connection, serve it and come back, so the listen queue is the only queue. A handler may
 //! block: a long poll holds its thread. Handlers open their own SQLite connection per request, as in Python: one kept
 //! open in every thread would keep a page cache of up to 2 MB each.
+//!
+//! Run it with `MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=262144`: without them glibc keeps the memory of the largest
+//! upload (measured: 44 MB after a few 19 MB screenshots, 6 MB with them).
 
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};

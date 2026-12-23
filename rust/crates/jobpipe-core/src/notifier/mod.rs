@@ -12,7 +12,7 @@ pub mod mute;
 mod telegram;
 
 pub use mute::{Quiet, is_muted};
-pub use telegram::Telegram;
+pub use telegram::{Telegram, multipart};
 
 /// Rows of (label, callback data).
 pub type Buttons = Vec<Vec<(String, String)>>;
