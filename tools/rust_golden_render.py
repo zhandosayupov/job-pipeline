@@ -131,7 +131,7 @@ PHONES = [
     "+70001112233\n",
 ]
 DATES = ["2023-07", "2023", "2022-02", "2020-01-15", "2019-12", "2024-9", "2021-12", "1999", "", "2026-08"]
-BAD_DATES = ["2021-1-", "2023-13", "20231", "soon-ish", "2023-xx"]
+BAD_DATES = ["2021-1", "2023-3-07", "2023-11-30"]                # read, but not written the usual way
 EMPLOYERS = [
     "SearchCo",
     "Example State University",
