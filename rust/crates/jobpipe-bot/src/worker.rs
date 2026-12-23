@@ -5,10 +5,10 @@ use jobpipe_core::{clock::Clock, config::Config, notifier::Notifier};
 
 use crate::http::Router;
 
-pub const CODE_PENDING: &str = "x";
-pub const CODE_VALUE: &str = "x";
-pub const CODE_OFFERED: &str = "x";
-pub const CODE_SINCE: &str = "x";
+pub const CODE_PENDING: &str = "code.pending";
+pub const CODE_VALUE: &str = "code.value";
+pub const CODE_OFFERED: &str = "code.offered";
+pub const CODE_SINCE: &str = "code.since";
 pub const VIEW_FLAG: &str = "worker.view";
 pub struct WorkerApi;
 impl WorkerApi {

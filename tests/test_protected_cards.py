@@ -329,3 +329,12 @@ def test_a_card_without_its_letter_file_or_link_is_still_shown(app_cfg, clock):
     create_entity(conn, clock, "application", "app:x", columns={"job_id": "x", "idempotency_key": "k"},
                   data={"artifacts": {"letter": "/gone/letter.md"}})
     assert "(файла письма нет: letter.md)" in cards.application_card_text(conn, "app:x")[0]
+
+
+def test_a_posting_without_a_company_is_not_protected_by_an_empty_name(app_cfg, conn, clock):
+    conn.execute("INSERT INTO jobs(id, state, company, title, created_at, updated_at) "
+                 "VALUES ('x:1', 'shortlisted', NULL, 'Engineer', '', '')")
+    rowid = conn.execute("SELECT rowid FROM jobs WHERE id = 'x:1'").fetchone()[0]
+    assert "не указана компания" in cards.handle_job_action(conn, clock, app_cfg, "prot", rowid)
+    assert not (app_cfg.paths.config_dir / "protected.yaml").exists() or \
+        all(e.name for e in prot.load_file(app_cfg.paths.config_dir / "protected.yaml").companies)

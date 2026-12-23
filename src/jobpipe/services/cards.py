@@ -117,6 +117,8 @@ def handle_job_action(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, ac
         transition(conn, clock, "job", row["id"], "skipped", expected="shortlisted", actor="owner")
         return f"⏭ {title}: пропущена."
     if action == "prot":
+        if not (row["company"] or "").strip():      # an entry without a name would protect nothing
+            return "У вакансии не указана компания. Добавь её сам: /protect <компания>."
         added = prot.protect(Path(cfg.paths.config_dir) / "protected.yaml", conn, clock, row["company"])
         return (f"🛡 {row['company']}: добавлена в protected." if added
                 else f"🛡 {row['company']}: уже в protected.")

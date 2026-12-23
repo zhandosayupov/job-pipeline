@@ -231,6 +231,10 @@ pub fn handle_job_action(
         }
         "prot" => {
             let company = job.company.as_deref().unwrap_or("");
+            if company.trim().is_empty() {
+                // an entry without a name would protect nothing
+                return Ok("У вакансии не указана компания. Добавь её сам: /protect <компания>.".into());
+            }
             let dir = cfg.home.join("config");
             let added = protect::protect(&dir, conn, clock, today(clock, cfg)?, company)?;
             let how = if added {

@@ -127,7 +127,8 @@ pub enum ApiError {
 pub struct Api {
     transport: Arc<dyn Transport + Send + Sync>,
     token: String,
-    username: OnceLock<String>,
+    /// Every name it answers to, in lower case.
+    usernames: OnceLock<Vec<String>>,
 }
 
 impl Api {
@@ -135,7 +136,7 @@ impl Api {
         Self {
             transport,
             token: token.into(),
-            username: OnceLock::new(),
+            usernames: OnceLock::new(),
         }
     }
 
@@ -258,19 +259,21 @@ impl Api {
             .map(drop)
     }
 
-    /// Whether `/command@mention` is for this bot. Asks Telegram for the bot's name once; unknown counts as yes, for
+    /// Whether `/command@mention` is for this bot. Asks Telegram for the bot's names once; unknown counts as yes, for
     /// only the owner's commands come this far.
     pub fn is_me(&self, mention: &str) -> bool {
-        if self.username.get().is_none()
+        if self.usernames.get().is_none()
             && let Ok(me) = self.call("getMe", &json!({}))
         {
-            let _ = self
-                .username
-                .set(me["username"].as_str().unwrap_or("").to_lowercase());
+            let more = me["active_usernames"].as_array().into_iter().flatten();
+            let names = std::iter::once(&me["username"]).chain(more);
+            let names = names.filter_map(Value::as_str).filter(|n| !n.is_empty());
+            let _ = self.usernames.set(names.map(str::to_lowercase).collect());
         }
-        self.username
+        let mention = mention.to_lowercase();
+        self.usernames
             .get()
-            .is_none_or(|me| me.is_empty() || *me == mention.to_lowercase())
+            .is_none_or(|names| names.is_empty() || names.contains(&mention))
     }
 
     /// Confirms what came before `offset`, and holds for up to `wait` when there is nothing after it.
