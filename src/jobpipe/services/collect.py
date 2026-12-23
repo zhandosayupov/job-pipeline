@@ -40,6 +40,7 @@ RAISE_HOLD_H = 4                          # hours raising waits after hh asked f
 RAISE_EVERY = timedelta(hours=4, minutes=1)  # hh frees a resume this long after its raise (a minute of margin)
 RAISE_GAP_MIN = 25                         # at least this long between two raise attempts (ADR 0039): with the
 #                                            15-minute apply tick, every other tick, about 30 minutes
+UNIT_JOBS = "SELECT id, state FROM jobs WHERE id >= ? AND id < ? ORDER BY rowid"
 WEB_SCAN_URLS = {"hh": hh_search_urls}
 WEB_SCAN_PARSERS = {"hh": parse_hh_search}
 
@@ -404,9 +405,9 @@ class Collector:
         prefix = unit + ":"
         # dropped stays dropped (it can only go back through refilter_dropped), never closed per run
         terminal = states.terminal_states(states.JOB) | {"dropped"}
-        # substr, not LIKE: "_" and "%" in a unit name (acme_inc) must not match other units' ids
-        rows = self.conn.execute("SELECT id, state FROM jobs WHERE substr(id, 1, ?) = ?",
-                                 (len(prefix), prefix)).fetchall()
+        # A key range, not LIKE: "_" and "%" in a unit name (acme_inc) must not match other units' ids; and not
+        # substr(id): that read the whole table once per board, over half the CPU of a Greenhouse run (2026-12-22).
+        rows = self.conn.execute(UNIT_JOBS, (prefix, unit + ";")).fetchall()          # ";" follows ":"
         n = 0
         for r in rows:
             if r["id"] not in present and r["state"] not in terminal:

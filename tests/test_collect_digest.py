@@ -292,6 +292,22 @@ def test_unit_names_with_underscores_do_not_close_other_units(setup):
     assert states(conn)["gh:acmeXinc:2"][0] == "prefiltered"
 
 
+def test_closing_a_board_reads_the_key_not_the_table(setup):
+    from jobpipe.services.collect import UNIT_JOBS
+
+    conn, _, make = setup
+    rows = [posting(source="gh", jid=j, title=f"C++ Engineer {j}") for j in ("acme:1", "acme:2", "acme_x:1", "acm:1")]
+    Script.outcomes = {"gh": [FetchOutcome(postings=rows),
+                              FetchOutcome(postings=rows[2:], complete_ids={"gh:acme": set()})]}
+    c = make("gh")
+    c.run()
+    c.run()
+    assert {k: v[0] for k, v in states(conn).items()} == {
+        "gh:acme:1": "closed", "gh:acme:2": "closed", "gh:acme_x:1": "prefiltered", "gh:acm:1": "prefiltered"}
+    plan = " ".join(r["detail"] for r in conn.execute(f"EXPLAIN QUERY PLAN {UNIT_JOBS}", ("gh:acme:", "gh:acme;")))
+    assert "SEARCH jobs" in plan and "SCAN" not in plan
+
+
 def test_job_stuck_in_discovered_is_swept(setup, clock):
     from jobpipe.services.events import create_entity
 
