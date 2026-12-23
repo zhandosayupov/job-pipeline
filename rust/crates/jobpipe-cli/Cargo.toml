@@ -12,7 +12,10 @@ name = "jobpipe-rs"
 path = "src/main.rs"
 
 [dependencies]
+jobpipe-apply.workspace = true
+jobpipe-bot.workspace = true
 jobpipe-core.workspace = true
+jobpipe-mail.workspace = true
 jobpipe-collect.workspace = true
 jobpipe-services.workspace = true
 jiff.workspace = true

@@ -373,8 +373,11 @@ name = "jobpipe-cli"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "jobpipe-apply",
+ "jobpipe-bot",
  "jobpipe-collect",
  "jobpipe-core",
+ "jobpipe-mail",
  "jobpipe-services",
  "rusqlite",
  "serde_json",

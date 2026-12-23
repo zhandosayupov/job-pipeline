@@ -11,7 +11,7 @@ use crate::events::{Event, record};
 use crate::pyjson::dumps;
 use crate::{Error, Result, log};
 
-const PAUSED: &str = "paused";
+pub const PAUSED: &str = "paused";
 
 pub fn get_flag(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn

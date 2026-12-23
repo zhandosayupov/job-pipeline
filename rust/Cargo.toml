@@ -16,6 +16,7 @@ jobpipe-collect = { path = "crates/jobpipe-collect" }
 jobpipe-services = { path = "crates/jobpipe-services" }
 jobpipe-apply = { path = "crates/jobpipe-apply" }
 jobpipe-mail = { path = "crates/jobpipe-mail" }
+jobpipe-bot = { path = "crates/jobpipe-bot" }
 fancy-regex = "0.22"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 rusqlite = { version = "0.44", features = ["backup", "bundled"] }

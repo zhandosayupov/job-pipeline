@@ -15,7 +15,7 @@ use crate::db::{self, tx};
 use crate::pystr::{PyRegex, head, splitlines, strip};
 use crate::{Error, Result, log};
 
-const MUTE_UNTIL: &str = "mute.until"; // empty or past: not muted
+pub const MUTE_UNTIL: &str = "mute.until"; // empty or past: not muted
 const DEFAULT: SignedDuration = SignedDuration::from_hours(2);
 const LONGEST: SignedDuration = SignedDuration::from_hours(24); // the digest must come some day
 const KEEP: i64 = 200;

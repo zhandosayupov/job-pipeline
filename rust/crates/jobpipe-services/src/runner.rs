@@ -1,6 +1,5 @@
 //! `run queue` (`workers/runner.py`, `workers/handlers.py`): drains the due tasks this version can handle, then exits.
-//! The tasks that need the inbox, the questions or the mail stay with the Python runner: each version leases only the
-//! types it knows.
+//! The tasks that need the inbox, the questions or the mail come in as [`Tasks`]; only known types are leased.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,23 +69,37 @@ impl Answer for PingOut {
     }
 }
 
+/// Task types whose code lives in a crate above this one.
+pub trait Tasks {
+    fn kinds(&self) -> &'static [&'static str];
+
+    /// `guard` is called before any external action; its [`Error::Paused`] gives the task back untouched.
+    fn run(
+        &self,
+        task: &Task,
+        fx: &SideEffects,
+        guard: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), TaskError>;
+}
+
 pub struct Runner<'a> {
     pub conn: &'a Connection,
     pub clock: &'a dyn Clock,
     pub cfg: &'a Config,
     pub router: &'a Router<'a>,
     pub notifier: &'a dyn Notifier,
+    pub more: Option<&'a dyn Tasks>,
     /// Set by SIGTERM; handlers look at it in `guard`.
     pub stop: Arc<AtomicBool>,
 }
 
 impl Runner<'_> {
     /// Call before any external action and inside long loops.
-    fn guard(&self) -> std::result::Result<(), TaskError> {
+    fn guard(&self) -> Result<()> {
         if self.stop.load(Ordering::Relaxed) {
-            return Err(TaskError::Stopped);
+            return Err(Error::Paused);
         }
-        Ok(control::guard(self.conn)?)
+        control::guard(self.conn)
     }
 
     pub fn run(&self, max: Option<Duration>, types: &[&str]) -> Result<Summary> {
@@ -133,7 +146,9 @@ impl Runner<'_> {
         }
         let owner = format!("{}:{}:{run_id}", control::hostname(), std::process::id());
         let mine: Vec<&str> = HANDLED
-            .into_iter()
+            .iter()
+            .chain(self.more.map_or(&[][..], Tasks::kinds))
+            .copied()
             .filter(|t| types.is_empty() || types.contains(t))
             .collect();
         let want = Want {
@@ -150,7 +165,7 @@ impl Runner<'_> {
             let Some(task) = queue.lease(&owner, &want)? else {
                 break;
             };
-            match self.handle(&task) {
+            match self.handle(&task, &fx) {
                 Ok(()) => {
                     queue.complete(task.id)?;
                     sum.done += 1;
@@ -234,7 +249,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn handle(&self, task: &Task) -> std::result::Result<(), TaskError> {
+    fn handle(&self, task: &Task, fx: &SideEffects) -> std::result::Result<(), TaskError> {
         match task.kind.as_str() {
             "selftest.ok" => Ok(self.note(task, &json!({"selftest": "ok"}))?),
             "selftest.fail" => Err(TaskError::Failed(format!(
@@ -258,7 +273,10 @@ impl Runner<'_> {
                 let data = json!({"provider": r.provider, "echo": r.data.echo, "ms": r.latency_ms});
                 Ok(self.note(task, &data)?)
             }
-            other => Err(TaskError::Failed(format!("no handler for task type {other:?}"))),
+            other => match self.more.filter(|m| m.kinds().contains(&other)) {
+                Some(more) => more.run(task, fx, &|| self.guard()),
+                None => Err(TaskError::Failed(format!("no handler for task type {other:?}"))),
+            },
         }
     }
 }

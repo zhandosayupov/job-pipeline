@@ -335,6 +335,16 @@ impl Kb {
         best.map(|(a, _)| a)
     }
 
+    /// Adds the personal values to those a router hides; the owner's own win over the configured ones.
+    pub fn hide_in(&self, pii: &mut Vec<(String, Vec<String>)>) {
+        for (name, values) in self.pii_values() {
+            match pii.iter_mut().find(|(n, _)| *n == name) {
+                Some(known) => known.1 = values,
+                None => pii.push((name, values)),
+            }
+        }
+    }
+
     /// The values hidden from LLM providers in personal requests (ADR 0008).
     pub fn pii_values(&self) -> Vec<(String, Vec<String>)> {
         let p = &self.profile;
