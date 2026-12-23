@@ -1,5 +1,6 @@
 """S7: interview slots from iCal, invitations and reminders, WhatsApp via the bot, filling
 placeholders from Telegram, kb extract checks, the daily LLM ping."""
+import hashlib
 import re
 import shutil
 from datetime import UTC, datetime, timedelta
@@ -347,3 +348,54 @@ def test_kb_extract_never_sends_or_stores_contact_details(tmp_path):
     assert "alex@example.com" not in seen["cv"] and "Alex Example" not in seen["cv"]
     text = kx.write_draft(res, tmp_path).read_text(encoding="utf-8")
     assert "alex@example.com" not in text and [f.id for f in res.facts] == ["f"]
+
+
+@pytest.mark.parametrize("zone, utc_hour", [
+    ("W. Europe Standard Time", 9), ('"Eastern Standard Time"', 15), ("/example.org/Europe/Berlin", 9),
+    ("Europe/Berlin", 9), ("/x/../../etc", 5), ("Nowhere Time", 5)])
+def test_an_event_is_read_in_the_zone_it_names(zone, utc_hour):
+    event, = cal.parse_ics(_calendar(f"UID:z\nDTSTART;TZID={zone}:20261201T100000"))
+    assert event.start == datetime(2026, 12, 1, utc_hour, 0, tzinfo=UTC)
+
+
+def test_a_mail_without_an_id_gets_the_same_one_every_time():
+    raw = b"From: a@acme.example\r\nSubject: Hi\r\n\r\nHello\r\n"
+    assert parse_email(raw).ext_id == f"<no-id-{hashlib.sha1(raw).hexdigest()[:8]}@jobpipe>"
+
+
+def test_gmail_is_reached_only_with_a_checked_certificate(monkeypatch):
+    import imaplib
+    import smtplib
+    import ssl
+
+    from jobpipe.adapters.inbox import gmail_imap, smtp
+
+    contexts = []
+
+    class Seen(Exception):
+        pass
+
+    def imap(host, port, timeout, ssl_context):
+        contexts.append(ssl_context)
+        raise Seen
+
+    def smtps(self, host, port, timeout, context):
+        contexts.append(context)
+        raise Seen
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", imap)
+    monkeypatch.setattr(smtplib.SMTP_SSL, "__init__", smtps)
+    for connect in (lambda: gmail_imap.GmailImap("u", "p").__enter__(), lambda: smtp.gmail_smtp("u", "p")):
+        with pytest.raises(Seen):
+            connect()
+    assert [(c.verify_mode, c.check_hostname) for c in contexts] == [(ssl.CERT_REQUIRED, True)] * 2
+
+
+def test_an_odd_goodbye_does_not_undo_a_sent_mail(monkeypatch):
+    from jobpipe.adapters.inbox import smtp
+
+    conn = object.__new__(smtp._Gmail)
+    monkeypatch.setattr(smtp._Gmail, "docmd", lambda self, cmd: (421, b"busy"), raising=False)
+    monkeypatch.setattr(smtp._Gmail, "close", lambda self: None)
+    with conn:
+        pass

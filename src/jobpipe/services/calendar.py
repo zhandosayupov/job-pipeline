@@ -13,6 +13,7 @@ it does not know keeps its first occurrence only. An invitation (`parse_ics`) is
 """
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -67,12 +68,42 @@ def _own(value: str, params: str, default_tz: str) -> datetime:
         return datetime.combine(d, time(0), ZoneInfo(default_tz))
     if value.endswith("Z"):
         return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-    m = re.search(r"TZID=([^;:]+)", params)
-    try:
-        tz = ZoneInfo(m.group(1).strip('"')) if m else ZoneInfo(default_tz)
-    except ZoneInfoNotFoundError:
-        tz = ZoneInfo(default_tz)
-    return datetime.strptime(value[:15], "%Y%m%dT%H%M%S").replace(tzinfo=tz)
+    m = re.search(r'TZID=("[^"]+"|[^;:]+)', params)
+    tz = _named_zone(m.group(1).strip('"')) if m else None
+    return datetime.strptime(value[:15], "%Y%m%dT%H%M%S").replace(tzinfo=tz or ZoneInfo(default_tz))
+
+
+# Outlook writes its own names for time zones (CLDR windowsZones); an unknown one had meant the owner's zone, so an
+# interview was announced hours off.
+OUTLOOK_ZONES = {
+    "UTC": "UTC", "GMT Standard Time": "Europe/London", "Greenwich Standard Time": "Atlantic/Reykjavik",
+    "W. Europe Standard Time": "Europe/Berlin", "Romance Standard Time": "Europe/Paris",
+    "Central Europe Standard Time": "Europe/Budapest", "Central European Standard Time": "Europe/Warsaw",
+    "GTB Standard Time": "Europe/Bucharest", "FLE Standard Time": "Europe/Kiev",
+    "E. Europe Standard Time": "Europe/Chisinau",
+    "Turkey Standard Time": "Europe/Istanbul", "Israel Standard Time": "Asia/Jerusalem",
+    "Russian Standard Time": "Europe/Moscow", "Arab Standard Time": "Asia/Riyadh",
+    "Arabian Standard Time": "Asia/Dubai",
+    "Georgian Standard Time": "Asia/Tbilisi", "Caucasus Standard Time": "Asia/Yerevan",
+    "Ekaterinburg Standard Time": "Asia/Yekaterinburg", "West Asia Standard Time": "Asia/Tashkent",
+    "Qyzylorda Standard Time": "Asia/Qyzylorda", "Central Asia Standard Time": "Asia/Bishkek",
+    "India Standard Time": "Asia/Kolkata", "N. Central Asia Standard Time": "Asia/Novosibirsk",
+    "China Standard Time": "Asia/Shanghai", "Singapore Standard Time": "Asia/Singapore",
+    "Tokyo Standard Time": "Asia/Tokyo", "Korea Standard Time": "Asia/Seoul",
+    "AUS Eastern Standard Time": "Australia/Sydney", "Eastern Standard Time": "America/New_York",
+    "Central Standard Time": "America/Chicago", "Mountain Standard Time": "America/Denver",
+    "Pacific Standard Time": "America/Los_Angeles", "E. South America Standard Time": "America/Sao_Paulo",
+}
+
+
+def _named_zone(name: str) -> ZoneInfo | None:
+    """The zone a calendar names: "Europe/Berlin", Outlook's "W. Europe Standard Time", "/example.org/Europe/Berlin"."""
+    tail = "/".join(name.split("/")[-2:])
+    for known in (OUTLOOK_ZONES.get(name), name, tail):
+        with contextlib.suppress(ZoneInfoNotFoundError, ValueError, OSError):
+            if known:
+                return ZoneInfo(known)
+    return None
 
 
 def _text(v: str) -> str:

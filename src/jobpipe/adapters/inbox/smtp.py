@@ -1,7 +1,9 @@
 """Sending an application e-mail through Gmail SMTP with the app password of ADR 0010 (ADR 0047)."""
 from __future__ import annotations
 
+import contextlib
 import smtplib
+import ssl
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
@@ -19,8 +21,21 @@ def build_application(*, from_name: str, from_addr: str, to_addr: str, subject: 
     return m
 
 
+class _Gmail(smtplib.SMTP_SSL):
+    def __exit__(self, *exc) -> None:
+        """The goodbye says nothing about the message: an odd answer to QUIT must not look like a failed sending."""
+        with contextlib.suppress(Exception):
+            super().__exit__(*exc)
+        self.close()
+
+
 def gmail_smtp(user: str, password: str, host: str = "smtp.gmail.com") -> smtplib.SMTP_SSL:
     """A signed-in connection (a context manager)."""
-    conn = smtplib.SMTP_SSL(host, 465, timeout=60)
-    conn.login(user, password)
+    # The context is given on purpose: smtplib alone checks no certificate.
+    conn = _Gmail(host, 465, timeout=60, context=ssl.create_default_context())
+    try:
+        conn.login(user, password)
+    except Exception:
+        conn.close()
+        raise
     return conn

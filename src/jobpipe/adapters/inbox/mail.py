@@ -1,6 +1,7 @@
 """E-mail parsing and reply drafts (stdlib `email`). Pure: bytes in, InMessage / bytes out."""
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import UTC, datetime
 from email import message_from_bytes, policy
@@ -115,7 +116,8 @@ def parse_email(raw: bytes, *, thread_key: str | None = None, body_chars: int = 
                 invites.append(payload.decode(part.get_content_charset() or "utf-8", "replace")[:20000])
             except (LookupError, AttributeError):
                 pass
-    msg_id = (_ids(str(msg.get("Message-ID", ""))) or [f"<no-id-{hash(raw) & 0xffffffff:x}@jobpipe>"])[0]
+    digest = hashlib.sha1(raw, usedforsecurity=False).hexdigest()       # the same id in every process
+    msg_id = (_ids(str(msg.get("Message-ID", ""))) or [f"<no-id-{digest[:8]}@jobpipe>"])[0]
     return InMessage(
         channel="gmail",
         ext_id=msg_id,
