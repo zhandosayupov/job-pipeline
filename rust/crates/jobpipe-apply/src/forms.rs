@@ -1057,8 +1057,8 @@ fn posting_answer(posting: &str, country: Option<&str>) -> Option<String> {
 }
 
 /// `salary_rule` (ADR 0054): the posting's own range when it has one: its upper bound, or the range as written in a
-/// market country; None (asked) when it cannot be read. Without a range: asked in a market country, elsewhere the floor
-/// in USD a year.
+/// market country; None (asked) when it cannot be read. Without a range: asked in a market country, elsewhere the
+/// owner's amount for that country (`salary_by_country`) or the floor in USD a year.
 pub fn salary_answer(policy: &Policy, country: Option<&str>, posting: Option<&str>) -> Option<String> {
     let posting = posting.unwrap_or("");
     if listed(&policy.salary_market_countries, country.unwrap_or("")) {
@@ -1068,6 +1068,13 @@ pub fn salary_answer(policy: &Policy, country: Option<&str>, posting: Option<&st
     }
     if !strip(posting).is_empty() {
         return posting_answer(posting, country);
+    }
+    let country = country.unwrap_or("").to_uppercase();
+    let mut own = policy.salary_by_country.iter();
+    if let Some((_, amount)) =
+        own.find(|(c, amount)| c.to_uppercase() == country && !strip(amount).is_empty())
+    {
+        return Some(strip(amount).to_owned());
     }
     let floor = i128::from(policy.salary_floor_usd_year);
     Some(format!("{} USD per year", grouped(floor)))

@@ -1636,6 +1636,14 @@ def test_salary_rule_takes_the_postings_own_range_and_the_floor_only_without_one
         assert salary_answer(pol, country, posting) == want, (country, posting)
     assert salary_answer(pol, "KZ", "до 1 500 000 ₸") == "до 1 500 000 ₸"          # the posting's own top
     assert salary_answer(pol, "KZ", None) is None                                # no range: the owner
+    own = PolicyCfg(salary_by_country={"de": "90,000 EUR per year", "KZ": "1 KZT per year", "FR": " "})
+    for country, posting, want in (
+            ("DE", None, "90,000 EUR per year"), ("de", "", "90,000 EUR per year"),
+            ("DE", "€60,000 - €70,000", "70,000 EUR per year"),                  # the posting's own range wins
+            ("DE", "competitive", None), ("KZ", None, None),
+            ("US", None, "200,000 USD per year"), (None, None, "200,000 USD per year"),
+            ("FR", None, "200,000 USD per year")):
+        assert salary_answer(own, country, posting) == want, (country, posting)
 
 
 class Resumes(FakePage):

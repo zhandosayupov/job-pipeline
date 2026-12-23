@@ -400,3 +400,4 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0053](adr/0053-gates-before-anything-that-acts.md) | the gates, the mail and the bot's plumbing are ported before anything that acts |
 | [0055](adr/0055-applying-and-mail-in-rust.md) | applying, tailoring, questions and mail are ported as libraries first |
 | [0056](adr/0056-the-bot-and-every-command-in-rust.md) | the bot, the worker API and every command run in Rust; each unit is switched on its own |
+| [0058](adr/0058-salary-by-country.md) | without a salary in the posting, the answer is the owner's amount for that country |

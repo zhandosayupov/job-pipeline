@@ -453,6 +453,8 @@ pub struct Policy {
     pub salary_floor_usd_year: i64,
     /// Here only the posting's upper bound is used; without a range the owner is asked.
     pub salary_market_countries: Vec<String>,
+    /// The answer instead of the floor for a job in this country whose posting names no salary, as written (ADR 0058).
+    pub salary_by_country: HashMap<String, String>,
     pub auto_approve_min_score: Option<i64>,
     pub auto_approve_per_run: usize,
     pub visa_when_country_unknown: UnknownCountry,
@@ -514,6 +516,7 @@ impl Default for Policy {
             question_llm_max_fails: 2,
             salary_floor_usd_year: 200_000,
             salary_market_countries: list(&["KZ"]),
+            salary_by_country: HashMap::new(),
             auto_approve_min_score: None,
             auto_approve_per_run: 10,
             visa_when_country_unknown: UnknownCountry::Ask,

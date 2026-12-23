@@ -131,7 +131,9 @@ POLICIES: list[dict] = [
     {"sensitive_answers": {"compensation": "salary_rule"}, "salary_floor_usd_year": 200000,
      "salary_market_countries": []},
     {"sensitive_answers": {"compensation": "salary_rule", "visa": "ask", "default": "work_authorization"},
-     "daily_caps": {}, "salary_floor_usd_year": 95000},
+     "daily_caps": {}, "salary_floor_usd_year": 95000,
+     "salary_by_country": {"us": " 150,000 USD per year ", "KZ": "1 KZT per year", "DE": "",
+                           "GB": "130,000 GBP per year"}},
     {"sensitive_answers": {"compensation": "posting_range", "default": "preapproved"}, "autonomy": {"reply": "L2"},
      "work_authorized_countries": ["de", "NL"]},
     {"sensitive_answers": {"notice_period": "preapproved"}, "autonomy": {"apply": "L1", "reply": "L0"},
@@ -627,7 +629,7 @@ def _build(rng: random.Random, cases: int) -> dict:
         "options": [[o, w, forms._pick_option(o, w), forms._pick_many(o, w)]
                     for o, w in rng.sample(pairs, min(len(pairs), cases * 2))],
         "salary": [[p, c, s, _on(DAYS[0], forms.salary_answer, pols[p], c, s)]
-                   for p in (0, 2, 3) for c in ("US", "kz", None) for s in SALARIES],
+                   for p in (0, 2, 3) for c in ("US", "kz", None, "gb", "DE") for s in SALARIES],
         "numbers": [[v, x, t, c, p, forms._as_number(v, x, t, c, p)] for v in AMOUNTS for p in (False, True)
                     for x, t, c in rng.sample([(x, t, c) for x in LABELS if "alary" in x or "arn" in x
                                                for t in ("compensation", None) for c in ("US", "DE", None)], 6)],

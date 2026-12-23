@@ -69,6 +69,9 @@ sensitive_answers:
   visa: work_authorization
   citizenship: work_authorization
   default: preapproved         # notice period, start date, references, reason for leaving, ...
+# With salary_rule, for a posting that names no salary: your amount for the job's country, sent as written.
+# Countries not listed get salary_floor_usd_year.
+# salary_by_country: {DE: "90,000 EUR per year", GB: "120,000 GBP per year"}
 
 # Countries where you can work without sponsorship: Kazakhstan, plus the EAEU states
 # (their citizens need no work permit in each other's countries).
