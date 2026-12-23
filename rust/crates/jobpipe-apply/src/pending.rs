@@ -21,7 +21,7 @@ use crate::apply::{
 use crate::forms::{Application, FormField, resolve};
 use crate::kb::Kb;
 use crate::limits::{last_screenshot, pending_rows, side_effect_key};
-use crate::questions::{self, Outcome, WORK_ITEM};
+use crate::questions::{self, Outcome, is_work_item};
 use crate::setbacks::last_failure;
 
 const REFILL_PER_RUN: usize = 30;
@@ -55,7 +55,7 @@ pub(crate) fn approval_text(title: &str, url: &str, data: &AppData, reasons: &[S
         lines.push(format!("  • {}: {value}", head(label, 60)));
     }
     let needed = required(form);
-    let is_work = |f: &&&Value| WORK_ITEM.is_match(text(f, "label"));
+    let is_work = |f: &&&Value| is_work_item(text(f, "label"));
     let work: Vec<&Value> = needed.iter().filter(is_work).copied().collect();
     if !work.is_empty() {
         let what = labels(&work, 80);
