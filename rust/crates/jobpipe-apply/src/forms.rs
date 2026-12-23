@@ -866,6 +866,8 @@ static YEARLY: Rx = LazyLock::new(|| rx(r"year|annual|annum|\bp\.?a\b|yearly|\b�
 static PAID_NOW: Rx = LazyLock::new(|| {
     rx(concat!(
         r"\b(?:current|present|previous|last|most recent)\b[^.?!]{0,30}\b(?:salary|compensation|pay)\b|",
+        r"\b(?:salary|compensation|pay)\b[^.?!]{0,30}\b(?:now|at present|at the moment|",
+        r"currently(?!\s+(?:look|seek|expect|target|aim|want|hop|desir)))\b|",
         r"(?:текущ|нынешн|предыдущ|последн)\w+[^.?!]{0,30}(?:зарплат|заработн|оклад|доход)",
     ))
 });
@@ -929,8 +931,12 @@ pub fn as_number(
 /// number. Millions are not read: "$2M" beside a salary is somebody's funding, and a wrong number would be sent.
 fn salary_top(posting: &str) -> Option<i128> {
     static PENSION: Rx = LazyLock::new(|| rx(r"\b401\s?\(?k\)?"));
-    static SALARY: Rx =
-        LazyLock::new(|| rx(r"(\d{1,3}(?:[,. \u00a0\u2009\u202f]\d{3})+(?!\d)|\d+)(\.\d+)?(\s?[kк](?!\w))?"));
+    static SALARY: Rx = LazyLock::new(|| {
+        rx(concat!(
+            r"(\d{1,3}(?:[,. \u00a0\u2009\u202f]\d{3})+(?!\d)|\d+)",
+            r"([.,]\d{1,2}(?=\s?[kк](?!\w))|\.\d+)?(\s?[kк](?!\w))?",
+        ))
+    });
     let mut text = String::new();
     let mut from = 0;
     for (a, b) in PENSION.find_iter(posting) {
@@ -945,7 +951,7 @@ fn salary_top(posting: &str) -> Option<i128> {
             .chars()
             .filter(char::is_ascii_digit)
             .collect();
-        digits += &ascii_digits(part(2).unwrap_or(""));
+        digits += &ascii_digits(part(2).unwrap_or("")).replace(',', ".");
         let amount: f64 = digits.parse().unwrap_or(0.0);
         (amount * if part(3).is_some() { 1000.0 } else { 1.0 }) as i128
     });
@@ -988,7 +994,8 @@ fn currencies(text: &str) -> Vec<&'static str> {
             ("AED", r"\baed\b"),
             ("KZT", r"\bkzt\b|₸"),
             ("RUB", r"\brub\b|₽|руб"),
-            ("JPY", r"\bjpy\b|¥"),
+            ("JPY", r"\bjpy\b"),
+            ("CNY", r"\bcny\b|\brmb\b|\bcn¥"),
         ];
         known.map(|(code, pattern)| (code, rx(pattern))).into()
     });
@@ -1005,6 +1012,9 @@ fn currencies(text: &str) -> Vec<&'static str> {
     {
         found.push("$");
     }
+    if text.contains(['¥', '￥']) && !found.iter().any(|c| ["JPY", "CNY"].contains(c)) {
+        found.push("¥"); // yen or yuan: the country tells
+    }
     found.sort_unstable();
     found
 }
@@ -1012,15 +1022,21 @@ fn currencies(text: &str) -> Vec<&'static str> {
 /// The upper bound of the posting's own range, in its currency and for its period ("€80,000 - 95,000" -> "95,000 EUR per
 /// year"). None (the owner is asked) when the text does not say one clear yearly or monthly amount.
 fn posting_answer(posting: &str, country: Option<&str>) -> Option<String> {
+    static MILLIONS: Rx = LazyLock::new(|| rx(r"\d\s?(?:m|mio|mln|mn|млн|м)(?!\w)|\bmillions?\b|миллион"));
     let top = salary_top(posting).filter(|top| *top != 0)?;
     let [code] = currencies(posting)[..] else {
         return None;
     };
-    if SHORT_PERIOD.is_match(posting) {
+    if SHORT_PERIOD.is_match(posting) || MILLIONS.is_match(posting) {
         return None;
     }
-    let american = country.is_some_and(|c| c.to_uppercase() == "US");
-    let code = if code == "$" && american { "USD" } else { code };
+    let code = match (code, &*country.unwrap_or("").to_uppercase()) {
+        ("$", "US") => "USD",
+        ("¥", "JP") => "JPY",
+        ("¥", "CN") => "CNY",
+        ("¥", _) => return None,
+        (code, _) => code,
+    };
     // one unit is about a dollar
     let big_unit = ["EUR", "GBP", "USD", "CAD", "AUD", "SGD", "CHF", "$"].contains(&code);
     let period = if MONTHLY.is_match(posting) {
@@ -1030,8 +1046,8 @@ fn posting_answer(posting: &str, country: Option<&str>) -> Option<String> {
     } else {
         return None; // "€10k", "2000 EUR": a bonus, a month, a year?
     };
-    if big_unit && top >= 1_000_000 {
-        return None; // somebody's funding, or two numbers read as one
+    if big_unit && (top >= 1_000_000 || (period == "year" && top < 1_000)) {
+        return None; // somebody's funding, two numbers read as one, or "60-95" that meant thousands
     }
     let top = grouped(top);
     Some(match code {
