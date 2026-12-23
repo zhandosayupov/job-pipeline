@@ -414,9 +414,12 @@ dependencies = [
  "jobpipe-core",
  "jobpipe-services",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha1",
+ "thiserror",
+ "webpki-roots",
 ]
 
 [[package]]
