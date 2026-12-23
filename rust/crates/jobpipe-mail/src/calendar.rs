@@ -6,11 +6,11 @@
 //!   country gives one; the owner approves the draft that contains them.
 //! * An invitation is read for its start, end, title and meeting link, so the interview is recorded and reminded of.
 //!
-//! The iCal parser is small on purpose: VEVENT with DTSTART and DTEND in UTC, with TZID, or all-day. Recurring events
-//! count at their first occurrence only (listed in docs/TODO.md).
+//! The iCal parser is small on purpose: VEVENT with DTSTART and DTEND in UTC, with TZID, or all-day. A recurring event
+//! counts every time it happens; a rule this module does not know counts at its first occurrence only.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -53,6 +53,43 @@ const COUNTRY_TZ: [(&str, &str); 28] = [
     ("AU", "Australia/Sydney"),
 ];
 
+/// Outlook writes its own names for time zones (CLDR windowsZones). An unknown one means the owner's zone.
+const OUTLOOK_ZONES: [(&str, &str); 33] = [
+    ("UTC", "UTC"),
+    ("GMT Standard Time", "Europe/London"),
+    ("Greenwich Standard Time", "Atlantic/Reykjavik"),
+    ("W. Europe Standard Time", "Europe/Berlin"),
+    ("Romance Standard Time", "Europe/Paris"),
+    ("Central Europe Standard Time", "Europe/Budapest"),
+    ("Central European Standard Time", "Europe/Warsaw"),
+    ("GTB Standard Time", "Europe/Bucharest"),
+    ("FLE Standard Time", "Europe/Kiev"),
+    ("E. Europe Standard Time", "Europe/Chisinau"),
+    ("Turkey Standard Time", "Europe/Istanbul"),
+    ("Israel Standard Time", "Asia/Jerusalem"),
+    ("Russian Standard Time", "Europe/Moscow"),
+    ("Arab Standard Time", "Asia/Riyadh"),
+    ("Arabian Standard Time", "Asia/Dubai"),
+    ("Georgian Standard Time", "Asia/Tbilisi"),
+    ("Caucasus Standard Time", "Asia/Yerevan"),
+    ("Ekaterinburg Standard Time", "Asia/Yekaterinburg"),
+    ("West Asia Standard Time", "Asia/Tashkent"),
+    ("Qyzylorda Standard Time", "Asia/Qyzylorda"),
+    ("Central Asia Standard Time", "Asia/Bishkek"),
+    ("India Standard Time", "Asia/Kolkata"),
+    ("N. Central Asia Standard Time", "Asia/Novosibirsk"),
+    ("China Standard Time", "Asia/Shanghai"),
+    ("Singapore Standard Time", "Asia/Singapore"),
+    ("Tokyo Standard Time", "Asia/Tokyo"),
+    ("Korea Standard Time", "Asia/Seoul"),
+    ("AUS Eastern Standard Time", "Australia/Sydney"),
+    ("Eastern Standard Time", "America/New_York"),
+    ("Central Standard Time", "America/Chicago"),
+    ("Mountain Standard Time", "America/Denver"),
+    ("Pacific Standard Time", "America/Los_Angeles"),
+    ("E. South America Standard Time", "America/Sao_Paulo"),
+];
+
 fn rx(pattern: &str) -> PyRegex {
     PyRegex::new(pattern, true).expect("a fixed pattern")
 }
@@ -69,7 +106,7 @@ static BOOKING_LINK: LazyLock<PyRegex> = LazyLock::new(|| {
 });
 static FOLD: LazyLock<PyRegex> = LazyLock::new(|| rx(r"\r?\n[ \t]"));
 static TZID: LazyLock<PyRegex> =
-    LazyLock::new(|| PyRegex::new("TZID=([^;:]+)", false).expect("a fixed pattern"));
+    LazyLock::new(|| PyRegex::new(r#"TZID=("[^"]+"|[^;:]+)"#, false).expect("a fixed pattern"));
 /// `strptime("%Y%m%dT%H%M%S")`: Python also takes a single digit where two are usual ("T1000" is 10:00:00).
 static STAMP: LazyLock<PyRegex> = LazyLock::new(|| {
     rx(
@@ -102,14 +139,19 @@ fn zone(name: &str) -> Result<TimeZone> {
     TimeZone::get(name).map_err(|_| Error::Config(format!("unknown time zone {name:?}")))
 }
 
-/// The zone an event names, None when there is no such zone.
-fn event_zone(name: &str) -> Result<Option<TimeZone>> {
+/// The zone a calendar names: "Europe/Berlin", Outlook's "W. Europe Standard Time", "/example.org/Europe/Berlin".
+fn event_zone(name: &str) -> Option<TimeZone> {
+    let outlook = OUTLOOK_ZONES.iter().find(|(o, _)| *o == name).map(|(_, z)| *z);
+    let tail = name
+        .rmatch_indices('/')
+        .nth(1)
+        .map_or(name, |(at, _)| &name[at + 1..]);
     let odd = |part: &str| matches!(part, "" | "." | "..");
-    if name.split('/').any(odd) || name.contains('\0') {
-        return Err(bad(name)); // Python refuses it, because zones are files there
-    }
-    // names are exact in Python
-    Ok(TimeZone::get(name).ok().filter(|tz| tz.iana_name() == Some(name)))
+    [outlook, Some(name), Some(tail)]
+        .into_iter()
+        .flatten()
+        .filter(|n| !n.split('/').any(odd) && !n.contains('\0'))
+        .find_map(|n| TimeZone::get(n).ok().filter(|tz| tz.iana_name() == Some(n))) // names are exact in Python
 }
 
 /// A wall clock time in a zone. When the clock jumps, both languages take the offset from before the jump.
@@ -151,20 +193,25 @@ fn stamp(value: &str, end: &str) -> Result<DateTime> {
     read().ok_or_else(|| bad(value))
 }
 
-fn date_time(value: &str, params: &str, default_tz: &str) -> Result<Timestamp> {
+/// A date as it is written: on the clock of its own zone, where a repeating rule counts days.
+fn own(value: &str, params: &str, default: &TimeZone) -> Result<(DateTime, TimeZone)> {
     if value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit()) {
-        let midnight = stamp(&format!("{value}T000000"), "")?; // all-day
-        return moment(midnight, zone(default_tz)?);
+        return Ok((stamp(&format!("{value}T000000"), "")?, default.clone())); // all-day
     }
     if value.ends_with('Z') {
-        return moment(stamp(value, "Z")?, TimeZone::UTC);
+        return Ok((stamp(value, "Z")?, TimeZone::UTC));
     }
-    let named = match TZID.first_groups(params).next() {
-        Some(name) => event_zone(name.trim_matches('"'))?,
-        None => None,
-    };
-    let tz = named.map_or_else(|| zone(default_tz), Ok)?;
-    moment(stamp(pystr::head(value, 15), "")?, tz)
+    let named = TZID.first_groups(params).next();
+    let tz = named.and_then(|name| event_zone(name.trim_matches('"')));
+    Ok((
+        stamp(pystr::head(value, 15), "")?,
+        tz.unwrap_or_else(|| default.clone()),
+    ))
+}
+
+fn date_time(value: &str, params: &str, default: &TimeZone) -> Result<Timestamp> {
+    let (at, tz) = own(value, params, default)?;
+    moment(at, tz)
 }
 
 fn text(v: &str) -> String {
@@ -176,53 +223,83 @@ fn text(v: &str) -> String {
     strip(&v).to_owned()
 }
 
-/// The events of a calendar, without the cancelled ones. A date that makes no sense is an error for all of them.
+/// A VEVENT with what repeats it.
+struct Raw {
+    event: Event,
+    begins: (DateTime, TimeZone),
+    rule: String,
+    /// EXDATE
+    skipped: Vec<Timestamp>,
+    /// RECURRENCE-ID: this one replaces that occurrence.
+    moved: Option<Timestamp>,
+}
+
+/// The lines of the VEVENT that is open: a value and its parameters.
+#[derive(Default)]
+struct Fields<'a> {
+    one: HashMap<&'a str, (&'a str, &'a str)>,
+    skipped: Vec<(&'a str, &'a str)>,
+}
+
+/// The events of a calendar, without the cancelled ones, a recurring one once. A date that makes no sense is an error
+/// for all of them.
 pub fn parse_ics(ics: &str, default_tz: &str) -> Result<Vec<Event>> {
+    Ok(read(ics, default_tz)?.into_iter().map(|r| r.event).collect())
+}
+
+fn read(ics: &str, default_tz: &str) -> Result<Vec<Raw>> {
+    let default = zone(default_tz)?;
     let mut events = Vec::new();
     let unfolded = FOLD.replace(ics, "");
-    // name -> value and parameters, of the event that is open
-    let mut open: Option<HashMap<&str, (&str, &str)>> = None;
+    let mut open: Option<Fields> = None;
     for line in splitlines(&unfolded) {
         if line == "BEGIN:VEVENT" {
-            open = Some(HashMap::new());
+            open = Some(Fields::default());
             continue;
         }
         let Some(fields) = &mut open else { continue };
         if line == "END:VEVENT" {
-            events.extend(event(fields, default_tz)?);
+            events.extend(event(fields, &default)?);
             open = None;
         } else if let Some((head, value)) = line.split_once(':') {
             let (name, params) = head.split_once(';').unwrap_or((head, ""));
             match name {
-                "DTSTART" | "DTEND" => fields.insert(name, (strip(value), params)),
-                "SUMMARY" | "LOCATION" | "DESCRIPTION" | "UID" | "STATUS" => {
-                    fields.insert(name, (value, params))
+                "EXDATE" => {
+                    let days = value.split(',').map(strip).filter(|v| !v.is_empty());
+                    fields.skipped.extend(days.map(|v| (v, params)));
                 }
-                _ => None,
-            };
+                "DTSTART" | "DTEND" | "RRULE" | "RECURRENCE-ID" => {
+                    fields.one.insert(name, (strip(value), params));
+                }
+                "SUMMARY" | "LOCATION" | "DESCRIPTION" | "UID" | "STATUS" => {
+                    fields.one.insert(name, (value, params));
+                }
+                _ => {}
+            }
         }
     }
     Ok(events)
 }
 
-fn event(fields: &HashMap<&str, (&str, &str)>, default_tz: &str) -> Result<Option<Event>> {
-    let get = |name: &str| fields.get(name).map_or("", |(v, _)| *v);
-    let Some((start, params)) = fields.get("DTSTART") else {
+fn event(fields: &Fields, default: &TimeZone) -> Result<Option<Raw>> {
+    let get = |name: &str| fields.one.get(name).map_or("", |(v, _)| *v);
+    let Some((start, params)) = fields.one.get("DTSTART") else {
         return Ok(None);
     };
     if get("STATUS").to_uppercase() == "CANCELLED" {
         return Ok(None);
     }
-    let start = date_time(start, params, default_tz)?;
-    let end = match fields.get("DTEND") {
-        Some((end, params)) => date_time(end, params, default_tz)?,
+    let begins = own(start, params, default)?;
+    let start = moment(begins.0, begins.1.clone())?;
+    let end = match fields.one.get("DTEND") {
+        Some((end, params)) => date_time(end, params, default)?,
         None => start
             .checked_add(SignedDuration::from_hours(1))
             .map_err(|_| bad("an endless event"))?,
     };
     let location = text(get("LOCATION"));
     let link = |s: &str| MEETING_LINK.find(s).map(|(a, b)| s[a..b].to_owned());
-    Ok(Some(Event {
+    let event = Event {
         start,
         end,
         summary: text(get("SUMMARY")),
@@ -231,7 +308,228 @@ fn event(fields: &HashMap<&str, (&str, &str)>, default_tz: &str) -> Result<Optio
             .unwrap_or_default(),
         location,
         uid: get("UID").to_owned(),
+    };
+    let day = |(value, params): &(&str, &str)| date_time(value, params, default);
+    Ok(Some(Raw {
+        event,
+        begins,
+        rule: get("RRULE").to_owned(),
+        skipped: fields.skipped.iter().map(day).collect::<Result<_>>()?,
+        moved: fields.one.get("RECURRENCE-ID").map(day).transpose()?,
     }))
+}
+
+// --- recurring events (RFC 5545, the rules calendars write) ----------------------------------------------------------
+
+const DAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+const RULE_PARTS: [&str; 8] = [
+    "FREQ",
+    "INTERVAL",
+    "COUNT",
+    "UNTIL",
+    "BYDAY",
+    "BYMONTHDAY",
+    "BYMONTH",
+    "WKST",
+];
+/// A rule is followed this long from its first day.
+const MAX_YEARS: i32 = 20;
+static BY_DAY: LazyLock<PyRegex> = LazyLock::new(|| {
+    PyRegex::new(r"\A([+-]?[0-9]+)?(MO|TU|WE|TH|FR|SA|SU)\z", false).expect("a fixed pattern")
+});
+
+#[derive(Clone, Copy)]
+enum Freq {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+/// The days a rule falls on.
+struct Rule {
+    freq: Freq,
+    every: i64,
+    /// Which one of the month (from its end when negative) and the weekday from Monday.
+    by_day: Vec<(Option<i64>, i8)>,
+    by_date: Vec<i64>,
+    first: Date,
+}
+
+fn days_between(from: Date, to: Date) -> i64 {
+    i64::from((to - from).get_days())
+}
+
+impl Rule {
+    /// None for a rule this module does not know.
+    fn new(parts: &HashMap<&str, &str>, first: Date) -> Option<Self> {
+        let list = |name| {
+            let all: &str = parts.get(name).copied().unwrap_or_default();
+            all.split(',').filter(|d| !d.is_empty())
+        };
+        let every = parts.get("INTERVAL").map_or(Some(1), |n| strip(n).parse().ok())?;
+        let by_day = |d: &str| {
+            let groups = BY_DAY.captures_iter(d).next()?;
+            let part = |i: usize| groups.get(i).copied().flatten().map(|(a, b)| &d[a..b]);
+            let weekday = DAYS.iter().position(|name| Some(*name) == part(2))?;
+            Some((
+                part(1)
+                    .map(|n| n.parse().ok())
+                    .map_or(Some(None), |n| n.map(Some))?,
+                weekday as i8,
+            ))
+        };
+        let by_day: Vec<(Option<i64>, i8)> = list("BYDAY").map(by_day).collect::<Option<_>>()?;
+        let by_date: Vec<i64> = list("BYMONTHDAY")
+            .map(|d| strip(d).parse().ok())
+            .collect::<Option<_>>()?;
+        let freq = match *parts.get("FREQ")? {
+            "DAILY" => Freq::Daily,
+            "WEEKLY" => Freq::Weekly,
+            "MONTHLY" => Freq::Monthly,
+            "YEARLY" => Freq::Yearly,
+            _ => return None,
+        };
+        let monthly = matches!(freq, Freq::Monthly);
+        let yearly = matches!(freq, Freq::Yearly);
+        let unknown = parts.keys().any(|k| !RULE_PARTS.contains(k))
+            || every < 1
+            || parts.get("WKST").is_some_and(|d| *d != "MO")
+            || (!by_day.is_empty() && !by_date.is_empty())
+            || (!monthly && (!by_date.is_empty() || by_day.iter().any(|(nth, _)| nth.is_some())))
+            || (yearly && !by_day.is_empty())
+            || parts
+                .get("BYMONTH")
+                .is_some_and(|m| !yearly || *m != first.month().to_string());
+        (!unknown).then_some(Self {
+            freq,
+            every,
+            by_day,
+            by_date,
+            first,
+        })
+    }
+
+    fn fits(&self, d: Date) -> bool {
+        let weekday = d.weekday().to_monday_zero_offset();
+        let on_weekday = || self.by_day.iter().any(|(_, w)| *w == weekday);
+        let first = self.first;
+        match self.freq {
+            Freq::Daily => {
+                days_between(first, d) % self.every == 0 && (self.by_day.is_empty() || on_weekday())
+            }
+            Freq::Weekly => {
+                let offset = i64::from(first.weekday().to_monday_zero_offset());
+                let same_day = if self.by_day.is_empty() {
+                    d.weekday() == first.weekday()
+                } else {
+                    on_weekday()
+                };
+                (days_between(first, d) + offset) / 7 % self.every == 0 && same_day
+            }
+            Freq::Monthly => {
+                let months = (i64::from(d.year()) - i64::from(first.year())) * 12 + i64::from(d.month())
+                    - i64::from(first.month());
+                months % self.every == 0 && self.in_month(d, weekday)
+            }
+            Freq::Yearly => {
+                (i64::from(d.year()) - i64::from(first.year())) % self.every == 0
+                    && (d.month(), d.day()) == (first.month(), first.day())
+            }
+        }
+    }
+
+    fn in_month(&self, d: Date, weekday: i8) -> bool {
+        let (day, last) = (i64::from(d.day()), i64::from(d.days_in_month()));
+        if !self.by_date.is_empty() {
+            return self.by_date.iter().any(|n| *n == day || *n == day - last - 1);
+        }
+        if self.by_day.is_empty() {
+            return d.day() == self.first.day();
+        }
+        let (nth, from_end) = ((day - 1) / 7 + 1, -((last - day) / 7 + 1));
+        let fits = |n: &Option<i64>| n.is_none_or(|n| n == nth || n == from_end);
+        self.by_day.iter().any(|(n, w)| *w == weekday && fits(n))
+    }
+}
+
+/// The rule of an event, how many times it happens and when it ends. None when it is not understood.
+fn rule_of(raw: &Raw) -> Option<(Rule, Option<i64>, Option<Timestamp>)> {
+    let text = raw.rule.to_uppercase();
+    let parts = text
+        .split(';')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split_once('='));
+    let parts: HashMap<&str, &str> = parts.collect::<Option<_>>()?;
+    let count: i64 = parts.get("COUNT").map_or(Some(0), |n| strip(n).parse().ok())?;
+    let rule = Rule::new(&parts, raw.begins.0.date())?;
+    let mut stop = parts.get("UNTIL").map(|t| date_time(t, "", &raw.begins.1).ok());
+    if parts.get("UNTIL").is_some_and(|t| !t.contains('T')) {
+        let a_day = SignedDuration::from_hours(24) - SignedDuration::from_secs(1); // the whole of it
+        stop = stop.map(|t| t?.saturating_add(a_day).ok());
+    }
+    let stop = match stop {
+        Some(t) => Some(t?),
+        None => None,
+    };
+    Some((rule, Some(count).filter(|n| *n != 0), stop))
+}
+
+/// The starts of a recurring event that touch [since, until].
+fn occurrences(raw: &Raw, since: Timestamp, until: Timestamp) -> Result<Vec<Timestamp>> {
+    let Some((rule, mut left, stop)) = rule_of(raw) else {
+        return Ok(vec![raw.event.start]);
+    };
+    let length = raw.event.end.duration_since(raw.event.start);
+    let (first, zone) = (raw.begins.0.date(), &raw.begins.1);
+    let (mut out, mut day) = (Vec::new(), first);
+    for _ in 0..=MAX_YEARS * 366 {
+        // the first day counts whether the rule falls on it or not (RFC 5545)
+        if day == first || rule.fits(day) {
+            let start = moment(day.to_datetime(raw.begins.0.time()), zone.clone())?;
+            if start > until || stop.is_some_and(|s| start > s) {
+                break;
+            }
+            if start.duration_since(since) >= -length {
+                out.push(start);
+            }
+            left = left.map(|n| n - 1);
+            if left == Some(0) {
+                break;
+            }
+        }
+        day = day.checked_add(1.day()).map_err(|_| bad("the end of time"))?;
+    }
+    Ok(out)
+}
+
+/// Every event of a calendar as it happens: a recurring one as many times as it falls between the two moments.
+pub fn busy_times(ics: &str, tz: &str, since: Timestamp, until: Timestamp) -> Result<Vec<Event>> {
+    let raws = read(ics, tz)?;
+    let moved: HashSet<(&str, Timestamp)> = raws
+        .iter()
+        .filter_map(|r| Some((r.event.uid.as_str(), r.moved?)))
+        .collect();
+    let mut out = Vec::new();
+    for r in &raws {
+        if r.rule.is_empty() || r.moved.is_some() {
+            out.push(r.event.clone());
+            continue;
+        }
+        let length = r.event.end.duration_since(r.event.start);
+        for start in occurrences(r, since, until)? {
+            if r.skipped.contains(&start) || moved.contains(&(r.event.uid.as_str(), start)) {
+                continue;
+            }
+            let end = start.checked_add(length).map_err(|_| bad("an endless event"))?;
+            out.push(Event {
+                start,
+                end,
+                ..r.event.clone()
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// When interviews may be proposed.
@@ -358,6 +656,8 @@ pub fn booking_links(text: &str, links: &[(String, String)]) -> Vec<String> {
 
 /// How long a loaded calendar is used.
 const FRESH: Duration = Duration::from_secs(600);
+/// Days ahead a calendar is read for: slots are looked for at most 14 working days ahead.
+const BUSY_DAYS: i64 = 40;
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// Calendars are far smaller. A longer one would be cut, and times that were cut off would look free.
 const MAX_CALENDAR: u64 = 16 * 1024 * 1024;
@@ -378,7 +678,7 @@ impl<'a> BusyCalendar<'a> {
 
     /// None when there is no address or the calendar cannot be read: then the draft keeps its placeholder, because
     /// times that were not checked are never proposed.
-    pub fn load(&self, url: Option<&str>, tz: &str) -> Result<Option<Vec<Event>>> {
+    pub fn load(&self, url: Option<&str>, tz: &str, now: Timestamp) -> Result<Option<Vec<Event>>> {
         let Some(url) = url.filter(|u| !u.is_empty()) else {
             return Ok(None);
         };
@@ -404,7 +704,8 @@ impl<'a> BusyCalendar<'a> {
         else {
             return Ok(None);
         };
-        let events = parse_ics(&ics, tz)?;
+        let day = |n| SignedDuration::from_hours(24 * n);
+        let events = busy_times(&ics, tz, now - day(1), now + day(BUSY_DAYS))?;
         self.cache
             .borrow_mut()
             .insert(url.to_owned(), (Instant::now(), events.clone()));
@@ -420,7 +721,7 @@ impl<'a> BusyCalendar<'a> {
         country: Option<&str>,
         lang: &str,
     ) -> Result<Option<Vec<String>>> {
-        let Some(busy) = self.load(url, tz)? else {
+        let Some(busy) = self.load(url, tz, now)? else {
             return Ok(None);
         };
         let rules = SlotRules::default();

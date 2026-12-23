@@ -300,7 +300,6 @@ def parsed(raw: bytes) -> dict | None:
         return None
     out = {k: getattr(m, k) for k in ("ext_id", "ts", "from_addr", "from_name", "to", "subject", "text", "links",
                                       "in_reply_to", "references", "invites", "auto")}
-    out["ext_id"] = re.sub(r"^<no-id-.*", "<no-id>", out["ext_id"])
     return {k: v for k, v in out.items() if v}
 
 
@@ -400,6 +399,7 @@ ICS_TIMES = ["20261208T100000Z", "20261208T100000", "20261208", "20261208T1000Z"
              "20261308T100000Z", "2026-12-08", "20261208T100000Zz", "20261208Z", "202612 8T100000"]
 ICS_ZONES = ["", "", ";TZID=Europe/Berlin", ";TZID=\"America/New_York\"", ";TZID=W. Europe Standard Time",
              ";TZID=/x/Europe/Berlin", ";VALUE=DATE", ";TZID=europe/berlin", ";VALUE=DATE-TIME;TZID=Asia/Almaty",
+             ";TZID=\"Eastern Standard Time\"", ";TZID=Europe", ";TZID=x/../UTC", ";TZID=/Asia/Tokyo",
              ";TZID=UTC", ";TZID=Etc/GMT+5", ";TZID=Europe//Berlin", ";TZID=Asia/Kolkata", ";TZID=Nowhere"]
 ICS_LINES = ["SUMMARY:Interview\\, round 1", "SUMMARY;LANGUAGE=ru:Собеседование\\nв Acme ",
              "LOCATION:https://meet.google.com/abc-defg-hij", "LOCATION:Room 5",
@@ -407,6 +407,37 @@ ICS_LINES = ["SUMMARY:Interview\\, round 1", "SUMMARY;LANGUAGE=ru:Собесед
              "DESCRIPTION:Long te\r\n xt with https://teams.micro\r\n\tsoft.com/l/1\\nnext", "UID:u1@example.com",
              "UID:", "STATUS:CONFIRMED", "STATUS:cancelled", "STATUS:CANCELLED ", "RRULE:FREQ=WEEKLY;COUNT=5",
              "summary:lower", "BEGIN:VALARM", "END:VALARM", "no colon", "X-A:b", "SUMMARY:a\\\\nb\\;c"]
+
+
+RULE_DAYS = ["MO", "TU,TH", "MO,TU,WE,TH,FR", "SU", "2TU", "-1FR", "+1MO,3WE", "5SA", "XX", "0MO", "", "MO,,WE"]
+
+
+def a_rule(r: random.Random) -> list[str]:
+    """RRULE, EXDATE and RECURRENCE-ID lines: mostly what calendars write, sometimes nonsense."""
+    freq = r.choice(["DAILY", "WEEKLY", "WEEKLY", "WEEKLY", "MONTHLY", "MONTHLY", "YEARLY", "HOURLY", "weekly"])
+    parts = [f"FREQ={freq}"]
+    for odds, name, values in (
+            (0.4, "INTERVAL", ["1", "2", "3", "6", "0", "-1", "x", " 2"]),
+            (0.5, "BYDAY", RULE_DAYS[:4] if freq.upper() == "WEEKLY" and r.random() < 0.8 else RULE_DAYS),
+            (0.2, "BYMONTHDAY", ["1", "8", "31", "-1", "5,20", "a"]), (0.1, "BYMONTH", ["12", "3", "12,3"]),
+            (0.2, "WKST", ["MO", "MO", "SU"]), (0.04, "BYSETPOS", ["1"]),
+            (0.3, "COUNT", ["1", "2", "5", "40", "0", "-2", "many"]),
+            (0.3, "UNTIL", ["20261220T100000Z", "20261215", "20270105T000000", "20200101", "20271231T235959Z",
+                            "soon"])):
+        if r.random() < odds:
+            parts.append(f"{name}={r.choice(values)}")
+    r.shuffle(parts)
+    lines = ["RRULE:" + ";".join(parts) + r.choice(["", "", "", ";", ";X"])]
+    if r.random() < 0.3:
+        lines.append(r.choice(["EXDATE:20261215T100000Z", "EXDATE;TZID=Europe/Berlin:20261215T100000,20261222T100000",
+                               "EXDATE:20261209T100000Z,,20261210T100000Z", "EXDATE;VALUE=DATE:20261215"]))
+    if r.random() < 0.15:
+        lines.append(r.choice(["RECURRENCE-ID:20261215T100000Z", "RECURRENCE-ID;TZID=Europe/Berlin:20261215T100000"]))
+    return lines
+
+
+OLD_TIMES = ["20250106T100000", "20230315T090000Z", "20261101T100000Z", "20240131", "20260228T093000",
+             "20240229T080000", "20040105T100000Z", "20261110T233000"]
 
 
 def mail_iso(t: datetime) -> str:
@@ -423,6 +454,12 @@ def an_ics(r: random.Random) -> dict:
                 zone = r.choice(ICS_ZONES[:5] if good else ICS_ZONES)
                 time = r.choice(ICS_TIMES[:6] if good else ICS_TIMES)
                 lines.append(f"{name}{zone}:{time}")
+        if r.random() < 0.6:
+            lines = [x for x in lines if not x.startswith(("DTSTART", "DTEND")) or r.random() < 0.1]
+            zone, time = r.choice(ICS_ZONES[:5]), r.choice(OLD_TIMES + ICS_TIMES[:4])
+            hour = f"T{r.randint(10, 23)}3000" if "T" in time else ""
+            lines += [f"DTSTART{zone}:{time}", f"DTEND{zone}:{time[:8]}{hour}{'Z' if time.endswith('Z') else ''}"]
+            lines += a_rule(r)
         r.shuffle(lines)
         out += ["BEGIN:VEVENT", *lines, r.choice(["END:VEVENT"] * 9 + [""])]
     text = r.choice(["\r\n", "\n"]).join([*out, "END:VCALENDAR", ""])
@@ -432,7 +469,13 @@ def an_ics(r: random.Random) -> dict:
                 for e in cal.parse_ics(text, tz)]
     except Exception:
         want = None
-    return {"ics": text, "tz": tz, "want": want}
+    since = datetime(2026, r.choice([3, 10, 12]), r.randint(1, 28), 6, 30, tzinfo=UTC)
+    try:
+        busy = [[mail_iso(e.start), mail_iso(e.end), e.uid]
+                for e in cal.busy_times(text, tz, since, since + timedelta(days=40))]
+    except Exception:
+        busy = None
+    return {"ics": text, "tz": tz, "want": want, "since": mail_iso(since), "busy": busy}
 
 
 def some_slots(r: random.Random) -> dict:

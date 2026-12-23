@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use jobpipe_mail::calendar::{self, Event, SlotRules};
 use jobpipe_mail::imap::parse_list;
 use jobpipe_mail::mail::{
@@ -100,13 +100,8 @@ fn mail() {
     let mut d = Diff(0, 0);
     for case in golden("mail") {
         let got = parse_email(&raw(&case["raw"]), None, 400, now()).map_or(Value::Null, |m| {
-            let ext_id = if m.ext_id.starts_with("<no-id-") {
-                "<no-id>".into()
-            } else {
-                m.ext_id
-            };
             compact(json!({
-                "ext_id": ext_id, "ts": m.ts, "from_addr": m.from_addr, "from_name": m.from_name, "to": m.to,
+                "ext_id": m.ext_id, "ts": m.ts, "from_addr": m.from_addr, "from_name": m.from_name, "to": m.to,
                 "subject": m.subject, "text": m.text, "links": m.links, "in_reply_to": m.in_reply_to,
                 "references": m.references, "invites": m.invites, "auto": m.auto,
             }))
@@ -243,7 +238,14 @@ fn invitations() {
             };
             events.iter().map(event).collect()
         });
-        d.check(&case, got, case["want"].clone());
+        let since = at(s(&case, "since"));
+        let until = since + SignedDuration::from_hours(24 * 40);
+        let busy = calendar::busy_times(s(&case, "ics"), s(&case, "tz"), since, until);
+        let busy = busy.map_or(Value::Null, |events| {
+            let event = |e: &Event| json!([seconds(e.start), seconds(e.end), e.uid]);
+            events.iter().map(event).collect()
+        });
+        d.check(&case, json!([got, busy]), json!([case["want"], case["busy"]]));
     }
     d.done();
 }

@@ -301,7 +301,7 @@ fn booking_pages_and_the_secret_calendar() {
     let url = Some("https://cal.example/secret.ics");
     let web = FakeTransport::default().on("cal.example", 200, "text/calendar", &fixture("busy.ics"));
     let calendar = BusyCalendar::new(&web);
-    assert_eq!(calendar.load(url, ALMATY).unwrap().unwrap().len(), 3);
+    assert_eq!(calendar.load(url, ALMATY, at(NOW)).unwrap().unwrap().len(), 3);
     let lines = calendar
         .slot_lines(url, at(NOW), ALMATY, Some("DE"), "en")
         .unwrap()
@@ -311,7 +311,7 @@ fn booking_pages_and_the_secret_calendar() {
 
     // times that could not be checked are never proposed
     web.set("cal.example", Ok((404, "", b"")));
-    assert_eq!(BusyCalendar::new(&web).load(url, ALMATY).unwrap(), None);
+    assert_eq!(BusyCalendar::new(&web).load(url, ALMATY, at(NOW)).unwrap(), None);
     web.set("cal.example", Err("timeout"));
     assert_eq!(
         BusyCalendar::new(&web)
@@ -319,7 +319,7 @@ fn booking_pages_and_the_secret_calendar() {
             .unwrap(),
         None
     );
-    assert_eq!(calendar.load(None, ALMATY).unwrap(), None);
+    assert_eq!(calendar.load(None, ALMATY, at(NOW)).unwrap(), None);
 }
 
 // --- triage
@@ -463,4 +463,44 @@ fn the_llm_is_asked_only_when_the_rules_cannot_tell() {
             .by,
         "fallback"
     );
+}
+
+fn starts(ics: &str, days: i64) -> Vec<String> {
+    let since = at("2026-12-01T00:00:00Z");
+    let until = since + jiff::SignedDuration::from_hours(24 * days);
+    let events = jobpipe_mail::calendar::busy_times(ics, ALMATY, since, until).unwrap();
+    events.iter().map(|e| e.start.to_string()).collect()
+}
+
+#[test]
+fn a_recurring_event_is_busy_every_time_except_where_it_was_moved_or_dropped() {
+    let ics = "BEGIN:VEVENT\nUID:s\nDTSTART;TZID=Europe/Berlin:20261019T100000\n\
+        DTEND;TZID=Europe/Berlin:20261019T103000\nRRULE:FREQ=WEEKLY\nEXDATE;TZID=Europe/Berlin:20261214T100000\n\
+        END:VEVENT\nBEGIN:VEVENT\nUID:s\nRECURRENCE-ID;TZID=Europe/Berlin:20261221T100000\n\
+        DTSTART;TZID=Europe/Berlin:20261222T150000\nEND:VEVENT\n";
+    // the hour in Berlin stays, whatever its clock did in October
+    let want = [
+        "2026-12-07T09:00:00Z",
+        "2026-12-28T09:00:00Z",
+        "2026-12-22T14:00:00Z",
+    ];
+    assert_eq!(starts(ics, 30), want);
+}
+
+#[test]
+fn an_event_is_read_in_the_zone_it_names() {
+    let start = |zone: &str| {
+        let ics = format!("BEGIN:VEVENT\nUID:z\nDTSTART;TZID={zone}:20261201T100000\nEND:VEVENT\n");
+        parse_ics(&ics, ALMATY).unwrap()[0].start.to_string()
+    };
+    for (zone, hour) in [
+        ("W. Europe Standard Time", "09"),
+        ("\"Eastern Standard Time\"", "15"),
+        ("/example.org/Europe/Berlin", "09"),
+        ("Europe/Berlin", "09"),
+        ("/x/../../etc", "05"),
+        ("Nowhere Time", "05"),
+    ] {
+        assert_eq!(start(zone), format!("2026-12-01T{hour}:00:00Z"), "{zone}");
+    }
 }
