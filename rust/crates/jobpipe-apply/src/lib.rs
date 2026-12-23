@@ -14,6 +14,7 @@ pub mod protect;
 pub mod questions;
 pub mod render;
 pub mod status;
+pub mod tailor;
 pub mod truth;
 
 use jobpipe_core::pystr::PyRegex;
