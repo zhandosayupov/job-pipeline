@@ -338,6 +338,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobpipe-apply"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "jobpipe-collect",
+ "jobpipe-core",
+ "jobpipe-services",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+]
+
+[[package]]
 name = "jobpipe-cli"
 version = "0.1.0"
 dependencies = [
@@ -377,6 +391,20 @@ dependencies = [
  "thiserror",
  "unicode-properties",
  "ureq",
+]
+
+[[package]]
+name = "jobpipe-mail"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "jobpipe-collect",
+ "jobpipe-core",
+ "jobpipe-services",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1",
 ]
 
 [[package]]

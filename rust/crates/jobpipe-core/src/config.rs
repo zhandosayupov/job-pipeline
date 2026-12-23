@@ -1,8 +1,7 @@
 //! Configuration (`config/settings.py`): the YAML files in `$JOBPIPE_HOME/config` plus secrets.env. Only the parts the
 //! ported commands use.
 //!
-//! Files ported in full refuse unknown keys, as Python does. `settings.yaml` and `policy.yaml` are read in part:
-//! Python validates the rest of them.
+//! Unknown keys are refused, as in Python.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -224,7 +223,95 @@ impl Default for SelfcheckCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
+pub struct TailorCfg {
+    /// Drafts per `run tailor`.
+    pub per_run: usize,
+    /// Whether the LLM picks the CV bullets; if not, they are ranked by overlap with the job.
+    pub llm_plan: bool,
+}
+
+impl Default for TailorCfg {
+    fn default() -> Self {
+        Self {
+            per_run: 10,
+            llm_plan: true,
+        }
+    }
+}
+
+/// Where the bot listens: /healthz, the worker API and the Mini App.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ListenCfg {
+    pub host: String,
+    pub port: u16,
+}
+
+impl Default for ListenCfg {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 8080,
+        }
+    }
+}
+
+/// Gmail over IMAP (ADR 0010) and recruiter messages from the Telegram userbot.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboxCfg {
+    /// The mailbox to read; by default the e-mail in kb/profile.yaml.
+    pub gmail_user: Option<String>,
+    pub imap_host: String,
+    /// The first run reads this far back, never the whole mailbox.
+    pub first_run_days: i64,
+    pub max_per_run: usize,
+    pub body_chars: usize,
+    pub ghosted_after_days: i64,
+    /// Senders whose mail is a job alert, matched on the address or domain.
+    pub alert_senders: Vec<String>,
+    /// Domains of hiring platforms: their mail is always job-related.
+    pub ats_domains: Vec<String>,
+    pub ignore_senders: Vec<String>,
+}
+
+impl Default for InboxCfg {
+    fn default() -> Self {
+        let list = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect();
+        Self {
+            gmail_user: None,
+            imap_host: "imap.gmail.com".into(),
+            first_run_days: 14,
+            max_per_run: 200,
+            body_chars: 6000,
+            ghosted_after_days: 21,
+            alert_senders: list(&["hh.kz", "hh.ru", "jobalerts-noreply@linkedin.com"]),
+            ats_domains: list(&[
+                "greenhouse.io",
+                "greenhouse-mail.io",
+                "lever.co",
+                "hire.lever.co",
+                "ashbyhq.com",
+                "workablemail.com",
+                "smartrecruiters.com",
+                "myworkday.com",
+                "hh.kz",
+                "hh.ru",
+                "linkedin.com",
+                "teamtailor.com",
+                "recruitee.com",
+                "breezy.hr",
+                "jobvite.com",
+                "icims.com",
+            ]),
+            ignore_senders: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub timezone: String,
     pub telegram: TelegramCfg,
@@ -233,6 +320,9 @@ pub struct Settings {
     pub retention: RetentionCfg,
     pub backup: BackupCfg,
     pub label: LabelCfg,
+    pub tailor: TailorCfg,
+    pub http: ListenCfg,
+    pub inbox: InboxCfg,
     pub selfcheck: SelfcheckCfg,
     pub log_level: String,
 }
@@ -274,22 +364,157 @@ impl Default for Settings {
             retention: RetentionCfg::default(),
             backup: BackupCfg::default(),
             label: LabelCfg::default(),
+            tailor: TailorCfg::default(),
+            http: ListenCfg::default(),
+            inbox: InboxCfg::default(),
             selfcheck: SelfcheckCfg::default(),
             log_level: "INFO".into(),
         }
     }
 }
 
+/// L0: tell the owner. L1: a draft and the owner's Approve. L2: act, then report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub enum Level {
+    L0,
+    L1,
+    L2,
+}
+
+/// How a form answers a sensitive topic (ADR 0016).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerMode {
+    /// Always an approval card.
+    Ask,
+    /// The verbatim entry of kb/answers.yaml, else a card.
+    Preapproved,
+    /// From the salary range the employer published, else a card.
+    PostingRange,
+    /// From `work_authorized_countries` and the job's country; an unknown country is a card.
+    WorkAuthorization,
+    /// The owner's floor, or the posting's upper bound when it is higher.
+    SalaryRule,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownCountry {
+    Ask,
+    NeedsSponsorship,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SimilarRoles {
+    Ask,
+    Allow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interrupted {
+    Ask,
+    Retry,
+}
+
+/// At most `max` applications in `days`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompanyCap {
+    pub max: i64,
+    pub days: i64,
+}
+
+/// Autonomy per action (ADR 0016). The reasons for the numbers stand in `config/settings.py: PolicyCfg`.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Policy {
+    /// `apply`, `reply`, `email_draft`.
+    pub autonomy: HashMap<String, Level>,
+    /// Applications per platform per day; the rest waits for tomorrow.
+    pub daily_caps: HashMap<String, i64>,
+    /// By company name in lower case; `default` is for every other company.
+    pub company_caps: HashMap<String, CompanyCap>,
+    /// Messages touching these never go out without Approve, whatever the level.
+    pub sensitive_topics: Vec<String>,
+    /// How a form answers each sensitive topic; `default` is for the topics not named.
+    pub sensitive_answers: HashMap<String, AnswerMode>,
     pub work_authorized_countries: Vec<String>,
+    /// Experience the KB does not hold: `ask` leaves it to the owner, `no` answers No (ADR 0033).
+    pub absent_experience: String,
+    pub question_llm_max_fails: i64,
+    pub salary_floor_usd_year: i64,
+    /// Here only the posting's upper bound is used; without a range the owner is asked.
+    pub salary_market_countries: Vec<String>,
+    pub auto_approve_min_score: Option<i64>,
+    pub auto_approve_per_run: usize,
+    pub visa_when_country_unknown: UnknownCountry,
+    pub similar_roles: SimilarRoles,
+    pub interrupted_submits: Interrupted,
+    pub approval_cards: bool,
+    pub l2_min_clean_approvals: i64,
+    pub require_cv_approval: bool,
+    pub apply_platforms: Vec<String>,
 }
 
 impl Default for Policy {
     fn default() -> Self {
+        let list = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect();
+        let cap = |name: &str, max, days| (name.to_owned(), CompanyCap { max, days });
+        let answer = |topic: &str, mode| (topic.to_owned(), mode);
         Self {
-            work_authorized_countries: ["KZ", "AM", "KG", "BY", "RU"].map(String::from).to_vec(),
+            autonomy: HashMap::from([
+                ("apply".into(), Level::L2),
+                ("reply".into(), Level::L1),
+                ("email_draft".into(), Level::L1),
+            ]),
+            daily_caps: [
+                ("hh", 20),
+                ("greenhouse", 10),
+                ("lever", 10),
+                ("ashby", 10),
+                ("generic", 10),
+            ]
+            .map(|(k, v)| (k.to_owned(), v))
+            .into(),
+            company_caps: HashMap::from([
+                cap("openai", 5, 180),
+                cap("ramp", 2, 60),
+                cap("anthropic", 5, 180),
+                cap("default", 5, 180),
+            ]),
+            sensitive_topics: list(&[
+                "compensation",
+                "start_date",
+                "notice_period",
+                "visa",
+                "citizenship",
+                "reason_for_leaving",
+                "references",
+                "interview_scheduling",
+                "offer",
+            ]),
+            sensitive_answers: HashMap::from([
+                answer("compensation", AnswerMode::Ask),
+                answer("visa", AnswerMode::WorkAuthorization),
+                answer("citizenship", AnswerMode::WorkAuthorization),
+                answer("default", AnswerMode::Preapproved),
+            ]),
+            work_authorized_countries: list(&["KZ", "AM", "KG", "BY", "RU"]),
+            absent_experience: "ask".into(),
+            question_llm_max_fails: 2,
+            salary_floor_usd_year: 200_000,
+            salary_market_countries: list(&["KZ"]),
+            auto_approve_min_score: None,
+            auto_approve_per_run: 10,
+            visa_when_country_unknown: UnknownCountry::Ask,
+            similar_roles: SimilarRoles::Ask,
+            interrupted_submits: Interrupted::Ask,
+            approval_cards: true,
+            l2_min_clean_approvals: 20,
+            require_cv_approval: true,
+            apply_platforms: list(&["greenhouse", "lever", "ashby", "hh", "generic", "email"]),
         }
     }
 }
@@ -700,6 +925,8 @@ impl Secrets {
 }
 
 pub struct Config {
+    /// JOBPIPE_HOME: config/, data/, kb/.
+    pub home: PathBuf,
     pub db_path: PathBuf,
     pub prompts_dir: PathBuf,
     pub llm: LlmConfig,
@@ -806,6 +1033,7 @@ pub fn load(home: &Path) -> Result<Config> {
         }
     }
     Ok(Config {
+        home: home.to_owned(),
         db_path: home.join("data").join("jobpipe.db"),
         prompts_dir: std::env::var_os("JOBPIPE_PROMPTS")
             .filter(|p| !p.is_empty())
@@ -834,6 +1062,7 @@ pub fn example() -> Config {
         };
     }
     Config {
+        home: PathBuf::new(),
         db_path: PathBuf::new(),
         prompts_dir: concat!(env!("CARGO_MANIFEST_DIR"), "/../../../prompts").into(),
         settings: example!("settings.yaml"),
