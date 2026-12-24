@@ -528,13 +528,14 @@ def posting_answer(posting_salary: str, job_country: str | None) -> str | None:
 def salary_answer(policy: PolicyCfg, job_country: str | None, posting_salary: str | None) -> str | None:
     """salary_rule: the posting's own range when it has one (the owner, 2026-12-23): its upper bound, or the range as
     written in a market country; None (asked) when it cannot be read. Without a range: asked in a market country,
-    elsewhere the floor in USD a year."""
+    elsewhere the owner's amount for that country (salary_by_country) or the floor in USD a year."""
     top = _salary_top(posting_salary)
     if (job_country or "").upper() in {c.upper() for c in policy.salary_market_countries}:
         return posting_salary.strip() if top and posting_salary else None
     if posting_salary and posting_salary.strip():
         return posting_answer(posting_salary, job_country)
-    return f"{policy.salary_floor_usd_year:,} USD per year"
+    own = {c.upper(): text.strip() for c, text in policy.salary_by_country.items()}
+    return own.get((job_country or "").upper()) or f"{policy.salary_floor_usd_year:,} USD per year"
 
 
 _WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "six": 6, "eight": 8, "a": 1, "an": 1,

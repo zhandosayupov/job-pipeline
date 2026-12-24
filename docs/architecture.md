@@ -361,12 +361,6 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0010](adr/0010-gmail-imap.md) | Gmail over IMAP with an app password; drafts via APPEND |
 | [0011](adr/0011-linkedin-discovery-only.md) | LinkedIn for discovery only; apply on the company ATS |
 | [0012](adr/0012-captcha-human.md) | captcha and security checks are solved by the owner |
-| [0031](adr/0031-captcha-auto-solver.md) | the e-mailed code is entered automatically; its captcha solver is gone (0059) |
-| [0036](adr/0036-captcha-after-the-click.md) | a captcha after the submit click: the owner passes it in the window; the kind of captcha is recorded |
-| [0054](adr/0054-live-processes-and-the-postings-salary.md) | live processes are protected for 60 days; daily list of unanswered people; salary from the posting's range |
-| [0032](adr/0032-autonomy-batch-answers-and-page-checks.md) | form questions to the LLM in batches first; `/protected` queue; gone/login/cookie page checks; hh popup; one pinned dashboard |
-| [0033](adr/0033-form-answers-by-rule.md) | form questions settled by rule (demographics, worked-at, consent, profile facts) before the LLM |
-| [0034](adr/0034-hh-chat-bot-answers.md) | hh chats: employer messages into the inbox (phase 1); answering screening bots later, off by default |
 | [0013](adr/0013-single-telegram-bot.md) | one Telegram bot for control, approvals, worker status, Mini App |
 | [0014](adr/0014-kill-switch.md) | kill switch: DB flag + SIGTERM/SIGKILL of recorded runs |
 | [0015](adr/0015-logging.md) | JSON logs to journald with a redaction filter |
@@ -385,6 +379,11 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0028](adr/0028-quiet-bot-one-decision.md) | a quiet bot: one summary, `/todo` queue, pinned dashboard |
 | [0029](adr/0029-generic-applier.md) | every site is applied to through the browser (generic applier) |
 | [0030](adr/0030-form-questions-asked-once.md) | form questions the KB cannot answer are asked once; «🤖 LLM» answers from the KB |
+| [0031](adr/0031-captcha-auto-solver.md) | the e-mailed code is entered automatically; its captcha solver is gone (0059) |
+| [0032](adr/0032-autonomy-batch-answers-and-page-checks.md) | form questions to the LLM in batches first; `/protected` queue; gone/login/cookie page checks; hh popup; one pinned dashboard |
+| [0033](adr/0033-form-answers-by-rule.md) | form questions settled by rule (demographics, worked-at, consent, profile facts) before the LLM |
+| [0034](adr/0034-hh-chat-bot-answers.md) | hh chats: employer messages into the inbox (phase 1); answering screening bots later, off by default |
+| [0036](adr/0036-captcha-after-the-click.md) | a captcha after the submit click: the owner passes it in the window; the kind of captcha is recorded |
 | [0037](adr/0037-mute-mode.md) | `/mute`: messages held and sent as one digest, the worker's windows stay away |
 | [0038](adr/0038-failures-in-the-digest.md) | failed applications are a block in the morning digest; only a captcha, sign-in or refusal is told at once, once per site a day |
 | [0039](adr/0039-hh-raise-on-hh-clock.md) | the hh resume raise is looked for every half hour, on hh's own 4-hour clock, not once per UTC window |
@@ -398,7 +397,9 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0051](adr/0051-commands-in-rust.md) | the unit's command says which version runs a timer job; `run queue` stays in Python until stage 5 |
 | [0052](adr/0052-known-bugs-and-parked-items.md) | a site where applications fail the same way waits a day; every LLM provider is pinged daily; a filled answer can be kept |
 | [0053](adr/0053-gates-before-anything-that-acts.md) | the gates, the mail and the bot's plumbing are ported before anything that acts |
+| [0054](adr/0054-live-processes-and-the-postings-salary.md) | live processes are protected for 60 days; daily list of unanswered people; salary from the posting's range |
 | [0055](adr/0055-applying-and-mail-in-rust.md) | applying, tailoring, questions and mail are ported as libraries first |
 | [0056](adr/0056-the-bot-and-every-command-in-rust.md) | the bot, the worker API and every command run in Rust; each unit is switched on its own |
 | [0057](adr/0057-rust-on-the-vm.md) | Rust runs on the VM; `ops/rust.sh off NAME` returns a unit to Python |
+| [0058](adr/0058-salary-by-country.md) | without a salary in the posting, the answer is the owner's amount for that country |
 | [0059](adr/0059-no-captcha-solver.md) | the worker never works on a captcha: the owner passes it in the window |

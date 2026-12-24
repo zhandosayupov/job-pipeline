@@ -225,6 +225,9 @@ class PolicyCfg(_Model):
     # salary_market_countries a posting without a range is asked (no market figure is made up).
     salary_floor_usd_year: int = 200_000
     salary_market_countries: list[str] = Field(default_factory=lambda: ["KZ"])
+    # What to answer instead of the floor for a job in this country whose posting names no salary, as written:
+    # {"DE": "90,000 EUR per year"} (ADR 0058).
+    salary_by_country: dict[str, str] = Field(default_factory=dict)
     # Shortlisted jobs scoring at least this (label score 0-100) on an auto-apply platform, at a
     # company that is not protected, go to work and get their CV approved without the owner's tap.
     # The submit itself still goes through decide_apply() (dry run, caps, truth gate). None = off.
