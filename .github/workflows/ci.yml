@@ -61,6 +61,7 @@ jobs:
       - name: Install
         run: uv sync --locked --group worker
       - name: Tests in Chrome
+        shell: bash                            # with pipefail: a failed pytest is not hidden by tee
         env:
           JOBPIPE_BROWSER_CHANNEL: chrome      # part of the runner image
         run: |
