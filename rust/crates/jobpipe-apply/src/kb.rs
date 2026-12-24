@@ -327,7 +327,11 @@ impl Kb {
             for p in &a.question_patterns {
                 let n = p.chars().count();
                 let longest = best.is_none_or(|(_, len)| n >= len);
-                if longest && PyRegex::new(p, true).is_ok_and(|re| re.is_match(&question)) {
+                let same = || {
+                    plainly(p, &question)
+                        .unwrap_or_else(|| PyRegex::new(p, true).is_ok_and(|re| re.is_match(&question)))
+                };
+                if longest && same() {
                     best = Some((a, n));
                 }
             }
@@ -359,6 +363,44 @@ impl Kb {
     }
 }
 
+/// Whether `pattern` is found in `question` (one space between words), when that can be told without a regex engine.
+/// Saved answers bring hundreds of patterns like `^are\s+you\s+over\s+18\?$`: compiling each for every question took
+/// 14 s of CPU a run on the VM. None: the pattern has to be compiled.
+fn plainly(pattern: &str, question: &str) -> Option<bool> {
+    let folds = |c: char| c.is_ascii() || ('\u{400}'..='\u{45f}').contains(&c); // upper and lower case, nothing else
+    if pattern.contains('|') || question.chars().any(|c| !folds(c) && c.is_alphabetic()) {
+        return None;
+    }
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let Some(body) = pattern.strip_prefix('^') else {
+        let literal = pattern
+            .chars()
+            .all(|c| folds(c) && (c.is_alphanumeric() || " -,'/:;\"".contains(c)));
+        let all = |s: &str| s.chars().map(lower).collect::<String>();
+        return literal.then(|| all(question).contains(&all(pattern)));
+    };
+    let (mut p, mut q) = (body.chars().peekable(), question.chars());
+    while let Some(c) = p.next() {
+        let want = match c {
+            '$' if p.peek().is_none() => return Some(q.next().is_none()),
+            '\\' => match p.next()? {
+                's' if p.next() == Some('+') => ' ',
+                e if e.is_ascii_punctuation() || e == ' ' => e,
+                _ => return None,
+            },
+            c if folds(c) && (c.is_alphanumeric() || " -,'/:;\"_%&#@!=<>~`".contains(c)) => c,
+            _ => return None,
+        };
+        if matches!(p.peek(), Some('?' | '*' | '+' | '{')) {
+            return None;
+        }
+        if q.next().map(lower) != Some(lower(want)) {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
 /// The made-up knowledge base of `config.example/kb`.
 #[cfg(test)]
 pub fn example() -> Kb {
@@ -371,6 +413,91 @@ pub fn example() -> Kb {
 
 #[cfg(test)]
 mod tests {
+    /// The short way and the regex engine agree wherever the short way answers.
+    #[test]
+    fn plain_patterns_match_as_the_engine_does() {
+        let patterns = [
+            r"^are\s+you\s+over\s+18\?$",
+            r"^are\s+you",
+            r"^are\s+you\s+over\s+18\?",
+            "^are you$",
+            r"^are\ you$",
+            "^",
+            "^$",
+            r"^a\.b$",
+            r"^a.b$",
+            "^ab?$",
+            r"^ab\?$",
+            "^a|b$",
+            r"^why\s+.+\?$",
+            r"^why\s*us$",
+            r"^\w+$",
+            "notice period",
+            "c++",
+            "salary (usd)",
+            "Срок уведомления",
+            r"^срок\s+уведомления$",
+            r"^ваш\s+e\-mail\:$",
+            "^k$",
+            "k",
+            "^a$b",
+            "^a+$",
+            r"^a\s{2}b$",
+            r"^a\",
+            "^[a",
+            "",
+            "18",
+            r"^100%$",
+            r"^\(optional\)\s+link$",
+        ];
+        let questions = [
+            "Are you over 18?",
+            "are you",
+            "ARE YOU OVER 18? yes",
+            "a.b",
+            "axb",
+            "ab?",
+            "a",
+            "ab",
+            "b",
+            "Why us?",
+            "why us",
+            "",
+            "Your notice period?",
+            "C++",
+            "Salary (USD)",
+            "срок уведомления",
+            "СРОК УВЕДОМЛЕНИЯ",
+            "Ваш E-mail:",
+            "\u{212a}",
+            "K",
+            "\u{17f}",
+            "a b",
+            "aa",
+            "100%",
+            "(Optional) link",
+            "Straße",
+            "İ",
+            "18",
+            "Ёлка",
+            "a$b",
+        ];
+        let mut told = 0;
+        for p in patterns {
+            for q in questions {
+                let Some(short) = plainly(p, q) else { continue };
+                told += 1;
+                let engine = PyRegex::new(p, true).is_ok_and(|re| re.is_match(q));
+                assert_eq!(short, engine, "{p:?} in {q:?}");
+            }
+        }
+        assert!(told > 350, "{told}");
+        assert_eq!(
+            plainly(r"^are\s+you\s+over\s+18\?$", "Are you over 18?"),
+            Some(true)
+        );
+    }
+
     use super::*;
 
     #[test]

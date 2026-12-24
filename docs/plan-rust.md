@@ -9,12 +9,15 @@ counts because `collect` hits its limit every run. Lines are of the Python code;
 
 | stage | what | Python lines | memory now | state |
 |---|---|---|---|---|
-| 1 | Foundation (config, SQLite, events, pause and runs, HTTP, notifier, log) and `collect` for Greenhouse | ~1,700 | the known peak of `collect`, 450 MB | done, not switched |
-| 2 | The other sources, deep links, hh scan queueing; then `run collect` is all Rust | ~1,300 | the rest of `collect`: 150 MB on the laptop, not measured on the VM | ported, not switched ([ADR 0050](adr/0050-engine-per-source.md)) |
-| 3 | Queue, LLM router, `label`; the small commands: `selfcheck`, `retention`, `digest`, `backup` | ~2,000 | 40-60 MB for seconds, 400 times a day; `backup` 410, `retention` 264 once a day | ported, not switched ([ADR 0051](adr/0051-commands-in-rust.md)) |
-| 4 | The bot with the worker API, cards, questions, dashboard | ~4,000 | **207 MB all day** | ported, not switched ([ADR 0053](adr/0053-gates-before-anything-that-acts.md), [ADR 0056](adr/0056-the-bot-and-every-command-in-rust.md)) |
-| 5 | `tailor`, `inbox`, `apply` with policy, truth gate, forms, mail | ~4,500 | 40 MB for seconds; the 263 MB peak is tectonic, which stays | ported, not switched (ADR 0053, [ADR 0055](adr/0055-applying-and-mail-in-rust.md), ADR 0056) |
+| 1 | Foundation (config, SQLite, events, pause and runs, HTTP, notifier, log) and `collect` for Greenhouse | ~1,700 | the known peak of `collect`, 450 MB | switched 2026-12-24 |
+| 2 | The other sources, deep links, hh scan queueing; then `run collect` is all Rust | ~1,300 | the rest of `collect`: 150 MB on the laptop, not measured on the VM | switched 2026-12-24 ([ADR 0050](adr/0050-engine-per-source.md)) |
+| 3 | Queue, LLM router, `label`; the small commands: `selfcheck`, `retention`, `digest`, `backup` | ~2,000 | 40-60 MB for seconds, 400 times a day; `backup` 410, `retention` 264 once a day | switched 2026-12-24 ([ADR 0051](adr/0051-commands-in-rust.md)) |
+| 4 | The bot with the worker API, cards, questions, dashboard | ~4,000 | **207 MB all day** | switched 2026-12-24 ([ADR 0053](adr/0053-gates-before-anything-that-acts.md), [ADR 0056](adr/0056-the-bot-and-every-command-in-rust.md)) |
+| 5 | `tailor`, `inbox`, `apply` with policy, truth gate, forms, mail | ~4,500 | 40 MB for seconds; the 263 MB peak is tectonic, which stays | switched 2026-12-24 (ADR 0053, [ADR 0055](adr/0055-applying-and-mail-in-rust.md), ADR 0056) |
 | - | The laptop worker (browser, scans, tunnel) | ~3,100 | nothing on the VM | stays in Python (the owner, 2026-12-23) |
+
+## On the VM
+@@TABLE@@
 
 ## Notes for each stage
 * **2.** The same fetch, prefilter and dedupe with other parsers, so little new risk. Measure the peak of `collect` without

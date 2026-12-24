@@ -67,6 +67,35 @@ jp() { sudo -u jobpipe env JOBPIPE_HOME=/var/lib/jobpipe JOBPIPE_SECRETS=/etc/jo
   /opt/jobpipe/.venv/bin/jobpipe "$@"; }
 ```
 
+## The Rust version (optional)
+
+The same program for the VM in Rust. It uses much less memory ([measurements](plan-rust.md#on-the-vm)); the laptop worker stays in
+Python. Do this after the Python version works: it creates the database, and it is what a unit goes back to.
+
+1. **Get the binary.** Either build it on Linux or WSL (never on the VM: 1 GB is not enough):
+   ```bash
+   cd rust && cargo build --locked --release         # target/release/jobpipe-rs
+   ```
+   or take it from the last `rust` workflow run on `main` (kept for 14 days):
+   ```bash
+   gh run download -n jobpipe-rs-linux-x86_64 $(gh run list -w rust -b main -s success -L 1 --json databaseId --jq '.[0].databaseId')
+   ```
+2. **Copy it to the VM and install it.** The new binary first checks your config and the database; the old one is kept:
+   ```bash
+   scp jobpipe-rs <vm>:/tmp/
+   sudo bash /opt/jobpipe/ops/rust.sh install /tmp/jobpipe-rs
+   ```
+3. **Switch.** One unit at a time, or all at once:
+   ```bash
+   sudo bash /opt/jobpipe/ops/rust.sh on digest      # then label, queue, collect, inbox, tailor, apply, bot
+   sudo bash /opt/jobpipe/ops/rust.sh on all
+   sudo bash /opt/jobpipe/ops/rust.sh status
+   ```
+4. **Go back** whenever something looks wrong: `sudo bash /opt/jobpipe/ops/rust.sh off bot` (or `off all`).
+
+A deploy keeps what is switched. After one that changes the database, install a new binary: the old one refuses a schema it does
+not know, and `provision.sh` says so at the end.
+
 ## Gemini key
 
 Create the key in AI Studio in a project **without** billing: the key list must show "Free tier".
@@ -123,7 +152,8 @@ Bot: `/todo` (one job at a time, «↩️ Вернуть» undoes the last tap),
 
 * Logs: `journalctl -u jobpipe-bot -u jobpipe-queue -f -o cat` (JSON lines, secrets masked).
 * Update: re-run `sudo bash /tmp/jp/ops/provision.sh` after `git -C /tmp/jp pull` (or a fresh
-  clone). It stops the units, swaps in a fresh root-owned clone, syncs, and starts them again.
+  clone). It stops the units, swaps in a fresh root-owned clone, syncs, and starts them again. Units switched to Rust
+  stay on Rust, with the binary installed earlier: install a new one to update them.
 * Backups: `/var/lib/jobpipe/data/backups/`, 7 kept. Off-site upload (age + GCS) is configured with
   `backup.upload_cmd` once the bucket exists.
 
@@ -179,8 +209,8 @@ The worker drives the installed Edge (`JOBPIPE_BROWSER_CHANNEL=msedge`; without 
 Chromium, which then needs `playwright install chromium`) in a normal window placed off the screen
 (`--browser offscreen`, the default). The window comes on screen only for a captcha or a code. It
 works on battery too and alongside the owner (`--min-idle 0`); `--ac-only` and `--min-idle N`
-restore the old behaviour. A Greenhouse security code e-mailed to you is found in the mailbox and
-shown in Telegram; it is typed in only after you tap «✅ Ввести».
+restore the old behaviour. A Greenhouse security code e-mailed to you is found in the mailbox (only mail newer than
+the submit click) and typed in at once; Telegram tells you what was entered.
 
 ## Inbox (S5)
 
