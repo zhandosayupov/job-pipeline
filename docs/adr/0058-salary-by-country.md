@@ -1,6 +1,6 @@
 # 0058. Without a salary in the posting, the answer depends on the country
 
-Date: 2026-12-24 · Status: proposed · Extends ADR 0054
+Date: 2026-12-24 · Status: accepted · Extends ADR 0054
 
 ## Context
 A posting without a salary got one floor in USD, whatever the country (ADR 0054). That floor is about the middle of what
