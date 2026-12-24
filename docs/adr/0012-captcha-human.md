@@ -1,6 +1,6 @@
 # 0012. Captcha and security checks are solved by the owner
 
-Date: 2026-11-26 · Status: superseded in part by ADR 0031 (captcha: local solver first)
+Date: 2026-11-26 · Status: accepted (ADR 0031 changed the captcha part, ADR 0059 changed it back)
 
 ## Decision
 On captcha, 2FA, a security check, 403/429 or a robots disallow, the task pauses and the platform

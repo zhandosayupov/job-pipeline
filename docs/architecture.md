@@ -81,7 +81,6 @@ src/jobpipe/
     notifier/  telegram (Bot API over httpx, used by oneshot jobs)
     sources/   one module per source family (S1)
     inbox/     gmail_imap (IMAP, read-only + drafts), mail (parse, reply drafts) (S5)
-    captcha/   ChallengerSolver: checkbox click, then hcaptcha-challenger over CDP (ADR 0031)
     http.py    polite HTTP client: pacing, robots.txt, stop on 403/429
   services/    events + transition(), queue, LLM router, control (pause/kill), policy, label, tailor,
                forms, questions, apply, inbox, cards (/todo), dashboard, retention, selfcheck, ...
@@ -334,12 +333,12 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 * Code never sends a message: approved replies become Gmail or Telegram drafts the owner sends;
   sensitive questions get the owner's verbatim answer or a placeholder, never generated text
   ([ADR 0023](adr/0023-inbox.md)).
-* A visible captcha is first tried by the free local solver, then the worker's window comes on screen
-  for the owner; 2FA and other security checks are the owner's ([ADR 0031](adr/0031-captcha-auto-solver.md)).
+* The worker never works on a captcha: its window comes on screen for the owner; 2FA and other security
+  checks are the owner's too ([ADR 0059](adr/0059-no-captcha-solver.md)).
   An e-mailed security code (Greenhouse) is found in the mailbox (only mail newer than the submit
   click) and entered at once; the owner is told what was entered. No solving services, proxies or
   fingerprint changes ([ADR 0012](adr/0012-captcha-human.md)). A challenge that comes up after the
-  submit click is the owner's alone (no solver): the window comes on screen for up to 5 minutes, and the
+  submit click is the owner's too: the window comes on screen for up to 5 minutes, and the
   kind of captcha is recorded ([ADR 0036](adr/0036-captcha-after-the-click.md)). A site that refuses the
   token of its own check (Lever: «error verifying your application») is reported as a bot check, not
   waited for: there is no challenge to pass.
@@ -362,7 +361,7 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0010](adr/0010-gmail-imap.md) | Gmail over IMAP with an app password; drafts via APPEND |
 | [0011](adr/0011-linkedin-discovery-only.md) | LinkedIn for discovery only; apply on the company ATS |
 | [0012](adr/0012-captcha-human.md) | captcha and security checks are solved by the owner |
-| [0031](adr/0031-captcha-auto-solver.md) | captcha: free local solver first, the owner as fallback; auto e-mail code |
+| [0031](adr/0031-captcha-auto-solver.md) | the e-mailed code is entered automatically; its captcha solver is gone (0059) |
 | [0036](adr/0036-captcha-after-the-click.md) | a captcha after the submit click: the owner passes it in the window; the kind of captcha is recorded |
 | [0054](adr/0054-live-processes-and-the-postings-salary.md) | live processes are protected for 60 days; daily list of unanswered people; salary from the posting's range |
 | [0032](adr/0032-autonomy-batch-answers-and-page-checks.md) | form questions to the LLM in batches first; `/protected` queue; gone/login/cookie page checks; hh popup; one pinned dashboard |
@@ -402,3 +401,4 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0055](adr/0055-applying-and-mail-in-rust.md) | applying, tailoring, questions and mail are ported as libraries first |
 | [0056](adr/0056-the-bot-and-every-command-in-rust.md) | the bot, the worker API and every command run in Rust; each unit is switched on its own |
 | [0057](adr/0057-rust-on-the-vm.md) | Rust runs on the VM; `ops/rust.sh off NAME` returns a unit to Python |
+| [0059](adr/0059-no-captcha-solver.md) | the worker never works on a captcha: the owner passes it in the window |

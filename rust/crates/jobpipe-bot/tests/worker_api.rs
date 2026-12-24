@@ -593,9 +593,9 @@ fn view_and_mute_reach_the_worker() {
 fn the_alert_after_the_click_is_its_own_message_and_names_the_captcha() {
     let env = env("captcha");
     env.heartbeat(json!({"captcha": "https://x/job", "captcha_kind": "recaptcha",
-                         "state": "captcha: trying the local solver"}));
+                         "state": "waiting for the owner to solve a captcha"}));
     assert_eq!(env.told("(Google reCAPTCHA)"), 1);
-    assert_eq!(env.told("локальный решатель"), 1);
+    assert_eq!(env.told("реши проверку там, задача продолжится"), 1);
     let after = json!({"captcha": "https://x/job", "captcha_kind": "hcaptcha",
                        "state": "waiting for the owner to solve a captcha (hcaptcha, after the click)"});
     env.heartbeat(after.clone()); // the same job: the fill's alert does not silence this one
@@ -609,7 +609,7 @@ fn the_alert_after_the_click_is_its_own_message_and_names_the_captcha() {
 #[test]
 fn only_a_code_mailed_after_the_click_is_typed_and_only_once() {
     let env = env("code");
-    env.heartbeat(json!({"captcha": "https://x/job", "state": "captcha: trying the local solver"}));
+    env.heartbeat(json!({"captcha": "https://x/job", "state": "waiting for the owner to solve a captcha"}));
     env.wants_code("https://x/job");
     assert_eq!(env.told("Нужен код из письма"), 1); // not silenced by the captcha above
     let subject = "Security code for your application to Acme";
