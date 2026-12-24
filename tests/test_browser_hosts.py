@@ -99,3 +99,86 @@ def test_a_new_tab_still_loads_after_the_browser_idled(tmp_path: pathlib.Path):
             time.sleep(6)                          # the host idles between tasks
     finally:
         hosts.close_all()
+
+
+FORM_PAGE = """<meta charset=utf-8><form method=post action=/apply enctype=multipart/form-data {form}>
+<label for=n>First name *</label><input id=n name=n required {name}>
+<label for=e>Email *</label><input id=e name=e type=email required value="{email}">
+<label for=c>CV</label><input id=c name=c type=file>
+<button type=submit>Submit application</button></form>{script}"""
+
+
+@pytest.mark.skipif(not os.environ.get("JOBPIPE_BROWSER_CHANNEL") and os.name != "nt",
+                    reason="needs a local browser")
+def test_the_browsers_own_validation_is_read_as_not_sent(tmp_path: pathlib.Path):
+    """A form the browser refuses to send shows only a tooltip, which is not in the page. The server counts the posts:
+    «not sent» is said only when it got none, and a form that was sent and cleared stays unknown."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from jobpipe.worker.appliers import Applier, ApplyError, load_appliers
+    from jobpipe.worker.page import PlaywrightPage
+
+    wipe = "<script>document.querySelector('button').addEventListener('click',()=>{n.value=''})</script>"
+    own = ("<script>document.forms[0].addEventListener('submit',ev=>{ev.preventDefault();"
+           "fetch('/apply',{method:'POST',body:'x'}).then(()=>{ev.target.reset();ev.target.checkValidity()})})</script>")
+    pages = {
+        "/empty": FORM_PAGE.format(form="", name="", email="a@example.com", script=""),
+        "/bad": FORM_PAGE.format(form="", name="value=A", email="not-an-address", script=""),
+        "/wiped": FORM_PAGE.format(form="", name="value=A", email="a@example.com", script=wipe),
+        "/novalidate": FORM_PAGE.format(form="novalidate", name="", email="a@example.com", script=""),
+        "/reset": FORM_PAGE.format(form="", name="value=A", email="a@example.com", script=own),
+    }
+    posts = []
+
+    class Site(BaseHTTPRequestHandler):
+        def _send(self, body):
+            data = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self._send(pages.get(self.path, ""))
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            posts.append(self.path)
+            self._send("<h1>Thanks so much for applying</h1>")
+
+        def log_message(self, *a):
+            pass
+
+    os.environ.setdefault("JOBPIPE_BROWSER_CHANNEL", "msedge")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    cfg = load_appliers(pathlib.Path(__file__).parents[1] / "config.example" / "appliers.yaml").platforms["generic"]
+    page = PlaywrightPage(tmp_path / "p", headless=True)
+    page._pause = lambda *a: None
+    page.wait = lambda s: page._page.wait_for_timeout(min(s, 0.2) * 1000)
+
+    def run(path):
+        posts.clear()
+        page.goto(f"http://127.0.0.1:{server.server_port}{path}")
+        a = Applier(cfg, page)
+        a.scan()
+        try:
+            return a, a.submit()
+        except ApplyError as e:
+            return a, str(e)
+
+    try:
+        a, said = run("/empty")
+        assert "required fields still empty" in said and "First name" in said and "Email" not in said
+        assert not getattr(a, "clicked", False) and posts == []
+        a, said = run("/bad")
+        assert "form was refused" in said and "Email" in said and posts == []
+        a, said = run("/wiped")                         # emptied between the last look and the send
+        assert "form was refused" in said and "First name" in said and a.rejected and posts == []
+        assert run("/novalidate")[1] is True and posts == ["/apply"]      # the browser does not check: the site decides
+        a, said = run("/reset")                         # sent, then cleared: the empty fields prove nothing
+        assert said is False and posts == ["/apply"] and not getattr(a, "rejected", False)
+    finally:
+        page.close()
+        server.shutdown()
