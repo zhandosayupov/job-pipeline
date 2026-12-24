@@ -542,11 +542,27 @@ _WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "six": 6, "eight": 8, "a": 
           "одну": 1, "один": 1, "две": 2, "два": 2, "три": 3, "четыре": 4}
 
 
+_FULL_DATE = re.compile(r"\b(20[0-9]{2})-([0-9]{1,2})-([0-9]{1,2})\b|\b([0-9]{1,2})\.([0-9]{1,2})\.(20[0-9]{2})\b|"
+                        r"\b([0-9]{1,2})/([0-9]{1,2})/(20[0-9]{2})\b")
+
+
 def start_date_from(answer: str, today=None) -> str | None:
     """A date picker asks when the owner can start: the date their own saved notice answer gives
-    ("Two weeks after signing the offer" -> today + 14 days), as MM/DD/YYYY. None when it names no span."""
+    ("Two weeks after signing the offer" -> today + 14 days), as MM/DD/YYYY. A date written out (2027-01-25,
+    25.01.2027, 01/25/2027) is used as it is unless it has passed. None when it names no date and no span."""
     from datetime import date, timedelta
 
+    m = _FULL_DATE.search(answer or "")
+    if m:
+        y, mo, d = (int(x) for x in (m.group(1, 2, 3) if m.group(1) else m.group(6, 5, 4) if m.group(4)
+                                     else m.group(9, 7, 8)))
+        try:
+            day = date(y, mo, d)
+        except ValueError:
+            return None
+        return day.strftime("%m/%d/%Y") if day >= (today or date.today()) else None
+    if re.search(r"\btomorrow\b|\bзавтра\b", answer or "", re.I):
+        return ((today or date.today()) + timedelta(days=1)).strftime("%m/%d/%Y")
     if re.search(r"\b(?:immediately|right away|asap|as soon as possible|no notice period)\b|"
                  r"сразу|немедленно|в любое время", answer or "", re.I):
         # "Immediately" (seen live 2026-12-05: the date picker stayed unanswered): the next Monday
