@@ -312,7 +312,7 @@ def _worker(heartbeat_says, events, **kw):
             events.append(info.get("state"))
             return heartbeat_says
 
-    return Worker(WorkerCfg(core_url="http://x", token="t", solver="none"), {}, Core(), lambda p: None,
+    return Worker(WorkerCfg(core_url="http://x", token="t"), {}, Core(), lambda p: None,
                   sleep=lambda s: None, **kw)
 
 

@@ -130,10 +130,10 @@ class TelegramNotifier:
 
 
 class LogNotifier:
-    """Fallback when Telegram is not configured: write the message to the log."""
+    """Fallback when Telegram is not configured: the log says a message was not sent, never what it said."""
 
     def send(self, text: str, *, silent: bool = False, buttons: Buttons | None = None) -> bool:
-        log.warning("notification (telegram not configured)", extra={"data": {"text": text[:500]}})
+        log.warning("notification (telegram not configured)", extra={"data": {"chars": len(text)}})
         return False
 
     def send_file(self, path: str, caption: str = "") -> bool:

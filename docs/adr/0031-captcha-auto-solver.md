@@ -1,6 +1,6 @@
 # 0031. Captchas: local solver first, the owner as fallback
 
-Date: 2026-12-02 · Status: accepted · Supersedes ADR 0012 (captcha part only)
+Date: 2026-12-02 · Status: superseded by ADR 0059 (the solver is removed; the e-mailed code stays) · Supersedes ADR 0012 (captcha part only)
 
 ## Context
 ADR 0012 stopped every captcha for the owner. In practice the worker is a real, logged-in Edge

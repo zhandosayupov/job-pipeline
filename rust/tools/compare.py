@@ -276,14 +276,22 @@ def changed(site: Site, every: int, broken: bool) -> Site:
 class Web(http.server.BaseHTTPRequestHandler):
     site: ClassVar[Site]
     asked: ClassVar[list[tuple]] = []
+    told: ClassVar[list[str] | None] = None       # a list: Telegram is played here and its messages are kept in it
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
         scheme, _, rest = self.path[1:].partition("/")
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         request = (self.command, f"{scheme}://{rest}", body)
+        if self.told is not None and rest.partition("/")[0] == "api.telegram.org":
+            text = json.loads(body).get("text") if body.startswith("{") else body
+            text = re.sub(r"^(📌 jobpipe · ).*", r"\1now", text or "")       # when it was drawn
+            self.told.append(f"{rest.rpartition('/')[2]}: {wording(text)}")
+            return self.answer(Answer(200, body=b'{"ok": true, "result": {"message_id": 1}}'))
         self.asked.append((*canonical(*request), self.headers.get("User-Agent"), self.headers.get("HH-User-Agent")))
-        a = type(self).site(*request)
+        self.answer(type(self).site(*request))
+
+    def answer(self, a: Answer) -> None:
         self.send_response(a.status)
         self.send_header("Content-Type", a.type)
         self.send_header("Content-Length", str(len(a.body)))
@@ -352,6 +360,8 @@ def run(cmd: list[str], home: Path, codes: tuple[int, ...] = (0,)) -> dict:
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "JOBPIPE_HOME": str(home), "PYTHONUTF8": "1",
            "TZ": "UTC", "JOBPIPE_SECRETS": str(home / "test.env"), "JOBPIPE_PROMPTS": str(REPO / "prompts")}
     Web.asked.clear()
+    if Web.told is not None:
+        Web.told.clear()
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         t0 = time.monotonic()
         proc = subprocess.Popen(cmd, env=env, stdout=out, stderr=err)
@@ -372,10 +382,9 @@ def run(cmd: list[str], home: Path, codes: tuple[int, ...] = (0,)) -> dict:
         if proc.returncode not in codes:
             raise SystemExit(f"{cmd[0]} failed ({proc.returncode}):\n{err.read().decode()[-3000:]}")
         said = err.read().decode()
-        lines = [json.loads(x) for x in said.splitlines() if x.startswith("{")]
-        told = [wording(x["data"]["text"]) for x in lines if x.get("msg", "").startswith("notification")]
         return {"code": proc.returncode, "mb": peak / 1024, "cpu": usage.ru_utime + usage.ru_stime, "wall": wall,
-                "out": wording(out.read().decode()), "told": told, "requests": list(Web.asked), "err": said}
+                "out": wording(out.read().decode()), "told": list(Web.told or []),
+                "requests": list(Web.asked), "err": said}
 
 
 # --- comparing -----------------------------------------------------------------------------------
@@ -454,6 +463,8 @@ def make_home(root: Path, args, engine: str, open_filters: bool) -> Path:
                 s["enabled"] = name in args.sources.split(",")
 
     edit(conf / "sources.yaml", sources)
+    edit(conf / "settings.yaml", lambda d: d.update(telegram={**(d.get("telegram") or {}), "owner_id": 1}))
+    (root / "test.env").write_text("TELEGRAM_BOT_TOKEN=1:made-up\n", encoding="utf-8")
     if not args.recording:
         rows = [{"name": n, "ats": a, "token": t} for n, a, t in FIXTURE_COMPANIES]
         edit(conf / "companies.yaml", lambda d: d.update(companies=rows))
@@ -494,6 +505,7 @@ def pad(db: Path, rows: int) -> int:
 # --- main ---------------------------------------------------------------------------------------
 
 def parity(args, base: str, site: Site, work: Path) -> int:
+    Web.told = []
     rounds = [("empty database", site), ("same answers again", site), ("changed answers", changed(site, 7, True))]
     bad = 0
     for kind in args.filters.split(","):
