@@ -177,7 +177,7 @@ def regate(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, dry_run: bool
     res = RegateResult()
     rows = conn.execute(
         "SELECT j.id, j.title, j.company, j.data_json FROM jobs j WHERE j.state = 'shortlisted' AND j.protected = 0 "
-        "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id AND a.state != 'withdrawn')").fetchall()
+        "AND j.id NOT IN (SELECT job_id FROM applications WHERE state != 'withdrawn')").fetchall()
     for r in rows:
         data = json.loads(r["data_json"] or "{}")
         lab = data.get("label") or {}

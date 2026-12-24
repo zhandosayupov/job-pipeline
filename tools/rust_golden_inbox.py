@@ -324,11 +324,12 @@ class _Writer:
         name, addr = (self._fill(x, job) for x in pick(PEOPLE))
         subject, body, kind, extra = self._fill(pick(SUBJECTS), job), self.body(job), "text/plain", ""
         invite = None
-        if addr.endswith("hh.kz") and rng.random() < 0.7:
+        site = addr.rpartition("@")[2]
+        if site == "hh.kz" and rng.random() < 0.7:
             links = [(pick(LINKS).replace("{n}", str(100 + rng.randrange(4))), pick(LINK_TEXTS)) for _ in range(6)]
             body = "".join(f'<p><a href="{h}">{t}</a></p>\n' for h, t in links)
             subject, kind, extra = pick(["Новые вакансии", "Подборка"]), "text/html", "List-Id: <v.hh.kz>\n"
-        elif addr.endswith("linkedin.com") and rng.random() < 0.7:
+        elif site == "linkedin.com" and rng.random() < 0.7:
             addr, subject = "jobalerts-noreply@linkedin.com", "New job alert"
             body = "\n".join(pick(ALERT_LINES).replace("{n}", str(100 + rng.randrange(4))) for _ in range(16))
         elif rng.random() < 0.12:

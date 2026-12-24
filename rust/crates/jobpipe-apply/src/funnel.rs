@@ -247,7 +247,7 @@ pub fn regate(conn: &Connection, clock: &dyn Clock, cfg: &Config, dry_run: bool)
             "SELECT id, COALESCE(title, '') || char(10) || COALESCE(company, ''), \
              json_extract(data_json, '$.label'), json_extract(data_json, '$.req_years') FROM jobs j \
              WHERE state = 'shortlisted' AND protected = 0 \
-             AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id AND a.state != 'withdrawn')",
+             AND j.id NOT IN (SELECT job_id FROM applications WHERE state != 'withdrawn')",
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<Vec<(String, String, Option<String>, Option<i64>)>>>()?;

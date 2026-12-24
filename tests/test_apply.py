@@ -827,7 +827,7 @@ def test_captcha_brings_the_offscreen_window_on_screen_and_back(env, app_cfg, cl
             events.append(info.get("state"))
             return {}
 
-    w = Worker(WorkerCfg(core_url="http://x", token="t", solver="none"), {}, Core(), lambda p: page,
+    w = Worker(WorkerCfg(core_url="http://x", token="t"), {}, Core(), lambda p: page,
                sleep=lambda s: None)
     assert w._wait_captcha(Applier(cfg, page), {"url": "https://x"})
     assert events == ["waiting for the owner to solve a captcha", "show", "hide"]
@@ -1189,7 +1189,7 @@ def test_emailed_code_is_taken_from_the_mailbox_and_entered_without_a_tap(env, a
     from jobpipe.adapters.inbox.mail import build_reply
 
     _conn, _q, api, notifier, _ = env
-    api.heartbeat("laptop", {"captcha": "https://x/job", "state": "captcha: trying the local solver"})
+    api.heartbeat("laptop", {"captcha": "https://x/job", "state": "waiting for the owner to solve a captcha"})
     # The laptop reports the click in its own format ("...+00:00", microseconds), the mail's Date is
     # "...Z": as strings those do not order, so this is what tells a new code from a stale one.
     clicked = clock.now()
@@ -2717,12 +2717,12 @@ def test_a_fill_the_captcha_stopped_names_the_captcha_in_the_message(env, app_cf
 def test_the_alert_after_the_click_is_its_own_message_and_names_the_captcha(env):
     _conn, _q, api, notifier, _ = env
     api.heartbeat("laptop", {"captcha": "https://x/job", "captcha_kind": "recaptcha",
-                             "state": "captcha: trying the local solver"})
-    assert "(Google reCAPTCHA)" in notifier.messages[-1] and "локальный решатель" in notifier.messages[-1]
+                             "state": "waiting for the owner to solve a captcha"})
+    assert "(Google reCAPTCHA)" in notifier.messages[-1] and "Воркер упёрся" in notifier.messages[-1]
     after = {"captcha": "https://x/job", "captcha_kind": "hcaptcha",
              "state": "waiting for the owner to solve a captcha (hcaptcha, after the click)"}
     api.heartbeat("laptop", after)                  # the same job: the fill's alert does not silence this one
-    assert "после «Отправить» (hCaptcha)" in notifier.messages[-1] and "решатель" not in notifier.messages[-1]
+    assert "после «Отправить» (hCaptcha)" in notifier.messages[-1] and "Воркер упёрся" not in notifier.messages[-1]
     count = len(notifier.messages)
     api.heartbeat("laptop", after)
     assert len(notifier.messages) == count                                   # and it is said once

@@ -47,3 +47,23 @@ jobs:
         run: uv run ruff check .
       - name: Tests
         run: uv run pytest -q
+
+  # The worker's browser code against a real browser; the main job has no Playwright and skips these tests.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.8"
+          python-version: "3.12"
+      - name: Install
+        run: uv sync --locked --group worker
+      - name: Tests in Chrome
+        shell: bash                            # with pipefail: a failed pytest is not hidden by tee
+        env:
+          JOBPIPE_BROWSER_CHANNEL: chrome      # part of the runner image
+        run: |
+          uv run --group worker pytest -q tests/test_browser_hosts.py | tee out.txt
+          ! grep -q skipped out.txt

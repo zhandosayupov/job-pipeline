@@ -307,6 +307,8 @@ fn take(conn: &Connection, clock: &dyn Clock, job: &Job, manual: bool) -> Result
 /// Shortlisted jobs without an application that wait for the owner, best first. /todo holds the unprotected ones from
 /// `label.todo_min_score` up to what goes by itself (`policy.auto_approve_min_score`); /protected the others. A company
 /// whose application limit is used up is not offered until its cooldown ends.
+///
+/// `NOT IN`, not `NOT EXISTS`: applications has no index on job_id, so EXISTS reads the whole table for every job.
 pub fn todo_rows(conn: &Connection, clock: &dyn Clock, cfg: &Config, protected: bool) -> Result<Vec<Job>> {
     let policy = &cfg.policy;
     let least = if protected {
@@ -316,7 +318,7 @@ pub fn todo_rows(conn: &Connection, clock: &dyn Clock, cfg: &Config, protected: 
     };
     let rest = format!(
         "WHERE j.state = 'shortlisted' AND j.protected = ? AND {SCORE} >= ? \
-         AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id AND a.state != 'withdrawn') \
+         AND j.id NOT IN (SELECT job_id FROM applications WHERE state != 'withdrawn') \
          ORDER BY COALESCE(json_extract(j.data_json, '$.later_at'), '') ASC, {SCORE} DESC, j.rowid"
     );
     let mut jobs = Job::select(conn, &rest, params![protected, least])?;
@@ -555,7 +557,7 @@ pub fn auto_approve(
     let mut created = 0;
     let rest = format!(
         "WHERE j.state = 'shortlisted' AND j.protected = 0 AND {LABELED} >= ? \
-         AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id) ORDER BY {LABELED} DESC"
+         AND j.id NOT IN (SELECT job_id FROM applications) ORDER BY {LABELED} DESC"
     );
     let jobs = if make {
         Job::select(conn, &rest, [threshold])?

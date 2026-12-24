@@ -24,7 +24,6 @@ import time
 from pathlib import Path
 from typing import Protocol
 
-from ..adapters.captcha import widget_solved
 from . import system
 from .sitecheck import COOKIE_DECLINE, COOKIE_SAVE, COOKIE_SETTINGS, GONE_NET, GoneError, captcha_kind
 
@@ -93,8 +92,6 @@ class PlaywrightPage:
         channel = os.environ.get("JOBPIPE_BROWSER_CHANNEL") or None
         args = [f"--window-position={OFFSCREEN[0]},{OFFSCREEN[1]}"] if self.mode == "offscreen" else []
         args.append("--disable-features=Translate,TranslateUI,msEdgeTranslate")   # no translate bubble
-        # localhost-only DevTools endpoint: the captcha solver's async agent attaches over CDP (ADR 0031)
-        args.append("--remote-debugging-port=0")
         try:
             self._ctx = self._pw.chromium.launch_persistent_context(
                 str(profile_dir), headless=self.mode == "headless", channel=channel, args=args,
@@ -108,22 +105,6 @@ class PlaywrightPage:
             with contextlib.suppress(Exception):
                 self._pw.stop()
             raise
-
-    # --- solver hooks (ADR 0031) -------------------------------------------------------------
-
-    def playwright_page(self):
-        """The live sync Playwright page, for the captcha solver adapter (None on fake test pages)."""
-        return getattr(self, "_page", None)
-
-    def cdp_url(self) -> str | None:
-        """http://127.0.0.1:<port> of this browser's DevTools endpoint, or None: Edge writes the chosen
-        port to DevToolsActivePort in the profile dir (--remote-debugging-port=0, localhost only)."""
-        marker = self.profile_dir / "DevToolsActivePort"
-        try:
-            port = marker.read_text(encoding="utf-8").splitlines()[0].strip()
-            return f"http://127.0.0.1:{port}" if port else None
-        except (OSError, IndexError):
-            return None
 
     # --- window ------------------------------------------------------------------------------
 
@@ -611,6 +592,38 @@ class PlaywrightPage:
         self._pw.stop()
 
 
+# Visible widget checkboxes, one selector per provider (frame_locator + element inside the iframe).
+_CHECKBOXES = [("iframe[src*='hcaptcha.com/captcha/v1']", "#checkbox"),
+               ("iframe[src*='recaptcha/api2/anchor']", "#recaptcha-anchor")]
+
+# The token lands in a (hidden) textarea on the main page once the check passes.
+_TOKENS = ["#g-recaptcha-response", "[name='h-captcha-response']", "[name='cf-turnstile-response']"]
+
+
+def widget_solved(pw) -> bool:
+    """Whether a widget on the page already granted its token: a checked checkbox, or a non-empty
+    response textarea. The frames stay visible after solving, so 'a frame exists' is not evidence
+    of an unsolved challenge — and re-clicking a checked box unchecks it."""
+    for sel in _TOKENS:
+        try:
+            for el in pw.locator(sel).all():
+                if (el.input_value() or "").strip():
+                    return True
+        except Exception:
+            pass
+    for _frame_sel, box_sel in _CHECKBOXES:
+        try:
+            box = pw.frame_locator(_frame_sel).locator(box_sel)
+            # A probe, not a wait: most pages lack one of the two checkbox frames (the challenge's own frame has
+            # no checkbox at all), and Playwright waits the whole default timeout (30 s) for a missing element:
+            # 60 s per call seen live (2026-12-12), in every poll of a captcha wait.
+            if (box.get_attribute("aria-checked", timeout=300) or "") == "true":
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def is_negative(answer: str) -> bool:
     """A checkbox answer that means "no". Anything else ("Yes", "I agree", "I've read it 👍") ticks it:
     a consent answered in words used to leave the box empty and stop the submit."""
@@ -623,7 +636,7 @@ def is_negative(answer: str) -> bool:
 def _launch_args(mode: str) -> list[str]:
     args = [f"--window-position={OFFSCREEN[0]},{OFFSCREEN[1]}"] if mode == "offscreen" else []
     args.append("--disable-features=Translate,TranslateUI,msEdgeTranslate")   # no translate bubble
-    args.append("--remote-debugging-port=0")      # localhost DevTools: tasks and the solver attach here
+    args.append("--remote-debugging-port=0")      # localhost DevTools: the tasks attach here
     return args
 
 

@@ -1,4 +1,5 @@
-"""One browser per profile, tasks in tabs: needs Playwright and a browser (the laptop worker), skipped in CI."""
+"""One browser per profile, tasks in tabs: needs Playwright and a browser (the laptop worker;
+in CI the job `browser`), skipped elsewhere."""
 import os
 import pathlib
 import threading
