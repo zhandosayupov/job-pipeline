@@ -391,7 +391,7 @@ def run(cmd: list[str], home: Path, codes: tuple[int, ...] = (0,)) -> dict:
 
 def wording(text: str) -> str:
     """A unit that failed on an unexpected answer: that it failed is compared, not how the parser put it."""
-    return re.sub(r'(\w*Error): [^\n"]*', "parser error", text)
+    return re.sub(r'\w{0,60}Error: [^\n"]*', "parser error", text)
 
 
 def tables(db: Path) -> dict[str, list[dict]]:
