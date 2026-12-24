@@ -46,7 +46,7 @@ companies:
   - {name: Point72, ats: greenhouse, token: point72, priority: 1}
   - {name: ExodusPoint, ats: greenhouse, token: exoduspoint, priority: 1}
   - {name: Schonfeld, ats: greenhouse, token: schonfeld, priority: 1}
-  - {name: Kraken, ats: lever, token: kraken, priority: 1}
+  - {name: Kraken, ats: ashby, token: kraken.com, priority: 1}
   - {name: Coinbase, ats: greenhouse, token: coinbase, priority: 1}
   - {name: Robinhood, ats: greenhouse, token: robinhood, priority: 1}
   - {name: Ripple, ats: greenhouse, token: ripple, priority: 1}
@@ -55,7 +55,6 @@ companies:
   - {name: Anthropic, ats: greenhouse, token: anthropic, priority: 2}
   - {name: Cohere, ats: ashby, token: cohere, priority: 2}
   - {name: Scale AI, ats: greenhouse, token: scaleai, priority: 2}
-  - {name: xAI, ats: greenhouse, token: xai, priority: 2}
   - {name: Runway, ats: ashby, token: runway, priority: 2}
   - {name: ElevenLabs, ats: ashby, token: elevenlabs, priority: 2}
   - {name: DeepL, ats: ashby, token: deepl, priority: 2}
