@@ -1,0 +1,30 @@
+[package]
+name = "jobpipe-core"
+description = "Shared foundation: clock, SQLite access, events, control flags, side effects, HTTP, notifier"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Builds an empty database from the Python migrations. Tests only: Python owns the schema (ADR 0049).
+testing = []
+
+[dependencies]
+fancy-regex.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+thiserror.workspace = true
+unicode-properties.workspace = true
+ureq.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# signals for the kill switch, without `unsafe`
+rustix.workspace = true
+
+[lints]
+workspace = true

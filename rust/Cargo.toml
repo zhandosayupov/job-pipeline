@@ -1,0 +1,49 @@
+# jobpipe in Rust (ADR 0049). The Python code in src/jobpipe stays in production until a part is switched over.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+jobpipe-core = { path = "crates/jobpipe-core" }
+jobpipe-collect = { path = "crates/jobpipe-collect" }
+jobpipe-services = { path = "crates/jobpipe-services" }
+jobpipe-apply = { path = "crates/jobpipe-apply" }
+jobpipe-mail = { path = "crates/jobpipe-mail" }
+jobpipe-bot = { path = "crates/jobpipe-bot" }
+fancy-regex = "0.22"
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+serde_yaml_ng = "0.10"
+thiserror = "2"
+roxmltree = "0.21"
+rustix = { version = "1.1", default-features = false, features = ["process", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+sha1 = "0.11"
+sha2 = { version = "0.11", default-features = false }
+signal-hook = { version = "0.3", default-features = false }
+unicode-normalization = "0.1"
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+webpki-roots = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true

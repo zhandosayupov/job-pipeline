@@ -1,0 +1,82 @@
+<!-- hh.kz response form, recorded live on 2026-12-13 (structure only: titles, ids and tokens are synthetic).
+     What the applier relies on (config.example/appliers.yaml, hh):
+     * the chosen resume is a role=button card with a data-qa=resume-title inside it;
+     * a click on the card opens a dropdown, a popover OUTSIDE the form, of label[role=option] entries; each has a
+       data-qa=resume-title and a radio that has NO name (the 2026-12-05 selector input[type=radio][name=resumeId]
+       matched nothing, and the empty list was reported as «every resume is hidden» for eight days);
+     * the visibility warning is always in the page, collapsed to height 0 (max-height: 0px) until the chosen
+       resume is hidden from this employer. -->
+<form name="vacancy_response" id="RESPONSE_MODAL_FORM_ID" method="POST">
+  <input type="hidden" name="_xsrf" value="x">
+  <div>
+    <div>
+      <div>Резюме для отклика</div>
+      <div>
+        <div data-qa="hidden-resume-warning" style="max-height: 0px;">
+          <div>Чтобы откликнуться на&nbsp;эту вакансию, поменяйте видимость резюме на&nbsp;«Видно всем работодателям,
+            зарегистрированным на&nbsp;headhunter.com.kz»</div>
+          <div></div>
+        </div>
+        <div>
+          <div aria-disabled="false" tabindex="0" role="button">
+            <div data-qa="cell">
+              <div data-qa="cell-left-side"><div><img alt="" src="/photo/0.jpeg"></div></div>
+              <div>
+                <div data-qa="resume-title"><div data-qa="cell-text-content">Data Analyst</div></div>
+                <div data-qa="resume-detail"><div data-qa="cell-text-content"></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div data-qa="vacancy-response-letter-toggle" aria-disabled="false" tabindex="0" role="button">
+        <div data-qa="cell"><span>Сопроводительное письмо</span><span>Добавить</span></div>
+      </div>
+    </div>
+  </div>
+  <div>
+    <button type="submit" data-qa="vacancy-response-submit-popup"><span>Откликнуться</span></button>
+  </div>
+</form>
+<div data-qa="drop-base" tabindex="-1" role="dialog">
+  <div data-qa="drop">
+    <div id=":r1:" data-qa="magritte-select-option-list" role="listbox">
+      <label role="option" data-qa="magritte-select-option-a1" aria-selected="true" tabindex="0">
+        <div data-qa="cell">
+          <div data-qa="cell-left-side">
+            <span data-qa="radio-container"><input tabindex="-1" type="radio" value="a1" checked><span data-qa="radio"></span></span>
+            <img alt="" src="/photo/0.jpeg">
+          </div>
+          <div>
+            <div data-qa="resume-title"><div data-qa="cell-text-content">Data Analyst</div></div>
+            <div data-qa="resume-detail"><div data-qa="cell-text-content"></div></div>
+          </div>
+        </div>
+      </label>
+      <label role="option" data-qa="magritte-select-option-b2" aria-selected="false" tabindex="0">
+        <div data-qa="cell">
+          <div data-qa="cell-left-side">
+            <span data-qa="radio-container"><input tabindex="-1" type="radio" value="b2"><span data-qa="radio"></span></span>
+            <img alt="" src="/photo/0.jpeg">
+          </div>
+          <div>
+            <div data-qa="resume-title"><div data-qa="cell-text-content">Backend Developer</div></div>
+            <div data-qa="resume-detail"><div data-qa="cell-text-content"></div></div>
+          </div>
+        </div>
+      </label>
+      <label role="option" data-qa="magritte-select-option-c3" aria-selected="false" tabindex="0">
+        <div data-qa="cell">
+          <div data-qa="cell-left-side">
+            <span data-qa="radio-container"><input tabindex="-1" type="radio" value="c3"><span data-qa="radio"></span></span>
+            <img alt="" src="/photo/0.jpeg">
+          </div>
+          <div>
+            <div data-qa="resume-title"><div data-qa="cell-text-content">C++ Software Engineer</div></div>
+            <div data-qa="resume-detail"><div data-qa="cell-text-content">6 000 $</div></div>
+          </div>
+        </div>
+      </label>
+    </div>
+  </div>
+</div>

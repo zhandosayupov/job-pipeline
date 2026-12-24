@@ -1,0 +1,27 @@
+[package]
+name = "jobpipe-cli"
+description = "The `jobpipe-rs` command line"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "jobpipe-rs"
+path = "src/main.rs"
+
+[dependencies]
+jobpipe-apply.workspace = true
+jobpipe-bot.workspace = true
+jobpipe-core.workspace = true
+jobpipe-mail.workspace = true
+jobpipe-collect.workspace = true
+jobpipe-services.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+
+[lints]
+workspace = true
