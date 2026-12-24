@@ -21,9 +21,13 @@ own token.
   before it replaces the old one, which stays as `jobpipe-rs.old`.
 
 ## Found by the switch
-`run apply` took 14 s of CPU, twice what Python takes. The saved answers hold hundreds of patterns, and each was compiled
-again for every form question; Python keeps compiled patterns. Most are plain sentences, so they are now matched without
-the regex engine (`kb.rs: plainly`), with a test that both ways agree. 2.4 s after that.
+Two things that no comparison could show, because the answers were right and only the live data made them slow:
+- **`run apply` took 14 s of CPU**, twice what Python takes. The saved answers hold hundreds of patterns, and each was
+  compiled again for every form question; Python keeps compiled patterns. Most are plain sentences, so they are now
+  matched without the regex engine (`kb.rs: plainly`), with a test that both ways agree: 2.4 s.
+- **Every command ended with 1.2 GB of reads**, in both versions. The dashboard counts the shortlist, and that query looked
+  for an application of each job in a table without an index on `job_id`. It now collects those ids once: the query went
+  from 0.47 s to 6 ms with the same rows, in Python too.
 
 ## Measured
 See the table in [the plan](../plan-rust.md#on-the-vm).
