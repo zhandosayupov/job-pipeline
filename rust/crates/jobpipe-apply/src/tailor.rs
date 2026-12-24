@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use jobpipe_core::clock::{Clock, iso};
+use jobpipe_core::clock::{Clock, iso, shift};
 use jobpipe_core::config::Config;
 use jobpipe_core::control::is_paused;
 use jobpipe_core::events::transition;
@@ -594,6 +594,31 @@ fn blocked_card(job: &Posting, rowid: i64, blocked: &[String]) -> (String, Butto
     )
 }
 
+/// An application this long in `tailoring` belongs to a run that is gone.
+const STUCK_S: f64 = 3600.0;
+
+/// A run killed halfway (its systemd limit is 30 minutes) left its application in `tailoring` for good: back to draft.
+fn free_stuck(conn: &Connection, clock: &dyn Clock) -> Result<()> {
+    let mut q = conn.prepare("SELECT id FROM applications WHERE state = 'tailoring' AND updated_at < ?")?;
+    let stuck = q
+        .query_map([iso(shift(clock.now(), -STUCK_S))], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for id in stuck {
+        let (entity, why) = (Entity::Application, json!({"retry": "interrupted"}));
+        transition(
+            conn,
+            clock,
+            entity,
+            &id,
+            "draft",
+            Some("tailoring"),
+            "tailor",
+            Some(&why),
+        )?;
+    }
+    Ok(())
+}
+
 /// Tailors up to `limit` drafts and sends their approval cards.
 pub fn run(
     conn: &Connection,
@@ -608,6 +633,7 @@ pub fn run(
     if is_paused(conn)? {
         return Ok(results);
     }
+    free_stuck(conn, clock)?;
     protect_live(conn, clock, cfg, notifier)?; // before new work: none where a process is going on
     auto_approve(conn, clock, cfg, true)?;
     let mut q = conn.prepare(

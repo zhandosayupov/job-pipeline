@@ -132,7 +132,7 @@ def sweep(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb) -> int:
     for row in conn.execute("SELECT * FROM questions WHERE state = 'open'").fetchall():
         f = FormField(key="#q", label=row["label"], kind=row["kind"] if row["kind"] in (
             "text", "textarea", "select", "radio", "checkbox", "checkboxes", "combobox", "buttons",
-            "number") else "text",
+            "number", "date") else "text",      # a date as text closed the question with words the form refused
             required=True, options=json.loads(row["options_json"] or "[]"))
         res = resolve([f], kb, cfg.policy, job_country=None)
         if res.answers:
@@ -256,6 +256,12 @@ def answer(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, qid: int, val
         return "LLM не знает ответа: вопрос остаётся тебе."
     if q["kind"] == "number" and not re.search(r"\d", value):
         return "В это поле нужно число цифрами."
+    if q["kind"] == "date":
+        # "Tomorrow" was saved, refused by the date field and asked again, 15 fills in five hours (2026-12-24)
+        from .forms import start_date_from
+
+        if start_date_from(value) is None:
+            return "Не понял дату. Напиши, например: завтра, через 2 недели или 25.01.2027 (не в прошлом)."
     options = json.loads(q["options_json"] or "[]")
     if options and q["kind"] in ("select", "radio", "combobox", "buttons", "checkboxes"):
         # A typed answer that fits none of the form's options would be asked again and again ("Good" for
