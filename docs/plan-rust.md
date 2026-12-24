@@ -17,7 +17,29 @@ counts because `collect` hits its limit every run. Lines are of the Python code;
 | - | The laptop worker (browser, scans, tunnel) | ~3,100 | nothing on the VM | stays in Python (the owner, 2026-12-23) |
 
 ## On the VM
-@@TABLE@@
+The e2-micro, 2026-12-23/24. Python: the median of a full day before the switch. Rust: the first runs after it, one to three
+of each, so treat the last digit as noise. CPU is what systemd counted for the unit.
+
+| | Python | Rust |
+|---|---|---|
+| the bot, memory about 15 minutes after a start | 201 MB | 13 MB |
+| the bot after 26 hours | 272 MB and 70 MB in swap | not known yet |
+| free memory (`available`) right before and after the bot's switch | 426 MB | 591 MB |
+| `collect`, CPU a run | 55.9 s | 15.5 s |
+| `apply` | 6.8 s | 2.4 s |
+| `label`, nothing to do | 2.8 s | 0.4 s |
+| `inbox`, nothing new | 2.6 s | 1.0 s |
+| `queue`, when it starts | 2.3 s | 0.2 s |
+| `selfcheck` | 1.5 s | 0.1 s |
+
+* With the day's number of runs the timers go from about 2,950 s of CPU a day to roughly 800-1,000: a third. An estimate, not
+  a measured day.
+* Not all of it is the language. The Python day was measured before PR 175 made its `collect` cheaper, and before the shortlist
+  query was fixed in both versions (ADR 0057), which cost every command about 0.5 s.
+* The bot's CPU hardly changed: about 0.5% of a core in both.
+* `collect` holds 24-28 MB itself. Its unit still peaks at 315-343 MB, because systemd counts the cached database file, which
+  the system takes back when it needs the memory.
+* `backup`, `retention` and `digest` have not had a timed run of their own yet.
 
 ## Notes for each stage
 * **2.** The same fetch, prefilter and dedupe with other parsers, so little new risk. Measure the peak of `collect` without
