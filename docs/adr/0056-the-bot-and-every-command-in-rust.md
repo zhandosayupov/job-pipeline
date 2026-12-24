@@ -1,6 +1,6 @@
 # 0056. The bot, the worker API and every command in Rust
 
-Date: 2026-12-23 · Status: proposed (waits for the owner's review; nothing is switched) · Extends ADR 0049, 0051, 0053, 0055
+Date: 2026-12-23 · Status: accepted (switched on 2026-12-24, ADR 0057) · Extends ADR 0049, 0051, 0053, 0055
 
 ## Context
 Stages 4 and 5 were ported as libraries. This connects them: the resident bot with `/healthz` and the worker API, and the
