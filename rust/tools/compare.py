@@ -283,7 +283,7 @@ class Web(http.server.BaseHTTPRequestHandler):
         scheme, _, rest = self.path[1:].partition("/")
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         request = (self.command, f"{scheme}://{rest}", body)
-        if self.told is not None and rest.startswith("api.telegram.org/"):
+        if self.told is not None and rest.partition("/")[0] == "api.telegram.org":
             text = json.loads(body).get("text") if body.startswith("{") else body
             text = re.sub(r"^(📌 jobpipe · ).*", r"\1now", text or "")       # when it was drawn
             self.told.append(f"{rest.rpartition('/')[2]}: {wording(text)}")
