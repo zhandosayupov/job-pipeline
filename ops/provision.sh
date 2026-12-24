@@ -167,6 +167,14 @@ else
   log "bot NOT started: set TELEGRAM_BOT_TOKEN in $ETC_DIR/secrets.env and telegram.owner_id in $HOME_DIR/config/settings.yaml, then re-run"
 fi
 
+if [[ -x /opt/jobpipe-rs/jobpipe-rs ]]; then      # some units may run the Rust version (ops/rust.sh, ADR 0057)
+  log "Rust version"
+  bash "$APP_DIR/ops/rust.sh" status
+  sudo -u "$SVC_USER" env JOBPIPE_HOME="$HOME_DIR" JOBPIPE_SECRETS="$ETC_DIR/secrets.env" \
+    JOBPIPE_PROMPTS="$APP_DIR/prompts" /opt/jobpipe-rs/jobpipe-rs check \
+    || echo "   the Rust binary does not fit this version: ops/rust.sh install a new one, or ops/rust.sh off all"
+fi
+
 log "health"
 healthy=""
 for _ in $(seq 1 15); do               # the bot needs ~10 s to start on an e2-micro

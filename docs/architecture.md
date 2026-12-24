@@ -94,7 +94,8 @@ src/jobpipe/
 ```
 
 `rust/` is the same program being rewritten part by part ([ADR 0049](adr/0049-rewrite-in-rust.md),
-[plan](plan-rust.md)). Python is what runs in production until a part is switched:
+[plan](plan-rust.md)). Since 2026-12-24 it runs on the VM; `ops/rust.sh` switches a unit
+between the versions ([ADR 0057](adr/0057-rust-on-the-vm.md)):
 
 ```
 rust/crates/
@@ -399,4 +400,5 @@ The 1 GB VM runs one heavy job at a time: `collect`, `tailor`, `inbox`, `backup`
 | [0053](adr/0053-gates-before-anything-that-acts.md) | the gates, the mail and the bot's plumbing are ported before anything that acts |
 | [0055](adr/0055-applying-and-mail-in-rust.md) | applying, tailoring, questions and mail are ported as libraries first |
 | [0056](adr/0056-the-bot-and-every-command-in-rust.md) | the bot, the worker API and every command run in Rust; each unit is switched on its own |
+| [0057](adr/0057-rust-on-the-vm.md) | Rust runs on the VM; `ops/rust.sh off NAME` returns a unit to Python |
 | [0059](adr/0059-no-captcha-solver.md) | the worker never works on a captcha: the owner passes it in the window |
