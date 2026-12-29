@@ -269,6 +269,24 @@ fn a_typed_answer_and_a_refusal() {
 }
 
 #[test]
+fn a_date_question_takes_only_an_answer_the_date_field_takes() {
+    let e = env("date");
+    let label = "What is the first day you would like to be at your desk?";
+    let id = e.one("Anthropic", field(label, "date", &[]));
+    q::save_answer(
+        &e.cfg,
+        &q::pattern_for(label, None),
+        label,
+        "When the stars align",
+    )
+    .unwrap();
+    assert_eq!(q::sweep(&e.conn, &e.clock, &e.cfg, &e.kb()).unwrap(), 0); // still open
+    assert!(e.answer(id, "as you wish", true).contains("Не понял дату"));
+    assert!(e.answer(id, "01.02.2020", true).contains("Не понял дату"));
+    assert!(e.answer(id, "Tomorrow", true).contains("Запомнил"));
+}
+
+#[test]
 fn later_moves_back_and_what_the_kb_knows_is_not_asked() {
     let e = env("queue");
     let ask = |label| e.one("Acme", field(label, "text", &[]));

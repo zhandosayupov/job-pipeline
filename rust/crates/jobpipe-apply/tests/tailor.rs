@@ -213,6 +213,21 @@ fn ready_with_artifacts_and_a_card() {
 }
 
 #[test]
+fn an_application_left_in_tailoring_by_a_killed_run_is_taken_again() {
+    let (e, chat) = (env("stuck"), Recording::default());
+    let left = |at: &str| {
+        let sql = "UPDATE applications SET state = 'tailoring', updated_at = ?";
+        e.conn.execute(sql, [at]).unwrap();
+    };
+    left("2026-11-26T05:30:00.000000Z");
+    assert!(e.run(&llm(Some(good_plan()), &[GOOD_LETTER]), &chat).is_empty()); // may still be running
+    assert_eq!(e.app().0, "tailoring");
+    left("2026-11-26T04:59:00.000000Z");
+    assert!(e.one(&llm(Some(good_plan()), &[GOOD_LETTER]), &chat).ok);
+    assert_eq!(e.app().0, "ready");
+}
+
+#[test]
 fn an_unbacked_summary_is_replaced_by_the_headline() {
     let e = env("summary");
     let plan = TailorPlan {

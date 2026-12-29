@@ -2208,6 +2208,11 @@ def test_ashby_date_picker_is_scanned_and_answered_from_the_notice_answer():
     # 2026-12-05 is a Saturday: "immediately" means the next Monday
     assert start_date_from("Immediately. I have no notice period.", today=date(2026, 12, 5)) == "12/07/2026"
     assert start_date_from("Depends on the offer") is None
+    day = date(2026, 12, 24)
+    assert start_date_from("Tomorrow", today=day) == start_date_from("завтра", today=day) == "12/25/2026"
+    for text in ("2027-01-25", "25.01.2027", "01/25/2027"):
+        assert start_date_from(text, today=day) == "01/25/2027"
+    assert start_date_from("2020-01-01", today=day) is None and start_date_from("31.02.2027", today=day) is None
     res = resolve([f], KB, PolicyCfg(), job_country="US")
     assert res.answers and re.match(r"\d\d/\d\d/\d{4}$", res.answers[0].value)
 

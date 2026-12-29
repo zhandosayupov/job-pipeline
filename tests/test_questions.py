@@ -7,6 +7,7 @@ from jobpipe.bot.app import BotService
 from jobpipe.services import kb as kbmod
 from jobpipe.services import questions
 from jobpipe.services.events import create_entity, transition
+from jobpipe.services.forms import FormField, resolve
 
 from .conftest import REPO
 
@@ -47,6 +48,24 @@ def test_asked_once_not_for_optional_or_salary(app_cfg, clock):
     text, buttons = questions.next_card(conn, clock, app_cfg)
     assert "Вопрос 1 из 1" in text and "interviewed at Anthropic" in text
     assert buttons[0] == [("Yes", f"q:a:{new[0]}:0")]
+
+
+def test_a_date_question_takes_only_an_answer_the_date_field_takes(app_cfg, clock):
+    """«Tomorrow» was saved, refused by the form's date field, asked again and answered again by the sweep from the
+    saved words: 15 fills of one form in five hours (2026-12-24)."""
+    setup_kb(app_cfg)
+    conn = open_db(app_cfg.paths.db_path, clock)
+    parked_app(conn, clock, "app:1")
+    label = "What is the first day you would like to be at your desk?"
+    [qid] = questions.record(conn, clock, "app:1", "Anthropic", [{"label": label, "kind": "date", "required": True}])
+    questions.save_answer(app_cfg, questions.pattern_for(label), label, "When the stars align")
+    assert questions.sweep(conn, clock, app_cfg, kbmod.load(app_cfg.paths.home / "kb")) == 0      # still open
+    assert "Не понял дату" in questions.answer(conn, clock, app_cfg, qid, "as you wish")
+    assert "Не понял дату" in questions.answer(conn, clock, app_cfg, qid, "01.02.2020")
+    assert "Запомнил" in questions.answer(conn, clock, app_cfg, qid, "Tomorrow")
+    field = FormField(key="#d", label=label, kind="date", required=True)
+    res = resolve([field], kbmod.load(app_cfg.paths.home / "kb"), app_cfg.policy, job_country=None)
+    assert res.answers and not res.unanswered
 
 
 def test_answer_saved_to_kb_and_applications_refilled(app_cfg, clock):

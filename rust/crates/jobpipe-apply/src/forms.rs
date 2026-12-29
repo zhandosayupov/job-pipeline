@@ -1081,7 +1081,8 @@ pub fn salary_answer(policy: &Policy, country: Option<&str>, posting: Option<&st
 }
 
 /// A date picker asks when the owner can start: the date their own saved notice answer gives ("Two weeks after signing
-/// the offer" -> today + 14 days), as MM/DD/YYYY. None when it names no span.
+/// the offer" -> today + 14 days), as MM/DD/YYYY. A date written out (2027-01-25, 25.01.2027, 01/25/2027) is used as it
+/// is unless it has passed. None when it names no date and no span.
 pub fn start_date_from(answer: &str, today: Date) -> Option<String> {
     static AT_ONCE: Rx = LazyLock::new(|| {
         rx(concat!(
@@ -1089,11 +1090,29 @@ pub fn start_date_from(answer: &str, today: Date) -> Option<String> {
             r"сразу|немедленно|в любое время",
         ))
     });
+    static FULL: Rx = LazyLock::new(|| {
+        rx(concat!(
+            r"\b(20[0-9]{2})-([0-9]{1,2})-([0-9]{1,2})\b|\b([0-9]{1,2})\.([0-9]{1,2})\.(20[0-9]{2})\b|",
+            r"\b([0-9]{1,2})/([0-9]{1,2})/(20[0-9]{2})\b",
+        ))
+    });
+    static TOMORROW: Rx = LazyLock::new(|| rx(r"\btomorrow\b|\bзавтра\b"));
     static SPAN: Rx = LazyLock::new(|| rx(r"(\d+|[a-zа-я]+)\s+(day|week|month|дн|недел|месяц)"));
     let after = |days: i64| {
         let date = today.checked_add(days.days()).ok()?;
         Some(date.strftime("%m/%d/%Y").to_string())
     };
+    if let Some(m) = FULL.groups(answer) {
+        let part = |i: usize| m[i].and_then(|p| p.parse::<i16>().ok());
+        let (y, month, d) = [(1, 2, 3), (6, 5, 4), (9, 7, 8)]
+            .into_iter()
+            .find_map(|(y, month, d)| Some((part(y)?, part(month)?, part(d)?)))?;
+        let day = Date::new(y, i8::try_from(month).ok()?, i8::try_from(d).ok()?).ok()?;
+        return (day >= today).then(|| day.strftime("%m/%d/%Y").to_string());
+    }
+    if TOMORROW.is_match(answer) {
+        return after(1);
+    }
     if AT_ONCE.is_match(answer) {
         // the next Monday, not today: still in the future when the form is read
         return after(7 - i64::from(today.weekday().to_monday_zero_offset()));

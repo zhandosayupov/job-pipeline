@@ -20,6 +20,7 @@ import logging
 import re
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -241,6 +242,9 @@ def _claims(rep: TruthReport) -> str:
     return ", ".join(f"{c.kind} «{c.text}»" for c in rep.unmatched)
 
 
+STUCK_S = 3600               # an application this long in `tailoring` belongs to a run that is gone
+
+
 def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBase, router, notifier: Notifier,
         limit: int = 10) -> list[TailorResult]:
     """Tailor up to `limit` drafts and send their approval cards."""
@@ -250,6 +254,12 @@ def run(conn: sqlite3.Connection, clock: Clock, cfg: AppConfig, kb: KnowledgeBas
     results = []
     if control.is_paused(conn):
         return results
+    # A run killed halfway (its systemd limit is 30 minutes) left its application in `tailoring` for good.
+    cutoff = iso(clock.now() - timedelta(seconds=STUCK_S))
+    for (app_id,) in conn.execute("SELECT id FROM applications WHERE state = 'tailoring' AND updated_at < ?",
+                                  (cutoff,)).fetchall():
+        transition(conn, clock, "application", app_id, "draft", expected="tailoring", actor="tailor",
+                   data={"retry": "interrupted"})
     protect_live(conn, clock, cfg, notifier)    # before new work: none where a process is going on
     auto_approve(conn, clock, cfg)              # policy.auto_approve_min_score: new work + approvals
     apps = conn.execute(

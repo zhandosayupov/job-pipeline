@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 
 use crate::app_data::{self, AppData};
 use crate::derive::{Question, WORKED_AT, derive};
-use crate::forms::{Application, FormField, Kind, pick_many, pick_option, resolve, topic_of};
+use crate::forms::{
+    Application, FormField, Kind, pick_many, pick_option, resolve, start_date_from, topic_of,
+};
 use crate::kb::{self, Kb};
 use crate::truth::{Context, TruthGate, casefold};
 use crate::{Rx, rx, rx_case};
@@ -281,7 +283,7 @@ pub fn sweep(conn: &Connection, clock: &dyn Clock, cfg: &Config, kb: &Kb) -> Res
             key: "#q".into(),
             label: q.label,
             kind: match kind {
-                Kind::Email | Kind::Tel | Kind::Url | Kind::File | Kind::Date => Kind::Text,
+                Kind::Email | Kind::Tel | Kind::Url | Kind::File => Kind::Text,
                 kind => kind,
             },
             required: true,
@@ -542,6 +544,12 @@ pub fn answer(
     }
     if q.kind == "number" && !DIGIT.is_match(&value) {
         return Ok("В это поле нужно число цифрами.".into());
+    }
+    if q.kind == "date" && start_date_from(&value, today(clock, cfg)?).is_none() {
+        // saved as it is, the form would refuse it and the question would come back
+        return Ok(
+            "Не понял дату. Напиши, например: завтра, через 2 недели или 25.01.2027 (не в прошлом).".into(),
+        );
     }
     let choice = ["select", "radio", "combobox", "buttons", "checkboxes"].contains(&q.kind.as_str());
     if choice && !q.options.is_empty() {

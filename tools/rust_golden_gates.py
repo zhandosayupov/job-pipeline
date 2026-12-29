@@ -409,6 +409,8 @@ NOTICES = [
     "", "Сразу", "через две недели", "две недели", "10 days", "0 days", "zero weeks", "45 days", "ASAP, 2 weeks",
     "one  month", "в любое время", "Через 3 месяца", "an day", "٣ weeks", "Three months", "eight weeks", "six Weeks",
     "five weeks", "четыре дня", "2weeks", "13 months",
+    "Tomorrow", "завтра", "послезавтра", "2027-01-25", "from 25.01.2027", "01/25/2027", "25/01/2027", "31.02.2027",
+    "2026-12-23", "2020-01-01", "Tomorrow or 2028-03-01", "2 weeks after 2027-02-01",
 ]
 AMOUNTS = [
     "200,000 USD per year", "85k EUR", "12", "3.5", "3.50 years", "100-120k", "$150K a year", "90 000", "90 000 kg",

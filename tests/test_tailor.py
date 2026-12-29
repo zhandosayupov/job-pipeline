@@ -243,6 +243,17 @@ def test_tailor_ready_with_artifacts_and_card(env, app_cfg, clock, kb):
     assert "Письмо:" in n.messages[-1] and n.buttons[-1][0][0][1].startswith("a:ok:")
 
 
+def test_an_application_left_in_tailoring_by_a_killed_run_is_taken_again(env, app_cfg, clock, kb):
+    transition(env, clock, "application", "app:gh:imc:1", "tailoring")
+    router = FakeRouter(GOOD_PLAN, [GOOD_LETTER])
+    clock.advance(1800)
+    assert tailor.run(env, clock, app_cfg, kb, router, RecordingNotifier()) == []       # may still be running
+    assert app_state(env)[0] == "tailoring"
+    clock.advance(1801)
+    [r] = tailor.run(env, clock, app_cfg, kb, router, RecordingNotifier())
+    assert r.ok and app_state(env)[0] == "ready"
+
+
 def test_unbacked_summary_is_replaced_by_headline(env, app_cfg, clock, kb):
     plan = GOOD_PLAN.model_copy(update={"summary": "Ten years of Rust at Google."})
     [r] = tailor.run(env, clock, app_cfg, kb, FakeRouter(plan, [GOOD_LETTER]), RecordingNotifier())
