@@ -492,6 +492,30 @@ class PlaywrightPage:
                     return loc.nth(i)
         return loc.first                                # none on screen yet: wait for it, as before
 
+    def invalid_fields(self, button: str) -> list[tuple[str, bool]]:
+        """What would make the browser itself refuse to send the form of this button: (label, is it just empty).
+        Nothing when the browser does not check: `novalidate`, or a button that is not the form's submit button."""
+        try:
+            found = self._visible_first(button).evaluate(_INVALID_FIELDS_JS, timeout=5000)
+        except Exception:
+            return []                          # cannot tell: the click and its outcome decide, as before
+        return [(name, bool(empty)) for name, empty in found]
+
+    def watch_validation(self) -> None:
+        """Note, from the next click on, the fields the browser stops the form at (`stopped_by_validation`)."""
+        with contextlib.suppress(Exception):
+            self._page.evaluate(_WATCH_VALIDATION_JS)
+
+    def stopped_by_validation(self) -> list[str]:
+        """The fields the browser refused the click for. Only a certain answer: they were reported invalid within the
+        click itself and the form's submit event never came. A form that was sent and then cleared has invalid
+        fields too, and a page that moved on has no notes left: both give nothing."""
+        try:
+            w = self._page.evaluate("() => window.__jpValidation || null")
+        except Exception:
+            return []
+        return list(w["fields"]) if w and not w["submitted"] else []
+
     def empty_required(self, fields: list) -> list[str]:
         """Labels of required fields that are still empty in the live page: text has no value, a file
         input no file, a combobox no chosen value, buttons none pressed, a radio group none checked."""
@@ -591,6 +615,33 @@ class PlaywrightPage:
         self._ctx.close()
         self._pw.stop()
 
+
+_FIELD_NAME_JS = """const nameOf = x => {
+    const own = x.labels && x.labels[0], group = x.type === 'radio' && x.closest('fieldset');
+    const text = (group && group.querySelector('legend') || own || {}).innerText
+        || x.getAttribute('aria-label') || x.placeholder || x.name || x.id || x.type || 'a field';
+    return text.trim().split('\\n')[0].replace(/\\s*[*✱]\\s*/g, ' ').trim().slice(0, 80);
+};"""
+# The rules a browser applies to a click on a submit button (HTML «interactively validate the constraints»).
+_INVALID_FIELDS_JS = "b => {" + _FIELD_NAME_JS + """
+    const f = b.form;
+    if (!f || b.type !== 'submit' || b.formNoValidate || f.noValidate) return [];
+    const found = new Map();
+    for (const x of f.elements)
+        if (x.willValidate && !x.validity.valid) found.set(nameOf(x), x.validity.valueMissing);
+    return [...found];
+}"""
+_WATCH_VALIDATION_JS = "() => {" + _FIELD_NAME_JS + """
+    const w = window.__jpValidation = {fields: [], submitted: false};
+    let clicked = null;
+    document.addEventListener('click', () => { clicked = clicked ?? performance.now(); }, true);
+    document.addEventListener('submit', () => { w.submitted = true; }, true);
+    document.addEventListener('invalid', e => {
+        if (clicked === null || performance.now() - clicked > 200) return;    // a later check: not the click's
+        const n = nameOf(e.target);
+        if (!w.fields.includes(n)) w.fields.push(n);
+    }, true);
+}"""
 
 # Visible widget checkboxes, one selector per provider (frame_locator + element inside the iframe).
 _CHECKBOXES = [("iframe[src*='hcaptcha.com/captcha/v1']", "#checkbox"),

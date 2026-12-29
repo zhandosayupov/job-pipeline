@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 import yaml
 from pydantic import BaseModel, Field
 
+from ..services.derive import _CONSENT, _MARKETING
 from ..services.forms import FormField
 from .page import Page
 from .scan import scan_form
@@ -85,6 +86,7 @@ class ApplierCfg(BaseModel):
     letter_toggle: str | None = None                    # opens the letter field
     letter_input: str | None = None                     # the letter field
     login_selectors: list[str] = Field(default_factory=list)   # signed out: the owner has to sign in
+    login_text: list[str] = Field(default_factory=list)        # the same, by the words on the screen (regexes)
     questions_selectors: list[str] = Field(default_factory=list)  # employer's test questions: by hand
     # Sent only when a fresh load of the page shows it as done (hh: «Отклик другим резюме» / «Чат», and the
     # «Откликнуться» button gone). A text or marker seen right after the click is not enough: on
@@ -109,13 +111,31 @@ _CODE_PROMPT = re.compile(r"verification code (?:was|has been) sent|enter the \d
 DEFAULT_CONFIRM = [r"thank(?:s| you) for (?:your )?(?:applying|application|submitting|interest)",
                    r"application (?:has been |was )?(?:received|submitted|sent|complete)",
                    r"we(?:'|’)ve received your", r"successfully (?:submitted|applied)",
+                   # their own entries, so that a job text with the plain wording does not switch them off
+                   r"thank(?:s| you) (?:so|very) much for (?:your )?(?:applying|application)",
+                   r"thank(?:s| you)(?: (?:so|very) much)? for taking the time to apply",
                    r"спасибо за (?:отклик|заявку)", r"отклик отправлен", r"резюме доставлено",
                    r"bedankt voor (?:je|jouw|uw) sollicitatie", r"dank für (?:deine|ihre) bewerbung",
                    r"merci (?:pour|de) votre candidature"]
 _CONFIRM_URL = re.compile(r"confirm|thank|success|submitted|applied", re.I)
 # A field error shown after the click: the site refused the form, nothing went out.
 _FIELD_ERROR = re.compile(r'<[^>]+class="[^"]*(?:error|invalid)[^"]*"[^>]*>\s*([^<]{3,200}?)\s*<', re.I)
+# The same, by the words: utility-class markup (class="text-red-500") does not say «error». Counted only when the words
+# were not on the page before the click and the form is still there: the site handed it back.
+_REFUSED_TEXT = [r"\bsomething went wrong\b[\s,.!:–—-]{0,4}(?:please,? )?try again",
+                 r"\b(?:the )?(?:terms|conditions|privacy policy|privacy notice)\b[^.\n]{0,40}\bmust be accepted",
+                 r"\b(?:you must|you need to|please) (?:accept|agree to) (?:the|our) (?:terms|conditions|privacy)"]
+# A consent box the form does not mark as required, yet refuses to go without (arbeitnow, 2026-12: left empty, «The
+# terms must be accepted»). Marked required here, so the VM answers it by its consent rule or asks the owner; a box
+# about anything beyond this application (a newsletter, a talent pool) stays optional.
+_TERMS = re.compile(r"\b(?:terms|conditions|privacy|data protection)\b", re.I)
+_BEYOND = re.compile(r"newsletter|marketing|promotion|talent|future|other (?:jobs|roles|positions|openings)|optional|"
+                     r"\bsms\b|whatsapp|e-?mails?\b|updates|partners", re.I)
 
+
+def needs_consent(f: FormField) -> bool:
+    return (f.kind == "checkbox" and _CONSENT.search(f.label) is not None and _TERMS.search(f.label) is not None
+            and not _MARKETING.search(f.label) and not _BEYOND.search(f.label))
 
 
 LETTER_KEY = "@letter"     # hh: the cover letter for the response popup, resolved like a form field
@@ -251,11 +271,19 @@ class Applier:
         why = blocked(status, self.text())
         if why:
             raise BlockedError(f"the site refuses us ({why})")
-        if any(self.page.exists(s) for s in self.cfg.login_selectors):
+        if self._signed_out():
             raise LoginRequired(f"sign in needed on {urlsplit(self.page.url()).hostname}")
         html = self.page.html()
         if login_wall(self.page.url(), html, self.text(), has_form=looks_like_application(scan_form(html))):
             raise LoginRequired(f"sign in needed on {urlsplit(self.page.url()).hostname}")
+
+    def _signed_out(self) -> bool:
+        """The site's own signs of a missing sign-in. The words count only while the page does not show the response
+        as done: hh may ask for a phone next to one."""
+        if any(self.page.exists(s) for s in self.cfg.login_selectors):
+            return True
+        return (bool(self.cfg.login_text) and any(re.search(p, self.text(), re.I) for p in self.cfg.login_text)
+                and not any(self.page.exists(s) for s in self.cfg.confirm_selectors))
 
     def open(self, url: str) -> None:
         self._opened_url = url.rstrip("/") + self.cfg.url_suffix if self.cfg.url_suffix else url
@@ -357,6 +385,9 @@ class Applier:
             raise ApplyError("no form fields found on the page")
         if self.cfg.follow_apply_links and not looks_like_application(fields):
             raise ApplyError("no form fields found on the page (only a sign-up or newsletter box)")
+        for f in fields:
+            if needs_consent(f):
+                f.required = True
         read = getattr(self.page, "combobox_options", None)
         if read is not None:                     # options of list questions live only in the browser
             for f in fields:
@@ -420,9 +451,13 @@ class Applier:
             raise ApplyError(f"submit selector not found: {button}")
         self._cookies()
         self._still_on_the_form()
+        self._sendable(button)
         before = self.page.url()
-        self._seen_before = {p for p in [*self.cfg.confirm_patterns, *DEFAULT_CONFIRM]
+        self._seen_before = {p for p in [*self.cfg.confirm_patterns, *DEFAULT_CONFIRM, *_REFUSED_TEXT]
                              if re.search(p, self.text(), re.I)}            # e.g. in the job's own text
+        watch = getattr(self.page, "watch_validation", None)
+        if watch is not None:
+            watch()
         self.clicked = True                     # from here on the outcome is unknown, whatever raises
         self.page.click(button)
         left, owner_asked = 12, False
@@ -451,6 +486,27 @@ class Applier:
             raise ApplyError(f"captcha or bot check after the click ({kind}): the check gave no token and showed no "
                              "challenge, so the form was never posted: nothing went out")
         return False
+
+    def _sendable(self, button: str) -> None:
+        """Would the browser send this form? One with an empty or invalid field it only answers with a tooltip, which
+        is not in the page: the click ended as «not confirmed» though nothing was posted (a form that read the CV
+        and cleared the name and e-mail typed before, 2026-12). Not clicked at all then."""
+        check = getattr(self.page, "invalid_fields", None)
+        bad = check(button) if check is not None else []
+        if any(empty for _, empty in bad):
+            raise ApplyError("required fields still empty right before the click: "
+                             + "; ".join(name for name, _ in bad[:8]))
+        if bad:
+            raise ApplyError("the form was refused: not a valid value in " + ", ".join(name for name, _ in bad[:8])
+                             + " (nothing was pressed)")
+
+    def _handed_back(self, text: str, html: str) -> str | None:
+        """The form is still there and says, in words that came with the click, that it was not taken."""
+        if not looks_like_application(scan_form(html)):
+            return None                             # the form is gone: it may have been taken before the page broke
+        seen_before = getattr(self, "_seen_before", set())
+        found = (re.search(p, text, re.I) for p in _REFUSED_TEXT if p not in seen_before)
+        return next((" ".join(m.group(0).split()) for m in found if m), None)
 
     def _held_by_captcha(self) -> bool:
         """The looks ran out with nothing on the screen. Lever's click only asks its hCaptcha for a token and posts the
@@ -523,6 +579,16 @@ class Applier:
         if errors:
             self._last_error = ApplyError("the form was refused: " + "; ".join(errors[:4]))
             return "form_error"
+        said = self._handed_back(text, html)
+        if said:
+            self._last_error = ApplyError(f"the form was refused: {said}")
+            return "form_error"
+        read = getattr(self.page, "stopped_by_validation", None)
+        stopped = read() if read is not None else []
+        if stopped:
+            self._last_error = ApplyError("the form was refused: the browser stopped the click at empty or invalid "
+                                          f"fields ({', '.join(stopped[:8])}), nothing went out")
+            return "form_error"
         return "unknown"
 
     def _submit_by_reveal(self) -> bool:
@@ -569,7 +635,7 @@ class Applier:
         return self.verified_on_page()
 
     def _nothing_sent_yet(self) -> ApplyError | None:
-        if "/account/login" in self.page.url() or any(self.page.exists(s) for s in self.cfg.login_selectors):
+        if "/account/login" in self.page.url() or self._signed_out():
             return LoginRequired("sign in to hh needed")
         if any(self.page.exists(s) for s in self.cfg.questions_selectors):
             return ApplyError("the employer asks test questions before the response: apply by hand")
